@@ -216,4 +216,35 @@ describe('שומר-מקור — אין רשימת "שולם ואילך" בלי f
 
     expect(line).toContain('file_emailed')
   })
+
+  // ארבע הרשימות האלה הן route-local — לא מיוצאות, ולכן סעיף 1 (שבודק מקום
+  // ברשימה מיוצאת) לא רואה אותן כלל, והשומר השלילי שמעל רואה רק כיוון אחד.
+  // שתי מוטציות שעברו ירוקות לפני שהבדיקות האלה נוספו: מחיקת השורה
+  // file_emailed ממפת statusLabels של האנליטיקס (האדמין היה מדפיס לשותף את
+  // המפתח הלטיני 'file_emailed' במקום «קובץ במייל»), ושכתוב הרשימה של
+  // donation-total כך ש-'paid' נעלם ממנה — השומר השלילי עדיין ריק כי אין בה
+  // 'paid', 'in_production' צמודים. חמש הבדיקות הבאות ירוקות מלכתחילה, בדיוק
+  // כמו שומר ניקוי האחסון: הן שומר-רגרסיה מכוון, לא בדיקות אדומות-קודם.
+  const ROUTE_LOCAL_LISTS = [
+    ['app/admin/analytics/page.tsx', 'PAID_STATUSES'],
+    ['app/api/cost-digest/route.ts', 'PAID_STATUSES'],
+    ['app/api/donation-total/route.ts', 'paidStatuses'],
+    ['app/api/admin/system-status/route.ts', 'PAID_STATUSES'],
+  ]
+
+  for (const [file, name] of ROUTE_LOCAL_LISTS) {
+    it(`${file} — ${name} מחזיקה את השלישייה 'paid', 'file_emailed', 'in_production' בסדר הזה`, () => {
+      const src = readFileSync(join(ROOT, ...file.split('/')), 'utf8')
+
+      expect(src).toMatch(/'paid',\s*'file_emailed',\s*'in_production'/)
+    })
+  }
+
+  it('מפת statusLabels של האנליטיקס מתרגמת את הסטטוס לעברית', () => {
+    const src = readFileSync(join(ROOT, 'app', 'admin', 'analytics', 'page.tsx'), 'utf8')
+    const start = src.indexOf('const statusLabels')
+    const literal = src.slice(start, src.indexOf('}', start))
+
+    expect(literal).toMatch(/file_emailed\s*:\s*'קובץ במייל'/)
+  })
 })
