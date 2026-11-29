@@ -13,7 +13,7 @@ import {
 } from './constants'
 
 /** אותה הגדרת "שולם" כמו בדוח השבועי ובמסך מצב המערכת. */
-export const PAID_STATUSES = ['paid', 'in_production', 'shipped', 'completed']
+export const PAID_STATUSES = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 
 export const VOICE_ORDERS_COLLECTION = 'voiceOrders'
 

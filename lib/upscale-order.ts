@@ -117,7 +117,7 @@ async function persistDesignImageUrl(
 }
 
 // Statuses in which an order's designs should be print-ready
-export const UPSCALABLE_STATUSES = ['paid', 'in_production', 'shipped', 'completed']
+export const UPSCALABLE_STATUSES = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 
 /** A pending upscale older than this is considered stuck (lost Replicate webhook) */
 export const STUCK_PENDING_MS = 60 * 60 * 1000 // 1 hour

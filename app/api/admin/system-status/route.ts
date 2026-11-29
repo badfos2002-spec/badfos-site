@@ -43,7 +43,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 /** אותה הגדרת "הזמנה שיצאה מהדלת" כמו בדוח השבועי ובמסך האנליטיקה. */
-const PAID_STATUSES = ['paid', 'in_production', 'shipped', 'completed']
+const PAID_STATUSES = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 
 /**
  * מטמון בזיכרון. פתיחת המסך לא אמורה להרעיש חמישה ספקים בכל רענון דף.

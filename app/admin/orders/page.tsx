@@ -24,6 +24,7 @@ const statusLabels: Record<string, { label: string; color: string }> = {
   pending_payment: { label: 'ממתין לתשלום', color: 'bg-yellow-100 text-yellow-800' },
   cart_abandoned:  { label: 'נטש עגלה',      color: 'bg-red-100 text-red-700' },
   paid:            { label: 'שולם',           color: 'bg-green-100 text-green-700' },
+  file_emailed:    { label: 'קובץ במייל',     color: 'bg-teal-100 text-teal-700' },
   in_production:   { label: 'בייצור',         color: 'bg-blue-100 text-blue-700' },
   shipped:         { label: 'נשלח',           color: 'bg-purple-100 text-purple-700' },
   completed:       { label: 'הושלם',          color: 'bg-gray-100 text-gray-700' },
@@ -188,7 +189,7 @@ export default function AdminOrdersPage() {
   // OR this is a NEW order linked (via BACK5 coupon redemption) to an abandoned one
   const isRecoveredCustomer = (order: Order) =>
     (Boolean((order as any).recoverySentAt) || Boolean((order as any).recoveredFromOrderId)) &&
-    ['paid', 'in_production', 'shipped', 'completed'].includes(order.status)
+    ['paid', 'file_emailed', 'in_production', 'shipped', 'completed'].includes(order.status)
 
   const handleRowRecovery = (order: Order) => {
     // Open WhatsApp first — handleRecoveryWhatsApp opens the tab synchronously (popup-blocker safe)

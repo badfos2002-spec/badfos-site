@@ -9,7 +9,7 @@ import { AdsReportSection, type AdsMonthRow } from '@/components/admin/AdsReport
 import type { Order, Lead } from '@/lib/types'
 import { isManualOrder } from '@/lib/manual-order'
 
-const PAID_STATUSES = ['paid', 'in_production', 'shipped', 'completed']
+const PAID_STATUSES = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 const MONTH_NAMES = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר']
 
 export default function AdminAnalyticsPage() {
@@ -53,7 +53,7 @@ export default function AdminAnalyticsPage() {
     .filter(o => o.status !== 'cancelled')
     .reduce((sum, o) => sum + (o.total ?? 0), 0)
 
-  const paidOrders = orders.filter(o => o.status === 'paid' || o.status === 'in_production' || o.status === 'shipped' || o.status === 'completed')
+  const paidOrders = orders.filter(o => o.status === 'paid' || o.status === 'file_emailed' || o.status === 'in_production' || o.status === 'shipped' || o.status === 'completed')
 
   const now = new Date()
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -160,6 +160,7 @@ export default function AdminAnalyticsPage() {
   const statusLabels: Record<string, string> = {
     pending_payment: 'ממתין לתשלום',
     paid: 'שולם',
+    file_emailed: 'קובץ במייל',
     in_production: 'בייצור',
     shipped: 'נשלח',
     completed: 'הושלם',

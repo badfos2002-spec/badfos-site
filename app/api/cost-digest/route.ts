@@ -24,7 +24,7 @@ import { isManualOrder } from '@/lib/manual-order'
 const CRON_SECRET = process.env.CRON_SECRET
 
 /** הזמנה שיצאה מהדלת בפועל — אותה הגדרה כמו במסך האנליטיקה. */
-const PAID_STATUSES = ['paid', 'in_production', 'shipped', 'completed']
+const PAID_STATUSES = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 
 // Lazy-init Resend to avoid build-time errors when API key is missing
 let _resend: Resend | null = null

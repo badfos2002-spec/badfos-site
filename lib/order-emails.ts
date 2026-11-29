@@ -134,7 +134,7 @@ export function paidRecently(data: FirebaseFirestore.DocumentData | undefined): 
 }
 
 /** Statuses at which the payment is confirmed (alreadyProcessed branches). */
-export const PAID_OR_LATER = ['paid', 'in_production', 'shipped', 'completed']
+export const PAID_OR_LATER = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
 
 /**
  * Order confirmation + design mockup, each at most once per order. Safe to call
