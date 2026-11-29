@@ -11,7 +11,7 @@ export async function GET() {
     }
 
     // Query all paid/completed/shipped/in_production orders
-    const paidStatuses = ['paid', 'in_production', 'shipped', 'completed']
+    const paidStatuses = ['paid', 'file_emailed', 'in_production', 'shipped', 'completed']
     let donationTotal = 0
 
     for (const status of paidStatuses) {

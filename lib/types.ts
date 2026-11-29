@@ -70,6 +70,7 @@ export type OrderStatus =
   | 'cart_abandoned'
   | 'new'
   | 'paid'
+  | 'file_emailed'
   | 'in_production'
   | 'shipped'
   | 'completed'

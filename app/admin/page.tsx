@@ -68,7 +68,7 @@ export default function AdminPage() {
         safe(() => getAllDocuments<any>('packages')),
       ])
 
-      const newOrders = orders.filter(o => o.status === 'new' || o.status === 'paid').length
+      const newOrders = orders.filter(o => o.status === 'new' || o.status === 'paid' || o.status === 'file_emailed').length
       const newLeads = leads.filter(l => l.status === 'new' && !isLeadStale(l)).length
       const activeCoupons = coupons.filter((c: any) => c.active !== false).length
       const activeDiscounts = discounts.filter((d: any) => d.active !== false).length
