@@ -49,6 +49,13 @@ const hitsWhiteRule = (hex: string) => {
 }
 
 describe('stageFabricColor — unchanged rules', () => {
+  // Every other expectation derives from DARK_FLOOR, so the constant itself
+  // needs pinning: a floor anywhere in (0.0742, 0.125] would keep the whole
+  // suite green while quietly changing what the stage renders.
+  it('DARK_FLOOR is the threshold the ticket names', () => {
+    expect(DARK_FLOOR).toBe(0.12)
+  })
+
   it('true black #000000 keeps the fixed charcoal', () => {
     const c = stageFabricColor('#000000', 'tshirt')
     expect(c.r).toBeCloseTo(BLACK_STAGE_RGB[0], 10)
