@@ -15,6 +15,10 @@ import { MODEL, VARIANTS, pickPanel } from './placements';
 import type { Placement, GuideBox, MeshSummary, ShirtVariant } from './placements';
 export type { ShirtVariant };
 
+/* The palette hex → staged colour rules (dark floor, off-white, cap boost)
+ * live in `./fabric-color` — pure, so they are unit-tested on their own. */
+import { stageFabricColor } from './fabric-color';
+
 /* ------------------------------------------------------------------ */
 
 /** Perceptual luminance test on the selected swatch hex. Dark fabrics (black,
@@ -509,22 +513,7 @@ export default function Tshirt3DModel({
   const singleArea = (cfg as { singleArea?: boolean }).singleArea;
   const singleSheet = (cfg as { singleSheet?: boolean }).singleSheet;
 
-  const shirtColor = useMemo(() => {
-    const c = new THREE.Color(color);
-    const mx = Math.max(c.r, c.g, c.b);
-    if (mx < 0.12) c.setRGB(0.09, 0.093, 0.1);
-    // Pure white blows out flat — pull it to a slight off-white so lit areas
-    // stay bright while folds get real shading (depth).
-    else if (c.r > 0.92 && c.g > 0.92 && c.b > 0.92) c.setRGB(0.95, 0.95, 0.96);
-    // The cap's matte normal+roughness fabric mutes colours — lift saturation
-    // and a touch of lightness so they read vivid.
-    if (variant === 'cap') {
-      const hsl = { h: 0, s: 0, l: 0 };
-      c.getHSL(hsl);
-      c.setHSL(hsl.h, Math.min(1, hsl.s * 1.12), hsl.l);
-    }
-    return c;
-  }, [color, variant]);
+  const shirtColor = useMemo(() => stageFabricColor(color, variant), [color, variant]);
 
   // Dark fabrics get white area-guides instead of the low-contrast gray.
   const guideDark = useMemo(() => isDarkFabric(color as string), [color]);
