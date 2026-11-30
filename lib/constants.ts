@@ -131,8 +131,8 @@ export const TSHIRT_COLORS = [
   { id: 'beige', name: 'בז׳', hex: '#FFEABE' },
   { id: 'burgundy', name: 'בורדו', hex: '#6E2A48' },
   { id: 'olive', name: 'זית', hex: '#6B7245' },
-  // NOTE: the 3D stage lifts near-black colors (linear max < 0.12) to a fixed
-  // dark gray — a darker chocolate (e.g. #5D4037) loses its hue there. Keep R ≥ ~100.
+  // NOTE: dark hues keep their hue on the 3D stage (components/designer/three/
+  // fabric-color.ts lifts them to the brightness floor) — no hex workaround needed.
   { id: 'chocolate', name: 'חום שוקולד', hex: '#6B4332' },
 ] as const
 
