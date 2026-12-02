@@ -69,6 +69,32 @@ function passcodeReq(body: unknown, authorization: string | null = 'Bearer good'
 
 const VALID = { lockId: 532323, type: 'period', hours: 72 }
 
+type Spy = { mock: { calls: unknown[][] } }
+
+/**
+ * Everything the route handed to console.*, flattened. An Error is unwrapped
+ * explicitly: JSON.stringify(new Error('secret')) is '{}', so console.error(err)
+ * would otherwise slip past this guard with the secret still in its message.
+ */
+function loggedText(spies: Spy[]): string {
+  return spies
+    .flatMap((s) => s.mock.calls.flat())
+    .map((a) =>
+      a instanceof Error
+        ? `${a.message} ${a.stack ?? ''}`
+        : typeof a === 'string'
+          ? a
+          : (JSON.stringify(a) ?? '')
+    )
+    .join(' | ')
+}
+
+function spyOnConsole(): Spy[] {
+  return (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+    (m) => vi.spyOn(console, m).mockImplementation(() => {}) as unknown as Spy
+  )
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
   h.verifyIdToken.mockReset()
@@ -90,20 +116,29 @@ describe.each([
   ['GET /api/admin/ttlock/locks', (auth: string | null) => locksReq(auth)],
   ['POST /api/admin/ttlock/passcode', (auth: string | null) => passcodeReq(VALID, auth)],
 ])('%s — the copied auth block', (_name, call) => {
+  /** No rejected request may have reached TTLock — the auth block comes first. */
+  function expectNoTTLockWork() {
+    expect(h.listLocks).not.toHaveBeenCalled()
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  }
+
   it('401 unauthorized with no Authorization header', async () => {
     const res = await call(null)
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNoTTLockWork()
   })
 
   it('401 unauthorized when the header lacks the Bearer prefix', async () => {
     expect((await call('good')).status).toBe(401)
+    expectNoTTLockWork()
   })
 
   it('401 unauthorized when the token after the prefix is empty', async () => {
     const res = await call('Bearer    ')
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNoTTLockWork()
   })
 
   it('503 admin_sdk_unavailable when verifyIdToken throws and the Admin SDK is down', async () => {
@@ -111,12 +146,14 @@ describe.each([
     const res = await call('Bearer garbage')
     expect(res.status).toBe(503)
     expect(await res.json()).toEqual({ error: 'admin_sdk_unavailable' })
+    expectNoTTLockWork()
   })
 
   it('401 unauthorized when the token is bad but the Admin SDK is healthy', async () => {
     const res = await call('Bearer garbage')
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNoTTLockWork()
   })
 
   it('403 forbidden for a non-admin email or an unverified admin email', async () => {
@@ -124,15 +161,15 @@ describe.each([
     const res = await call('Bearer unverified')
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: 'forbidden' })
+    expectNoTTLockWork()
   })
 
   it('never logs the idToken, not even on the 503 branch', async () => {
-    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}))
+    const spies = spyOnConsole()
     h.adminSdkUnavailable.mockReturnValue('missing FIREBASE_ADMIN_PRIVATE_KEY')
     await call('Bearer super-secret-id-token')
 
-    const logged = spies.flatMap((s) => s.mock.calls.flat()).map((a) => (typeof a === 'string' ? a : JSON.stringify(a) ?? '')).join(' | ')
-    expect(logged).not.toContain('super-secret-id-token')
+    expect(loggedText(spies)).not.toContain('super-secret-id-token')
   })
 })
 
@@ -155,7 +192,17 @@ describe('GET /api/admin/ttlock/locks', () => {
     h.listLocks.mockRejectedValue(new h.TTLockError(10004, 'token is invalide or revoked'))
     const res = await locksReq('Bearer good')
     expect(res.status).toBe(502)
-    expect(await res.json()).toMatchObject({ errcode: 10004, errmsg: 'token is invalide or revoked' })
+    expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: 10004, errmsg: 'token is invalide or revoked' })
+  })
+
+  it('500 server_error for any other failure, with nothing from the error in the body', async () => {
+    const spies = spyOnConsole()
+    h.listLocks.mockRejectedValue(new Error('ECONNRESET while talking to euapi with secret-value'))
+    const res = await locksReq('Bearer good')
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'server_error' })
+    expect(loggedText(spies)).not.toContain('secret-value')
   })
 })
 
@@ -182,6 +229,11 @@ describe('POST /api/admin/ttlock/passcode', () => {
     ['missing type', { lockId: 532323, hours: 72 }],
     ['missing lockId', { type: 'period', hours: 72 }],
     ['non-numeric lockId', { ...VALID, lockId: 'abc' }],
+    // hours is validated for one_time too, even though it cannot affect the
+    // doc-fixed 6h window — one rule, so the page and the route agree.
+    ['hours below the range with type one_time', { lockId: 532323, type: 'one_time', hours: 0 }],
+    ['hours above the range with type one_time', { lockId: 532323, type: 'one_time', hours: 169 }],
+    ['missing hours with type one_time', { lockId: 532323, type: 'one_time' }],
   ])('400 bad_params on %s', async (_label, body) => {
     const res = await passcodeReq(body)
     expect(res.status).toBe(400)
@@ -216,7 +268,17 @@ describe('POST /api/admin/ttlock/passcode', () => {
     h.createPasscode.mockRejectedValue(new h.TTLockError(-1003, 'Lock does not exist'))
     const res = await passcodeReq(VALID)
     expect(res.status).toBe(502)
-    expect(await res.json()).toMatchObject({ errcode: -1003, errmsg: 'Lock does not exist' })
+    expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: -1003, errmsg: 'Lock does not exist' })
+  })
+
+  it('500 server_error for any other failure, with nothing from the error in the body', async () => {
+    const spies = spyOnConsole()
+    h.createPasscode.mockRejectedValue(new Error('boom with secret-value inside'))
+    const res = await passcodeReq(VALID)
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'server_error' })
+    expect(loggedText(spies)).not.toContain('secret-value')
   })
 
   it('never puts the generated code into a log line', async () => {

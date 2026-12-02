@@ -63,6 +63,33 @@ function mockFetch(queue: Array<Record<string, unknown> | { status: number; json
 
 const LOGIN_OK = { access_token: 'tok-1', refresh_token: 'ref-1', uid: 2340, expires_in: 7776000 }
 
+type Spy = { mock: { calls: unknown[][] } }
+
+/**
+ * Everything the code handed to console.*, flattened to one string.
+ * An Error must be unwrapped explicitly: JSON.stringify(new Error('secret')) is
+ * '{}', so a console.error(err) carrying a secret in its message would slip past
+ * a stringify-only joiner and the leak test would pass while leaking.
+ */
+function loggedText(spies: Spy[]): string {
+  return spies
+    .flatMap((s) => s.mock.calls.flat())
+    .map((a) =>
+      a instanceof Error
+        ? `${a.message} ${a.stack ?? ''}`
+        : typeof a === 'string'
+          ? a
+          : (JSON.stringify(a) ?? '')
+    )
+    .join(' | ')
+}
+
+function spyOnConsole(): Spy[] {
+  return (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+    (m) => vi.spyOn(console, m).mockImplementation(() => {}) as unknown as Spy
+  )
+}
+
 async function load() {
   vi.resetModules()
   return await import('@/lib/ttlock')
@@ -151,6 +178,40 @@ describe('getAccessToken — token request', () => {
     await getAccessToken()
     expect(await getAccessToken()).toBe('tok-3')
     expect(calls[2].params.get('refresh_token')).toBe('ref-2')
+  })
+
+  it('falls back to one full password login when the refresh call itself fails', async () => {
+    // A dead refresh token must not strand a warm instance: it would keep
+    // retrying the same doomed refresh while the owner stands at the locker.
+    mockFetch([
+      { ...LOGIN_OK, expires_in: 3600 },
+      { errcode: 10011, errmsg: 'invalid refresh_token' },
+      { ...LOGIN_OK, access_token: 'tok-fresh' },
+    ])
+    const { getAccessToken } = await load()
+
+    await getAccessToken()
+    expect(await getAccessToken()).toBe('tok-fresh')
+
+    expect(calls).toHaveLength(3)
+    expect(calls[1].params.get('grant_type')).toBe('refresh_token')
+    expect(calls[2].params.get('password')).toBe(MD5)
+    expect(calls[2].params.has('grant_type')).toBe(false)
+  })
+
+  it('throws without looping when the fallback login also fails', async () => {
+    mockFetch([
+      { ...LOGIN_OK, expires_in: 3600 },
+      { errcode: 10011, errmsg: 'invalid refresh_token' },
+      { errcode: 10001, errmsg: 'invalid client, wrong client_id or client_secret' },
+    ])
+    const { getAccessToken, TTLockError } = await load()
+
+    await getAccessToken()
+    const err = await getAccessToken().then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(10001)
+    expect(calls).toHaveLength(3)
   })
 
   it('honours the TTLOCK_API_BASE override', async () => {
@@ -257,8 +318,18 @@ describe('createPasscode', () => {
 
     const startDate = Number(calls[1].params.get('startDate'))
     const endDate = Number(calls[1].params.get('endDate'))
+    // Anchor the start to now as well — a difference alone would accept startDate=0.
+    expect(startDate).toBeGreaterThan(1_700_000_000_000)
     expect(endDate - startDate).toBe(72 * HOUR)
     expect(res).toEqual({ id: 10236, code: '0563456', start: startDate, end: endDate })
+  })
+
+  it('never sends keyboardPwdVersion — the EU portal parameter table omits it', async () => {
+    mockFetch([LOGIN_OK, PASSCODE_OK])
+    const { createPasscode } = await load()
+    await createPasscode({ lockId: 1, type: 'period', hours: 1 })
+
+    expect(calls[1].params.has('keyboardPwdVersion')).toBe(false)
   })
 
   it('one_time: keyboardPwdType=1, startDate sent, endDate key absent from the body', async () => {
@@ -306,6 +377,32 @@ describe('errors', () => {
     expect(err.errcode).toBe(-1003)
     expect(err.errmsg).toBe('Lock does not exist')
     expect(err.message).toContain('Lock does not exist')
+  })
+
+  it('an errcode in a NON-ok body wins over the HTTP status', async () => {
+    // Checking res.ok first would throw "HTTP 400" and lose the real reason.
+    mockFetch([LOGIN_OK, { status: 400, json: { errcode: -3, errmsg: 'Invalid Parameter' } }])
+    const { listLocks, TTLockError } = await load()
+
+    const err = await listLocks().then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(-3)
+    expect(err.errmsg).toBe('Invalid Parameter')
+    expect(err.message).not.toContain('HTTP 400')
+  })
+
+  it('an auth errcode in a NON-ok body still triggers the single re-login', async () => {
+    mockFetch([
+      LOGIN_OK,
+      { status: 400, json: { errcode: 10003, errmsg: 'token does not exist' } },
+      { ...LOGIN_OK, access_token: 'tok-fresh' },
+      { list: [] },
+    ])
+    const { listLocks } = await load()
+
+    expect(await listLocks()).toEqual([])
+    expect(calls).toHaveLength(4)
+    expect(calls[2].params.get('password')).toBe(MD5)
   })
 
   it('a non-ok HTTP status with no errcode becomes TTLockError without echoing the body', async () => {
@@ -366,18 +463,18 @@ describe('nothing secret or code-like reaches console.* or a thrown message', ()
   const SECRETS = [ENV.TTLOCK_CLIENT_SECRET, ENV.TTLOCK_PASSWORD, MD5, 'tok-1', 'ref-1', '0563456']
 
   it('stays silent about secrets, tokens and the generated code on the happy path', async () => {
-    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}))
+    const spies = spyOnConsole()
     mockFetch([LOGIN_OK, { keyboardPwd: '0563456', keyboardPwdId: 10236 }])
     const { createPasscode } = await load()
 
     await createPasscode({ lockId: 1, type: 'period', hours: 24 })
 
-    const logged = spies.flatMap((s) => s.mock.calls.flat()).map((a) => (typeof a === 'string' ? a : JSON.stringify(a) ?? '')).join(' | ')
+    const logged = loggedText(spies)
     for (const secret of SECRETS) expect(logged).not.toContain(secret)
   })
 
   it('keeps secrets out of the thrown error on a failing call', async () => {
-    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}))
+    const spies = spyOnConsole()
     mockFetch([LOGIN_OK, { errcode: -2018, errmsg: 'Permission Denied' }])
     const { createPasscode } = await load()
 
@@ -385,7 +482,15 @@ describe('nothing secret or code-like reaches console.* or a thrown message', ()
     const text = `${err?.message ?? ''} ${err?.stack ?? ''}`
     for (const secret of SECRETS) expect(text).not.toContain(secret)
 
-    const logged = spies.flatMap((s) => s.mock.calls.flat()).map((a) => (typeof a === 'string' ? a : JSON.stringify(a) ?? '')).join(' | ')
+    const logged = loggedText(spies)
     for (const secret of SECRETS) expect(logged).not.toContain(secret)
+  })
+
+  it('the joiner itself catches a secret hidden inside an Error object', () => {
+    // Guard for the guard: JSON.stringify(new Error(x)) is '{}', so a
+    // stringify-only joiner would report a clean log for console.error(err).
+    const spies = spyOnConsole()
+    console.error(new Error(`leaked ${ENV.TTLOCK_CLIENT_SECRET}`))
+    expect(loggedText(spies)).toContain(ENV.TTLOCK_CLIENT_SECRET)
   })
 })

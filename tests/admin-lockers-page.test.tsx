@@ -115,6 +115,16 @@ describe('/admin/lockers — generating a code', () => {
     expect(posted[1].auth).toBe('Bearer test-token')
   })
 
+  it('the default (one_time) click still posts hours — the route validates it either way', async () => {
+    // Dropping hours while the input is disabled would take a 400 from the real
+    // route; the fake fetch here answers 200 to anything, so this must be pinned.
+    await renderAndWait()
+    fireEvent.click(within(card(532323)).getByRole('button', { name: 'צור קוד' }))
+
+    await waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted[1].body).toEqual({ lockId: 532323, type: 'one_time', hours: 72 })
+  })
+
   it('defaults the hours input to 72', async () => {
     await renderAndWait()
     expect(within(card(532323)).getByLabelText(/שעות/)).toHaveValue(72)
