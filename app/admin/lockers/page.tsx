@@ -25,10 +25,22 @@ type LockState = {
 
 const EMPTY: LockState = { type: 'one_time', hours: 72 }
 
+/** TICKET-036 — the client's own failure tokens, which carry no TTLock errcode. */
+const CLIENT_FAILURES: Record<string, string> = {
+  non_json_response: 'TTLock החזיר תשובה לא תקינה',
+  malformed_passcode_response: 'TTLock לא החזיר קוד',
+  timeout: 'TTLock לא ענה בזמן (15 שניות)',
+}
+
+const HOURS_RANGE_ERROR = 'שעות תוקף: בין 1 ל-168'
+
 function errorText(status: number, body: { error?: string; errcode?: number; errmsg?: string }): string {
   if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
   if (body?.error === 'admin_sdk_unavailable') return 'חיבור האדמין לא זמין כרגע'
-  if (body?.error === 'ttlock_error') return `TTLock החזיר שגיאה ${body.errcode ?? ''} — ${body.errmsg ?? ''}`
+  if (body?.error === 'ttlock_error') {
+    const known = body.errmsg ? CLIENT_FAILURES[body.errmsg] : undefined
+    return known ?? `TTLock החזיר שגיאה ${body.errcode ?? ''} — ${body.errmsg ?? ''}`
+  }
   if (body?.error === 'bad_params') return 'הפרמטרים לא תקינים'
   return `השרת החזיר שגיאה (${status})`
 }
@@ -95,6 +107,12 @@ export default function AdminLockersPage() {
 
   async function generate(lock: LockSummary) {
     const current = stateFor(lock.lockId)
+    // The hours field is disabled for a one-time code (its window is doc-fixed), so
+    // the guard only applies to לתקופה. The route's 400 stays the server-side rule.
+    if (current.type !== 'one_time' && !(current.hours >= 1 && current.hours <= 168)) {
+      patch(lock.lockId, { busy: false, error: HOURS_RANGE_ERROR, passcode: undefined })
+      return
+    }
     patch(lock.lockId, { busy: true, error: undefined, passcode: undefined })
     try {
       const res = await adminFetch('/api/admin/ttlock/passcode', {
@@ -107,9 +125,16 @@ export default function AdminLockersPage() {
         patch(lock.lockId, { busy: false, error: errorText(res.status, body) })
         return
       }
+      // A 200 without a usable code must never render as an empty code box with a
+      // validity line — that is what made a failed call look like a working code.
+      const passcode = body as Passcode
+      if (typeof passcode?.code !== 'string' || passcode.code === '') {
+        patch(lock.lockId, { busy: false, error: CLIENT_FAILURES.malformed_passcode_response })
+        return
+      }
       patch(lock.lockId, {
         busy: false,
-        passcode: body as Passcode,
+        passcode,
         passcodeType: current.type,
         passcodeHours: current.hours,
       })
@@ -152,7 +177,7 @@ export default function AdminLockersPage() {
               <div className="space-y-1">
                 <h2 className="text-lg font-semibold">{lock.name}</h2>
                 <p className="text-sm text-gray-500">
-                  סוללה: {lock.battery}% · מזהה: {lock.lockId}
+                  סוללה: {lock.battery === null ? 'לא ידוע' : `${lock.battery}%`} · מזהה: {lock.lockId}
                 </p>
               </div>
 
