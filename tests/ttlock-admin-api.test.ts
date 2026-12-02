@@ -173,6 +173,34 @@ describe.each([
   })
 })
 
+// TICKET-036 — the three new client failures all carry errcode 0. Characterization:
+// the routes already map any TTLockError to 502, these tests pin it. They would turn
+// red if the handler keyed on a non-zero errcode (0 falling through to 500
+// server_error), or dropped/renamed the errmsg token the page's Hebrew text keys on.
+describe.each([
+  ['GET /api/admin/ttlock/locks', h.listLocks, () => locksReq('Bearer good')],
+  ['POST /api/admin/ttlock/passcode', h.createPasscode, () => passcodeReq(VALID)],
+])('%s — an errcode-0 TTLockError', (_name, clientFn, call) => {
+  it.each(['non_json_response', 'malformed_passcode_response', 'timeout'])(
+    '502 ttlock_error with errmsg %s',
+    async (errmsg) => {
+      clientFn.mockRejectedValue(new h.TTLockError(0, errmsg))
+      const res = await call()
+
+      expect(res.status).toBe(502)
+      expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: 0, errmsg })
+    }
+  )
+
+  it('logs nothing from the failure — a TTLock body can echo our credentials', async () => {
+    const spies = spyOnConsole()
+    clientFn.mockRejectedValue(new h.TTLockError(0, 'non_json_response'))
+    await call()
+
+    expect(loggedText(spies)).not.toContain('non_json_response')
+  })
+})
+
 describe('GET /api/admin/ttlock/locks', () => {
   it('returns the locks from the client', async () => {
     const res = await locksReq('Bearer good')
@@ -279,6 +307,13 @@ describe('POST /api/admin/ttlock/passcode', () => {
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'server_error' })
     expect(loggedText(spies)).not.toContain('secret-value')
+  })
+
+  it('passes an errcode-0 malformed_passcode_response through as a 502, not a 500', async () => {
+    h.createPasscode.mockRejectedValue(new h.TTLockError(0, 'malformed_passcode_response'))
+    const res = await passcodeReq(VALID)
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: 0, errmsg: 'malformed_passcode_response' })
   })
 
   it('never puts the generated code into a log line', async () => {

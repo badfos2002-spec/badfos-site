@@ -41,8 +41,20 @@ function body(init: RequestInit | undefined): URLSearchParams {
   return new URLSearchParams(typeof b === 'string' ? b : String(b))
 }
 
-/** Queue of responses; each fetch shifts one. A response may be a plain object (HTTP 200) or {status,json}. */
-function mockFetch(queue: Array<Record<string, unknown> | { status: number; json: unknown }>) {
+/**
+ * Queue of responses; each fetch shifts one. A response may be a plain object
+ * (HTTP 200), {status,json}, {status,raw} — a body that is NOT JSON, which is how
+ * a CDN challenge page or an empty 200 is reproduced — or {reject}, a fetch that
+ * fails at the network level (an abort).
+ */
+function mockFetch(
+  queue: Array<
+    | Record<string, unknown>
+    | { status: number; json: unknown }
+    | { status?: number; raw: string }
+    | { reject: unknown }
+  >
+) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
     const next = queue.shift()
     if (!next) throw new Error(`unexpected extra fetch to ${url}`)
@@ -53,12 +65,21 @@ function mockFetch(queue: Array<Record<string, unknown> | { status: number; json
       // GET carries its params in the query string, POST in the form body.
       params: init?.body ? body(init) : u.searchParams,
     })
+    if ('reject' in next) throw next.reject
     const status = typeof next.status === 'number' ? next.status : 200
+    if ('raw' in next) return new Response(String(next.raw), { status })
     const payload = 'json' in next ? next.json : next
     return new Response(JSON.stringify(payload), { status })
   })
   vi.stubGlobal('fetch', fn)
   return fn
+}
+
+/** An abort as the runtime delivers it: a named error, not a subclass we can import. */
+function abortLike(name: 'AbortError' | 'TimeoutError'): Error {
+  const err = new Error('The operation was aborted')
+  err.name = name
+  return err
 }
 
 const LOGIN_OK = { access_token: 'tok-1', refresh_token: 'ref-1', uid: 2340, expires_in: 7776000 }
@@ -297,6 +318,53 @@ describe('listLocks', () => {
     const { listLocks } = await load()
     expect(await listLocks()).toEqual([])
   })
+
+  // TICKET-036 F3 and the lockId guard.
+  it('a valid errcode-0 body with no list at all still returns [] (unchanged)', async () => {
+    mockFetch([LOGIN_OK, { errcode: 0 }])
+    const { listLocks } = await load()
+    expect(await listLocks()).toEqual([])
+  })
+
+  it('drops a lock whose lockId is not a finite number, and keeps a numeric string id', async () => {
+    mockFetch([
+      LOGIN_OK,
+      {
+        list: [
+          { lockId: 'abc', lockAlias: 'לא מספר', electricQuantity: 50, lockMac: 'A' },
+          { lockAlias: 'בלי מזהה', electricQuantity: 50, lockMac: 'B' },
+          // null and '' coerce to 0 through Number() — a lock keyed 0 would render a
+          // card the owner could click, so these must be dropped, not turned into 0.
+          { lockId: null, lockAlias: 'מזהה null', electricQuantity: 50, lockMac: 'C' },
+          { lockId: '', lockAlias: 'מזהה ריק', electricQuantity: 50, lockMac: 'D' },
+          { lockId: '11', lockAlias: 'מזהה כמחרוזת', electricQuantity: '90', lockMac: 'AA' },
+        ],
+      },
+    ])
+    const { listLocks } = await load()
+
+    expect(await listLocks()).toEqual([
+      { lockId: 11, name: 'מזהה כמחרוזת', battery: 90, mac: 'AA' },
+    ])
+  })
+
+  it('battery is null — never NaN and never a fake 0 — when electricQuantity is missing or not numeric', async () => {
+    mockFetch([
+      LOGIN_OK,
+      {
+        list: [
+          { lockId: 1, lockAlias: 'חסר', lockMac: 'A' },
+          { lockId: 2, lockAlias: 'null', electricQuantity: null, lockMac: 'B' },
+          { lockId: 3, lockAlias: 'ריק', electricQuantity: '', lockMac: 'C' },
+          { lockId: 4, lockAlias: 'טקסט', electricQuantity: 'full', lockMac: 'D' },
+          { lockId: 5, lockAlias: 'אפס', electricQuantity: 0, lockMac: 'E' },
+        ],
+      },
+    ])
+    const { listLocks } = await load()
+
+    expect((await listLocks()).map((lock) => lock.battery)).toEqual([null, null, null, null, 0])
+  })
 })
 
 describe('createPasscode', () => {
@@ -364,6 +432,163 @@ describe('createPasscode', () => {
 
     expect(Number(calls[1].params.get('date'))).toBeGreaterThan(1_700_000_000_000)
     expect(calls[1].params.has('keyboardPwdName')).toBe(false)
+  })
+
+  // TICKET-036 F2 — an errcode-0 answer without a usable code must not become
+  // { id: NaN, code: '' }: the page would print an empty code box with a window.
+  it.each([
+    ['keyboardPwd is missing entirely', { errcode: 0 }],
+    ['keyboardPwd is an empty string', { keyboardPwd: '', keyboardPwdId: 10236 }],
+    // A blank code renders as a visually empty box with «תקף 72 שעות» — the exact
+    // F2 screenshot this ticket exists to kill. A space is not a digit.
+    ['keyboardPwd is only whitespace', { keyboardPwd: '   ', keyboardPwdId: 10236 }],
+    ['keyboardPwd is a newline', { keyboardPwd: '\n', keyboardPwdId: 10236 }],
+    // A JSON number has already lost any leading zero: stringifying 563456 would
+    // show a code that does not open the lock — a false success, worse than none.
+    // To reverse: String(body.keyboardPwd) here and drop this row.
+    ['keyboardPwd is not a string', { keyboardPwd: 563456, keyboardPwdId: 10236 }],
+    ['keyboardPwdId is missing', { keyboardPwd: '0563456' }],
+    ['keyboardPwdId is not a number', { keyboardPwd: '0563456', keyboardPwdId: 'x' }],
+    ['keyboardPwdId is null (which Number() would turn into 0)', { keyboardPwd: '0563456', keyboardPwdId: null }],
+  ])('rejects with malformed_passcode_response when %s', async (_label, payload) => {
+    mockFetch([LOGIN_OK, payload])
+    const { createPasscode, TTLockError } = await load()
+
+    const err = await createPasscode({ lockId: 1, type: 'period', hours: 2 }).then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(0)
+    expect(err.errmsg).toBe('malformed_passcode_response')
+  })
+
+  it('accepts a numeric-string keyboardPwdId and keeps the code exactly as sent', async () => {
+    mockFetch([LOGIN_OK, { keyboardPwd: '0563456', keyboardPwdId: '10236' }])
+    const { createPasscode } = await load()
+
+    const res = await createPasscode({ lockId: 1, type: 'period', hours: 2 })
+    expect(res).toMatchObject({ id: 10236, code: '0563456' })
+  })
+})
+
+describe('TICKET-036 F1 — a body that is not JSON is a failure, whatever the status', () => {
+  const CHALLENGE = '<html><body>Just a moment…</body></html>'
+
+  it.each([
+    ['an HTML challenge page on a 200', { status: 200, raw: CHALLENGE }],
+    ['an empty 200 body', { status: 200, raw: '' }],
+    ['a bare null body on a 200', { status: 200, raw: 'null' }],
+  ])('listLocks rejects on %s instead of reporting "no locks"', async (_label, response) => {
+    mockFetch([LOGIN_OK, response])
+    const { listLocks, TTLockError } = await load()
+
+    const err = await listLocks().then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(200)
+    expect(err.errmsg).toBe('non_json_response')
+  })
+
+  it.each([
+    ['an HTML challenge page on a 200', { status: 200, raw: CHALLENGE }],
+    ['an empty 200 body', { status: 200, raw: '' }],
+  ])('createPasscode rejects on %s', async (_label, response) => {
+    mockFetch([LOGIN_OK, response])
+    const { createPasscode, TTLockError } = await load()
+
+    const err = await createPasscode({ lockId: 1, type: 'period', hours: 2 }).then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errmsg).toBe('non_json_response')
+  })
+
+  it('reports non_json_response on a non-ok status too, with the status as the errcode', async () => {
+    mockFetch([LOGIN_OK, { status: 502, raw: 'bad gateway' }])
+    const { listLocks } = await load()
+
+    const err = await listLocks().then(() => null, (e) => e)
+    expect(err.errcode).toBe(502)
+    expect(err.errmsg).toBe('non_json_response')
+  })
+
+  it('a non-JSON token response is not a successful login', async () => {
+    mockFetch([{ status: 200, raw: CHALLENGE }])
+    const { getAccessToken, TTLockError } = await load()
+
+    const err = await getAccessToken().then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errmsg).toBe('non_json_response')
+  })
+
+  it('puts no body text into the thrown message or a log line', async () => {
+    const spies = spyOnConsole()
+    mockFetch([LOGIN_OK, { status: 200, raw: `<html>${ENV.TTLOCK_CLIENT_SECRET} ${MD5}</html>` }])
+    const { listLocks, TTLockError } = await load()
+
+    const err = await listLocks().then(() => null, (e) => e)
+    // Without this the test passes on err === null — a call that never threw has
+    // an empty message, which is "clean" for all the wrong reasons.
+    expect(err).toBeInstanceOf(TTLockError)
+    const text = `${err?.message ?? ''} ${err?.stack ?? ''} ${loggedText(spies)}`
+    expect(text).not.toContain(ENV.TTLOCK_CLIENT_SECRET)
+    expect(text).not.toContain(MD5)
+    expect(text).not.toContain('<html>')
+  })
+})
+
+describe('TICKET-036 — a request that never answers becomes a timeout', () => {
+  it.each(['AbortError', 'TimeoutError'] as const)(
+    'maps a fetch rejected with %s to TTLockError(0, "timeout")',
+    async (name) => {
+      mockFetch([LOGIN_OK, { reject: abortLike(name) }])
+      const { listLocks, TTLockError } = await load()
+
+      const err = await listLocks().then(() => null, (e) => e)
+      expect(err).toBeInstanceOf(TTLockError)
+      expect(err.errcode).toBe(0)
+      expect(err.errmsg).toBe('timeout')
+    }
+  )
+
+  it('maps a timeout on the token request itself, not just on the v3 call', async () => {
+    mockFetch([{ reject: abortLike('TimeoutError') }])
+    const { getAccessToken, TTLockError } = await load()
+
+    const err = await getAccessToken().then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errmsg).toBe('timeout')
+  })
+
+  it('maps a timeout on the POST passcode call', async () => {
+    mockFetch([LOGIN_OK, { reject: abortLike('TimeoutError') }])
+    const { createPasscode } = await load()
+
+    const err = await createPasscode({ lockId: 1, type: 'period', hours: 2 }).then(() => null, (e) => e)
+    expect(err.errmsg).toBe('timeout')
+  })
+
+  it('attaches an AbortSignal to every fetch — the token POST and the GET', async () => {
+    const fn = mockFetch([LOGIN_OK, { list: [] }])
+    const { listLocks } = await load()
+    await listLocks()
+
+    expect(fn.mock.calls).toHaveLength(2)
+    for (const [, init] of fn.mock.calls) {
+      expect((init as RequestInit | undefined)?.signal).toBeInstanceOf(AbortSignal)
+    }
+  })
+
+  it('attaches an AbortSignal to the passcode POST as well', async () => {
+    const fn = mockFetch([LOGIN_OK, { keyboardPwd: '0563456', keyboardPwdId: 1 }])
+    const { createPasscode } = await load()
+    await createPasscode({ lockId: 1, type: 'period', hours: 2 })
+
+    expect((fn.mock.calls[1][1] as RequestInit).signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('leaves a non-abort network failure as it is — a 500, not a false timeout', async () => {
+    mockFetch([LOGIN_OK, { reject: new TypeError('fetch failed') }])
+    const { listLocks, TTLockError } = await load()
+
+    const err = await listLocks().then(() => null, (e) => e)
+    expect(err).not.toBeInstanceOf(TTLockError)
+    expect(err).toBeInstanceOf(TypeError)
   })
 })
 

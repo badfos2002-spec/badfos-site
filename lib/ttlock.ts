@@ -21,6 +21,12 @@ const DEFAULT_API_BASE = 'https://euapi.ttlock.com'
 const HOUR_MS = 3600 * 1000
 const DAY_MS = 24 * HOUR_MS
 
+/**
+ * TICKET-036 — every request gets this budget. Without it the owner stands at the
+ * locker watching «מייצר…» until the platform's own limit cuts the function off.
+ */
+const REQUEST_TIMEOUT_MS = 15_000
+
 /** Doc, passcode type 1: "only valid for once within 6 hours from the Start Time." */
 const ONE_TIME_WINDOW_MS = 6 * HOUR_MS
 
@@ -35,8 +41,8 @@ export type PasscodeType = keyof typeof KEYBOARD_PWD_TYPE
 export type LockSummary = {
   lockId: number
   name: string
-  /** electricQuantity — "Lock battery percentage". */
-  battery: number
+  /** electricQuantity — "Lock battery percentage"; null when the lock did not report it. */
+  battery: number | null
   mac: string
 }
 
@@ -83,14 +89,20 @@ function readConfig(): Config {
   }
 }
 
-type RawResponse = { ok: boolean; status: number; body: Record<string, unknown> }
+type RawResponse = { ok: boolean; status: number; json: boolean; body: Record<string, unknown> }
 
 /**
  * No doc page we could reach states the error envelope, so both shapes are handled:
  * a non-zero errcode in the body (whatever the HTTP status), or a non-ok status.
  * The body is never put into the message — it can echo what we sent.
  */
-function unwrap({ ok, status, body }: RawResponse): Record<string, unknown> {
+function unwrap({ ok, status, json, body }: RawResponse): Record<string, unknown> {
+  // A body that is not JSON is a failure whatever the status (TICKET-036 F1): a
+  // CDN challenge page or an empty 200 used to parse into {} → errcode 0 → an
+  // empty lock list, so a dead API looked exactly like an empty account.
+  if (!json) {
+    throw new TTLockError(status, 'non_json_response')
+  }
   const errcode = Number(body?.errcode ?? 0)
   if (errcode !== 0) {
     throw new TTLockError(errcode, String(body?.errmsg ?? ''))
@@ -102,8 +114,39 @@ function unwrap({ ok, status, body }: RawResponse): Record<string, unknown> {
 }
 
 async function readJson(res: Response): Promise<RawResponse> {
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  return { ok: res.ok, status: res.status, body }
+  const parsed = await res.json().catch(() => null)
+  // Only a JSON object counts: an array or a bare null carries no envelope either.
+  const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+  return {
+    ok: res.ok,
+    status: res.status,
+    json,
+    body: json ? (parsed as Record<string, unknown>) : {},
+  }
+}
+
+/**
+ * Every request to TTLock. An abort — ours after REQUEST_TIMEOUT_MS, which the
+ * runtime reports as AbortError or TimeoutError — becomes a TTLockError the routes
+ * turn into a 502 and the page shows in Hebrew. Nothing from the failure is logged.
+ */
+async function timedFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name
+    if (name === 'AbortError' || name === 'TimeoutError') {
+      throw new TTLockError(0, 'timeout')
+    }
+    throw error
+  }
+}
+
+/** A number or a numeric string; null/undefined/'' are missing, not 0 (TICKET-036). */
+function finiteNumber(raw: unknown): number | null {
+  const value =
+    typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  return Number.isFinite(value) ? value : null
 }
 
 // --- Token ---------------------------------------------------------------
@@ -111,7 +154,7 @@ async function readJson(res: Response): Promise<RawResponse> {
 let cached: { accessToken: string; refreshToken: string; expiresAt: number } | null = null
 
 async function tokenRequest(cfg: Config, form: URLSearchParams): Promise<string> {
-  const res = await fetch(`${cfg.apiBase}/oauth2/token`, {
+  const res = await timedFetch(`${cfg.apiBase}/oauth2/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form,
@@ -186,8 +229,8 @@ async function send(
   const url = `${cfg.apiBase}${path}`
   const res =
     method === 'GET'
-      ? await fetch(`${url}?${form.toString()}`, { method: 'GET' })
-      : await fetch(url, {
+      ? await timedFetch(`${url}?${form.toString()}`, { method: 'GET' })
+      : await timedFetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form,
@@ -214,12 +257,20 @@ async function callV3(
 export async function listLocks(): Promise<LockSummary[]> {
   const body = await callV3('/v3/lock/list', { pageNo: 1, pageSize: 100 }, 'GET')
   const list = Array.isArray(body.list) ? (body.list as Record<string, unknown>[]) : []
-  return list.map((lock) => ({
-    lockId: Number(lock.lockId),
-    name: String(lock.lockAlias || lock.lockName || ''),
-    battery: Number(lock.electricQuantity),
-    mac: String(lock.lockMac ?? ''),
-  }))
+  return list.flatMap((lock) => {
+    const lockId = finiteNumber(lock.lockId)
+    // A lock we cannot address is dropped: a card keyed 0 or NaN would invite a
+    // click that can only fail.
+    if (lockId === null) return []
+    return [
+      {
+        lockId,
+        name: String(lock.lockAlias || lock.lockName || ''),
+        battery: finiteNumber(lock.electricQuantity),
+        mac: String(lock.lockMac ?? ''),
+      },
+    ]
+  })
 }
 
 export async function createPasscode({
@@ -252,9 +303,18 @@ export async function createPasscode({
   }
 
   const body = await callV3('/v3/keyboardPwd/get', params, 'POST')
+  // An errcode-0 answer without a usable code is a failure, not a code: it used to
+  // return { id: NaN, code: '' } and the page printed an empty box with a window.
+  // Blank counts as empty — a space is not a digit — but nothing beyond that is
+  // checked: the lock may use a variable code length.
+  const id = finiteNumber(body.keyboardPwdId)
+  const code = body.keyboardPwd
+  if (id === null || typeof code !== 'string' || code.trim() === '') {
+    throw new TTLockError(0, 'malformed_passcode_response')
+  }
   return {
-    id: Number(body.keyboardPwdId),
-    code: String(body.keyboardPwd ?? ''),
+    id,
+    code,
     start,
     end: start + (oneTime ? ONE_TIME_WINDOW_MS : hours * HOUR_MS),
   }
