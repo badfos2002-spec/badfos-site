@@ -225,6 +225,8 @@ describe('TICKET-036 — a broken answer never looks like a code', () => {
 
   it.each([
     ['an empty code string', { ...CODE, code: '' }],
+    // A blank code box with «תקף 72 שעות» under it is the F2 screenshot itself.
+    ['a whitespace-only code', { ...CODE, code: '   ' }],
     ['no code field at all', { id: 10236, start: CODE.start, end: CODE.end }],
     ['a non-string code', { ...CODE, code: 123456 }],
   ])('shows «TTLock לא החזיר קוד» and no code box when the 200 body has %s', async (_label, payload) => {

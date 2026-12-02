@@ -439,6 +439,13 @@ describe('createPasscode', () => {
   it.each([
     ['keyboardPwd is missing entirely', { errcode: 0 }],
     ['keyboardPwd is an empty string', { keyboardPwd: '', keyboardPwdId: 10236 }],
+    // A blank code renders as a visually empty box with «תקף 72 שעות» — the exact
+    // F2 screenshot this ticket exists to kill. A space is not a digit.
+    ['keyboardPwd is only whitespace', { keyboardPwd: '   ', keyboardPwdId: 10236 }],
+    ['keyboardPwd is a newline', { keyboardPwd: '\n', keyboardPwdId: 10236 }],
+    // A JSON number has already lost any leading zero: stringifying 563456 would
+    // show a code that does not open the lock — a false success, worse than none.
+    // To reverse: String(body.keyboardPwd) here and drop this row.
     ['keyboardPwd is not a string', { keyboardPwd: 563456, keyboardPwdId: 10236 }],
     ['keyboardPwdId is missing', { keyboardPwd: '0563456' }],
     ['keyboardPwdId is not a number', { keyboardPwd: '0563456', keyboardPwdId: 'x' }],
@@ -512,9 +519,12 @@ describe('TICKET-036 F1 — a body that is not JSON is a failure, whatever the s
   it('puts no body text into the thrown message or a log line', async () => {
     const spies = spyOnConsole()
     mockFetch([LOGIN_OK, { status: 200, raw: `<html>${ENV.TTLOCK_CLIENT_SECRET} ${MD5}</html>` }])
-    const { listLocks } = await load()
+    const { listLocks, TTLockError } = await load()
 
     const err = await listLocks().then(() => null, (e) => e)
+    // Without this the test passes on err === null — a call that never threw has
+    // an empty message, which is "clean" for all the wrong reasons.
+    expect(err).toBeInstanceOf(TTLockError)
     const text = `${err?.message ?? ''} ${err?.stack ?? ''} ${loggedText(spies)}`
     expect(text).not.toContain(ENV.TTLOCK_CLIENT_SECRET)
     expect(text).not.toContain(MD5)
