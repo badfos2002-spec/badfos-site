@@ -1,0 +1,238 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { adminFetch } from '@/lib/admin-fetch'
+import type { LockSummary, Passcode, PasscodeType } from '@/lib/ttlock'
+
+// TICKET-035 — the TTLock pilot screen. One padlock, no gateway, no order linkage:
+// the owner opens this page at the locker, generates a code and reads it off the
+// phone. Nothing is persisted.
+
+const HOUR_MS = 3600 * 1000
+/** Doc, passcode type 1: "only valid for once within 6 hours from the Start Time." */
+const ONE_TIME_HOURS = 6
+
+type LockState = {
+  type: PasscodeType
+  hours: number
+  passcode?: Passcode
+  /** The type the shown passcode was created with — the window text follows it. */
+  passcodeType?: PasscodeType
+  passcodeHours?: number
+  error?: string
+  busy?: boolean
+}
+
+const EMPTY: LockState = { type: 'one_time', hours: 72 }
+
+function errorText(status: number, body: { error?: string; errcode?: number; errmsg?: string }): string {
+  if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
+  if (body?.error === 'admin_sdk_unavailable') return 'חיבור האדמין לא זמין כרגע'
+  if (body?.error === 'ttlock_error') return `TTLock החזיר שגיאה ${body.errcode ?? ''} — ${body.errmsg ?? ''}`
+  if (body?.error === 'bad_params') return 'הפרמטרים לא תקינים'
+  return `השרת החזיר שגיאה (${status})`
+}
+
+async function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  // Fallback for browsers (or an insecure context) without the clipboard API.
+  const field = document.createElement('textarea')
+  field.value = text
+  field.setAttribute('readonly', '')
+  field.style.position = 'fixed'
+  field.style.opacity = '0'
+  document.body.appendChild(field)
+  field.select()
+  document.execCommand('copy')
+  document.body.removeChild(field)
+}
+
+function formatWindowEnd(end: number): string {
+  return new Date(end).toLocaleString('he-IL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+export default function AdminLockersPage() {
+  const [locks, setLocks] = useState<LockSummary[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [state, setState] = useState<Record<number, LockState>>({})
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const res = await adminFetch('/api/admin/ttlock/locks')
+        const body = await res.json().catch(() => ({}))
+        if (!alive) return
+        if (!res.ok) {
+          setLoadError(errorText(res.status, body))
+          setLocks([])
+          return
+        }
+        setLocks(Array.isArray(body.locks) ? body.locks : [])
+      } catch {
+        if (alive) {
+          setLoadError('לא הצלחנו לטעון את רשימת המנעולים')
+          setLocks([])
+        }
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const stateFor = (lockId: number): LockState => state[lockId] ?? EMPTY
+  const patch = (lockId: number, next: Partial<LockState>) =>
+    setState((prev) => ({ ...prev, [lockId]: { ...(prev[lockId] ?? EMPTY), ...next } }))
+
+  async function generate(lock: LockSummary) {
+    const current = stateFor(lock.lockId)
+    patch(lock.lockId, { busy: true, error: undefined, passcode: undefined })
+    try {
+      const res = await adminFetch('/api/admin/ttlock/passcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lockId: lock.lockId, type: current.type, hours: current.hours }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        patch(lock.lockId, { busy: false, error: errorText(res.status, body) })
+        return
+      }
+      patch(lock.lockId, {
+        busy: false,
+        passcode: body as Passcode,
+        passcodeType: current.type,
+        passcodeHours: current.hours,
+      })
+    } catch {
+      patch(lock.lockId, { busy: false, error: 'לא הצלחנו ליצור קוד' })
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <header className="space-y-1">
+        <h1 className="text-2xl font-bold">לוקרים</h1>
+        <p className="text-sm text-gray-500">
+          פיילוט: יצירת קוד מהשרת למנעול TTLock. הקוד לא נשמר — מעבירים אותו ללקוח מהמסך.
+        </p>
+      </header>
+
+      {loadError && (
+        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+          {loadError}
+        </p>
+      )}
+
+      {locks === null && <p className="text-sm text-gray-500">טוען מנעולים…</p>}
+
+      {locks !== null && locks.length === 0 && !loadError && (
+        <p className="text-sm text-gray-500">אין מנעולים בחשבון עדיין.</p>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {(locks ?? []).map((lock) => {
+          const s = stateFor(lock.lockId)
+          const oneTime = s.type === 'one_time'
+          return (
+            <section
+              key={lock.lockId}
+              data-lock-id={lock.lockId}
+              className="space-y-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+            >
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold">{lock.name}</h2>
+                <p className="text-sm text-gray-500">
+                  סוללה: {lock.battery}% · מזהה: {lock.lockId}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor={`type-${lock.lockId}`} className="block text-sm font-medium">
+                    סוג קוד
+                  </label>
+                  <select
+                    id={`type-${lock.lockId}`}
+                    value={s.type}
+                    onChange={(e) => patch(lock.lockId, { type: e.target.value as PasscodeType })}
+                    className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-base"
+                  >
+                    <option value="one_time">חד-פעמי</option>
+                    <option value="period">לתקופה</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor={`hours-${lock.lockId}`} className="block text-sm font-medium">
+                    שעות תוקף
+                  </label>
+                  <input
+                    id={`hours-${lock.lockId}`}
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={s.hours}
+                    disabled={oneTime}
+                    onChange={(e) => patch(lock.lockId, { hours: Number(e.target.value) })}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-base disabled:bg-gray-100 disabled:text-gray-400"
+                  />
+                  {oneTime && (
+                    <p className="text-xs text-gray-500">בקוד חד-פעמי התוקף קבוע ולא תלוי בשדה הזה.</p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => generate(lock)}
+                  disabled={s.busy}
+                  className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60"
+                >
+                  {s.busy ? 'מייצר…' : 'צור קוד'}
+                </button>
+              </div>
+
+              {s.error && (
+                <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                  {s.error}
+                </p>
+              )}
+
+              {s.passcode && (
+                <div className="space-y-2 rounded-lg bg-gray-50 p-4 text-center">
+                  <span
+                    dir="ltr"
+                    className="block select-all font-mono text-3xl font-bold tracking-widest"
+                  >
+                    {s.passcode.code}
+                  </span>
+                  <p className="text-sm text-gray-600">
+                    {s.passcodeType === 'one_time'
+                      ? `קוד חד-פעמי — תקף לשימוש אחד בתוך ${ONE_TIME_HOURS} שעות מעכשיו`
+                      : `תקף ${s.passcodeHours} שעות — עד ${formatWindowEnd(s.passcode.end)}`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(s.passcode!.code)}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium"
+                  >
+                    העתק
+                  </button>
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
