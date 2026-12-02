@@ -20,6 +20,8 @@ import AdminLockersPage from '@/app/admin/lockers/page'
 const LOCKS = [
   { lockId: 532323, name: 'מנעול לוקר 1', battery: 55, mac: 'C5:40:E0:9C:8C:C1' },
   { lockId: 991100, name: 'מנעול לוקר 2', battery: 12, mac: 'AA:BB:CC:DD:EE:FF' },
+  // TICKET-036 F3 — the client now reports an unknown battery as null instead of NaN.
+  { lockId: 773300, name: 'מנעול לוקר 3', battery: null as number | null, mac: 'FF:EE:DD:CC:BB:AA' },
 ]
 const CODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
 
@@ -214,6 +216,133 @@ describe('/admin/lockers — the one-time window comes from the doc, not from th
     await scope.findByText('0563456')
 
     expect(scope.getByText(/72 שעות/)).toBeInTheDocument()
+  })
+})
+
+describe('TICKET-036 — a broken answer never looks like a code', () => {
+  /** The big ltr code box — its absence is what proves no empty code was shown. */
+  const codeBox = (lockId: number) => card(lockId).querySelector('span[dir="ltr"]')
+
+  it.each([
+    ['an empty code string', { ...CODE, code: '' }],
+    ['no code field at all', { id: 10236, start: CODE.start, end: CODE.end }],
+    ['a non-string code', { ...CODE, code: 123456 }],
+  ])('shows «TTLock לא החזיר קוד» and no code box when the 200 body has %s', async (_label, payload) => {
+    passcodeResponse = () => new Response(JSON.stringify(payload))
+    await renderAndWait()
+    const scope = within(card(532323))
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    const err = await scope.findByRole('alert')
+    expect(err).toHaveTextContent('TTLock לא החזיר קוד')
+    expect(codeBox(532323)).toBeNull()
+    // ...and no window text either — that pairing is exactly what faked a code.
+    expect(scope.queryByText(/תקף/)).not.toBeInTheDocument()
+  })
+
+  it('shows «סוללה: לא ידוע» for a lock with an unknown battery, and no percent sign', async () => {
+    await renderAndWait()
+
+    expect(within(card(773300)).getByText(/סוללה: לא ידוע/)).toBeInTheDocument()
+    expect(within(card(773300)).queryByText(/%/)).not.toBeInTheDocument()
+    // The known batteries still render as a percentage.
+    expect(within(card(532323)).getByText(/סוללה: 55%/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['non_json_response', 'TTLock החזיר תשובה לא תקינה'],
+    ['malformed_passcode_response', 'TTLock לא החזיר קוד'],
+    ['timeout', 'TTLock לא ענה בזמן (15 שניות)'],
+  ])('turns the %s token from a 502 into its Hebrew text', async (errmsg, text) => {
+    passcodeResponse = () =>
+      new Response(JSON.stringify({ error: 'ttlock_error', errcode: 0, errmsg }), { status: 502 })
+    await renderAndWait()
+    const scope = within(card(532323))
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    const err = await scope.findByRole('alert')
+    expect(err).toHaveTextContent(text)
+    // The generic line must not leak through for these tokens.
+    expect(err).not.toHaveTextContent('החזיר שגיאה')
+  })
+
+  it('keeps the generic text for any other ttlock_error', async () => {
+    passcodeResponse = () =>
+      new Response(JSON.stringify({ error: 'ttlock_error', errcode: -1003, errmsg: 'Lock does not exist' }), { status: 502 })
+    await renderAndWait()
+    const scope = within(card(532323))
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    expect(await scope.findByRole('alert')).toHaveTextContent('TTLock החזיר שגיאה -1003 — Lock does not exist')
+  })
+
+  it('shows the non_json_response text on the list call too', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 'ttlock_error', errcode: 200, errmsg: 'non_json_response' }), { status: 502 }))
+    )
+    render(<AdminLockersPage />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('TTLock החזיר תשובה לא תקינה')
+    // A failed list call must never read as «אין מנעולים בחשבון עדיין».
+    expect(screen.queryByText(/אין מנעולים/)).not.toBeInTheDocument()
+  })
+})
+
+describe('TICKET-036 — the client-side hours guard', () => {
+  /** Switch the card to לתקופה (the hours field is disabled for a one-time code). */
+  function setPeriodHours(lockId: number, value: string) {
+    const scope = within(card(lockId))
+    fireEvent.change(scope.getByLabelText(/סוג קוד/), { target: { value: 'period' } })
+    fireEvent.change(scope.getByLabelText(/שעות/), { target: { value } })
+    return scope
+  }
+
+  it.each([['0'], ['169'], ['']])('shows the inline error and sends NO request for hours "%s"', async (value) => {
+    await renderAndWait()
+    const scope = setPeriodHours(532323, value)
+    // One fetch so far: the lock list on mount.
+    expect(posted).toHaveLength(1)
+
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    const err = await scope.findByRole('alert')
+    expect(err).toHaveTextContent('שעות תוקף: בין 1 ל-168')
+    expect(posted).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['1'], ['168']])('accepts the edge %s and posts it', async (value) => {
+    await renderAndWait()
+    const scope = setPeriodHours(532323, value)
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    await waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted[1].body).toEqual({ lockId: 532323, type: 'period', hours: Number(value) })
+  })
+
+  it('never blocks a one-time code — its window is doc-fixed and the field is disabled', async () => {
+    await renderAndWait()
+    // Leave 0 behind in the card's state, then switch back to חד-פעמי.
+    const scope = setPeriodHours(532323, '0')
+    fireEvent.change(scope.getByLabelText(/סוג קוד/), { target: { value: 'one_time' } })
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    await scope.findByText('0563456')
+    expect(scope.queryByText(/שעות תוקף: בין/)).not.toBeInTheDocument()
+  })
+
+  it('clears a previous hours error once a valid value is generated', async () => {
+    await renderAndWait()
+    const scope = setPeriodHours(532323, '0')
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+    await scope.findByRole('alert')
+
+    fireEvent.change(scope.getByLabelText(/שעות/), { target: { value: '24' } })
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    await scope.findByText('0563456')
+    expect(scope.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 
