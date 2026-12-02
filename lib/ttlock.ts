@@ -144,15 +144,22 @@ async function accessTokenFor(cfg: Config): Promise<string> {
     return cached.accessToken
   }
   if (cached?.refreshToken) {
-    return await tokenRequest(
-      cfg,
-      new URLSearchParams({
-        clientId: cfg.clientId,
-        clientSecret: cfg.clientSecret,
-        grant_type: 'refresh_token',
-        refresh_token: cached.refreshToken,
-      })
-    )
+    try {
+      return await tokenRequest(
+        cfg,
+        new URLSearchParams({
+          clientId: cfg.clientId,
+          clientSecret: cfg.clientSecret,
+          grant_type: 'refresh_token',
+          refresh_token: cached.refreshToken,
+        })
+      )
+    } catch {
+      // A dead refresh token (errcode 10011) would otherwise be retried forever
+      // by a warm instance, failing while the owner stands at the locker. Drop it
+      // and fall through to one full password login; if that fails too, it throws.
+      cached = null
+    }
   }
   return await login(cfg)
 }
