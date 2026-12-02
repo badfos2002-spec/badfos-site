@@ -9,28 +9,38 @@ import { NextRequest } from 'next/server'
 // Note the mock ADDS adminSdkUnavailable — tests/deals-api.test.ts mocks only
 // { adminDb, adminAuth }, and these routes import adminSdkUnavailable as well.
 
-const h = vi.hoisted(() => ({
-  verifyIdToken: vi.fn(),
-  adminSdkUnavailable: vi.fn<[], string | null>(),
-  listLocks: vi.fn(),
-  createPasscode: vi.fn(),
-}))
+// The stand-in TTLockError lives inside vi.hoisted together with the mocks: a
+// top-level class cannot be referenced from a vi.mock factory, which is hoisted
+// above it.
+const h = vi.hoisted(() => {
+  class TTLockError extends Error {
+    errcode: number
+    errmsg: string
+    constructor(errcode: number, errmsg: string) {
+      super(`TTLock error ${errcode}: ${errmsg}`)
+      this.name = 'TTLockError'
+      this.errcode = errcode
+      this.errmsg = errmsg
+    }
+  }
+  return {
+    verifyIdToken: vi.fn(),
+    adminSdkUnavailable: vi.fn(() => null as string | null),
+    listLocks: vi.fn(),
+    createPasscode: vi.fn(),
+    TTLockError,
+  }
+})
 
 vi.mock('@/lib/firebase-admin', () => ({
   adminAuth: { verifyIdToken: h.verifyIdToken },
   adminSdkUnavailable: h.adminSdkUnavailable,
 }))
 
-class TTLockError extends Error {
-  constructor(public readonly errcode: number, public readonly errmsg: string) {
-    super(`TTLock error ${errcode}: ${errmsg}`)
-    this.name = 'TTLockError'
-  }
-}
 vi.mock('@/lib/ttlock', () => ({
   listLocks: h.listLocks,
   createPasscode: h.createPasscode,
-  TTLockError,
+  TTLockError: h.TTLockError,
 }))
 
 import { GET as getLocks } from '@/app/api/admin/ttlock/locks/route'
@@ -40,15 +50,18 @@ const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 const LOCKS = [{ lockId: 532323, name: 'מנעול לוקר 1', battery: 55, mac: 'C5:40:E0:9C:8C:C1' }]
 const PASSCODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
 
-function locksReq(authorization?: string) {
+// null means "send no Authorization header at all". It must not be undefined:
+// a default parameter treats undefined as absent and would quietly re-add the
+// good token, which is how the POST route's 401 test first passed with a 200.
+function locksReq(authorization: string | null = 'Bearer good') {
   const headers: Record<string, string> = {}
-  if (authorization !== undefined) headers.authorization = authorization
+  if (authorization !== null) headers.authorization = authorization
   return getLocks(new NextRequest('https://badfos.co.il/api/admin/ttlock/locks', { headers }))
 }
 
-function passcodeReq(body: unknown, authorization: string | undefined = 'Bearer good') {
+function passcodeReq(body: unknown, authorization: string | null = 'Bearer good') {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  if (authorization !== undefined) headers.authorization = authorization
+  if (authorization !== null) headers.authorization = authorization
   return postPasscode(
     new NextRequest('https://badfos.co.il/api/admin/ttlock/passcode', { method: 'POST', headers, body: JSON.stringify(body) })
   )
@@ -74,11 +87,11 @@ beforeEach(() => {
 })
 
 describe.each([
-  ['GET /api/admin/ttlock/locks', (auth?: string) => locksReq(auth)],
-  ['POST /api/admin/ttlock/passcode', (auth?: string) => passcodeReq(VALID, auth)],
+  ['GET /api/admin/ttlock/locks', (auth: string | null) => locksReq(auth)],
+  ['POST /api/admin/ttlock/passcode', (auth: string | null) => passcodeReq(VALID, auth)],
 ])('%s — the copied auth block', (_name, call) => {
   it('401 unauthorized with no Authorization header', async () => {
-    const res = await call(undefined)
+    const res = await call(null)
     expect(res.status).toBe(401)
     expect(await res.json()).toEqual({ error: 'unauthorized' })
   })
@@ -139,7 +152,7 @@ describe('GET /api/admin/ttlock/locks', () => {
   })
 
   it('502 passes the TTLockError errcode and errmsg through', async () => {
-    h.listLocks.mockRejectedValue(new TTLockError(10004, 'token is invalide or revoked'))
+    h.listLocks.mockRejectedValue(new h.TTLockError(10004, 'token is invalide or revoked'))
     const res = await locksReq('Bearer good')
     expect(res.status).toBe(502)
     expect(await res.json()).toMatchObject({ errcode: 10004, errmsg: 'token is invalide or revoked' })
@@ -200,7 +213,7 @@ describe('POST /api/admin/ttlock/passcode', () => {
   })
 
   it('502 passes the TTLockError errcode and errmsg through', async () => {
-    h.createPasscode.mockRejectedValue(new TTLockError(-1003, 'Lock does not exist'))
+    h.createPasscode.mockRejectedValue(new h.TTLockError(-1003, 'Lock does not exist'))
     const res = await passcodeReq(VALID)
     expect(res.status).toBe(502)
     expect(await res.json()).toMatchObject({ errcode: -1003, errmsg: 'Lock does not exist' })

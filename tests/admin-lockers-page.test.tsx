@@ -215,7 +215,8 @@ describe('the admin nav', () => {
   })
 
   it('imports Lock from lucide-react', () => {
-    const imports = layout.slice(layout.indexOf("from 'lucide-react'") - 400, layout.indexOf("from 'lucide-react'"))
-    expect(imports).toMatch(/\bLock\b/)
+    const end = layout.indexOf("from 'lucide-react'")
+    expect(end).toBeGreaterThan(0)
+    expect(layout.slice(0, end)).toMatch(/^\s*Lock,$/m)
   })
 })
