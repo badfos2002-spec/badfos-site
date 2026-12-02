@@ -268,14 +268,34 @@ describe('TICKET-036 — a broken answer never looks like a code', () => {
     expect(err).not.toHaveTextContent('החזיר שגיאה')
   })
 
-  it('keeps the generic text for any other ttlock_error', async () => {
+  it.each([
+    [-1003, 'Lock does not exist', 'TTLock החזיר שגיאה -1003 — Lock does not exist'],
+    // An errmsg that happens to name a prototype member must not be looked up as
+    // one: an inherited function is truthy, and React renders it as nothing —
+    // a blank red box instead of a readable error (דניאל, review of a3a1828).
+    [5, 'toString', 'TTLock החזיר שגיאה 5 — toString'],
+    [5, 'constructor', 'TTLock החזיר שגיאה 5 — constructor'],
+    [5, 'hasOwnProperty', 'TTLock החזיר שגיאה 5 — hasOwnProperty'],
+  ])('keeps the generic text for ttlock_error %i / %s', async (errcode, errmsg, text) => {
     passcodeResponse = () =>
-      new Response(JSON.stringify({ error: 'ttlock_error', errcode: -1003, errmsg: 'Lock does not exist' }), { status: 502 })
+      new Response(JSON.stringify({ error: 'ttlock_error', errcode, errmsg }), { status: 502 })
     await renderAndWait()
     const scope = within(card(532323))
     fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
 
-    expect(await scope.findByRole('alert')).toHaveTextContent('TTLock החזיר שגיאה -1003 — Lock does not exist')
+    const err = await scope.findByRole('alert')
+    expect(err).toHaveTextContent(text)
+    expect(err.textContent?.trim()).not.toBe('')
+  })
+
+  it('keeps the generic text when errmsg is not a string at all', async () => {
+    passcodeResponse = () =>
+      new Response(JSON.stringify({ error: 'ttlock_error', errcode: 5, errmsg: 42 }), { status: 502 })
+    await renderAndWait()
+    const scope = within(card(532323))
+    fireEvent.click(scope.getByRole('button', { name: 'צור קוד' }))
+
+    expect(await scope.findByRole('alert')).toHaveTextContent('TTLock החזיר שגיאה 5 — 42')
   })
 
   it('shows the non_json_response text on the list call too', async () => {
