@@ -128,7 +128,7 @@ export default function AdminLockersPage() {
       // A 200 without a usable code must never render as an empty code box with a
       // validity line — that is what made a failed call look like a working code.
       const passcode = body as Passcode
-      if (typeof passcode?.code !== 'string' || passcode.code === '') {
+      if (typeof passcode?.code !== 'string' || passcode.code.trim() === '') {
         patch(lock.lockId, { busy: false, error: CLIENT_FAILURES.malformed_passcode_response })
         return
       }

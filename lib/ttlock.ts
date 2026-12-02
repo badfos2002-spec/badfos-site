@@ -305,10 +305,11 @@ export async function createPasscode({
   const body = await callV3('/v3/keyboardPwd/get', params, 'POST')
   // An errcode-0 answer without a usable code is a failure, not a code: it used to
   // return { id: NaN, code: '' } and the page printed an empty box with a window.
-  // Only non-empty is checked — the lock may use a variable code length.
+  // Blank counts as empty — a space is not a digit — but nothing beyond that is
+  // checked: the lock may use a variable code length.
   const id = finiteNumber(body.keyboardPwdId)
   const code = body.keyboardPwd
-  if (id === null || typeof code !== 'string' || code === '') {
+  if (id === null || typeof code !== 'string' || code.trim() === '') {
     throw new TTLockError(0, 'malformed_passcode_response')
   }
   return {
