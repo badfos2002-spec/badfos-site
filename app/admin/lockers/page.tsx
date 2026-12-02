@@ -38,7 +38,12 @@ function errorText(status: number, body: { error?: string; errcode?: number; err
   if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
   if (body?.error === 'admin_sdk_unavailable') return 'חיבור האדמין לא זמין כרגע'
   if (body?.error === 'ttlock_error') {
-    const known = body.errmsg ? CLIENT_FAILURES[body.errmsg] : undefined
+    // Own keys only: an errmsg like 'toString' would otherwise return an inherited
+    // function, which React renders as an empty alert box.
+    const known =
+      typeof body.errmsg === 'string' && Object.prototype.hasOwnProperty.call(CLIENT_FAILURES, body.errmsg)
+        ? CLIENT_FAILURES[body.errmsg]
+        : undefined
     return known ?? `TTLock החזיר שגיאה ${body.errcode ?? ''} — ${body.errmsg ?? ''}`
   }
   if (body?.error === 'bad_params') return 'הפרמטרים לא תקינים'
