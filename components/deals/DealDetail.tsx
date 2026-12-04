@@ -16,7 +16,9 @@ export default function DealDetail({ deal }: { deal: Deal }) {
           לכל המבצעים
         </Link>
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 lg:gap-12">
-          <DealPicture deal={deal} eager className="rounded-2xl shadow-lg" />
+          {/* One column under lg; from lg half of the max-w-7xl container
+              minus its px-8 and the 48px gap → (1280 - 64 - 48) / 2 = 584px. */}
+          <DealPicture deal={deal} eager className="rounded-2xl shadow-lg" sizes="(max-width: 1023px) 100vw, 584px" />
           <div className="flex flex-col gap-4">
             <h1 className="text-3xl font-black leading-tight text-gray-900 lg:text-4xl">{deal.title}</h1>
             <div className="flex flex-wrap items-center gap-2">
