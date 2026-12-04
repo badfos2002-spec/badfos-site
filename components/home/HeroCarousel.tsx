@@ -40,9 +40,10 @@ type Props = {
   /** TICKET-029: every deal marked «בהירו» joins the rotation first —
       consecutively, in the admin's sort order, each with its own dwell
       (8000 ms) and its own alt/link/image — and the 5 product photos follow.
-      Their Storage graphics render as plain `<img>` like `DealPicture`, not
-      through `next/image`; only index 0 is the eager fetchPriority="high" LCP
-      candidate. Empty or missing → today's 5-photo hero, unchanged. */
+      Their Storage graphics go through the image optimizer like `DealPicture`
+      (TICKET-037) on their own `<img>` rather than the `next/image` component;
+      only index 0 is the eager fetchPriority="high" LCP candidate. Empty or
+      missing → today's 5-photo hero, unchanged. */
   leadSlides?: HeroSlide[]
   /** Fires with the new index when the active slide starts changing, so the
       hero copy can crossfade together with the image. */
@@ -177,7 +178,7 @@ function SlideImage({ slide, plain, className, priority }: { slide: HeroSlide; p
       src={slide.image}
       alt={slide.alt}
       fill
-      sizes="(max-width: 768px) 100vw, 550px"
+      sizes={SLIDE_SIZES}
       className={`object-cover rounded-[1.5rem] absolute inset-0 ${className}`}
       priority={priority}
     />
