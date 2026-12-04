@@ -15,6 +15,13 @@ export default function SmoothScrollProvider({ children }: { children: React.Rea
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (prefersReduced) return
 
+    // Touch devices: native scroll too (TICKET-037). Lenis' rAF plus the
+    // permanent gsap.ticker ran on every phone and cost 12.5 s of main thread
+    // on the slowed mobile profile, for smoothing a finger never asked for.
+    // ScrollTrigger listens to `scroll` itself, so the reveals keep working.
+    const coarsePointer = window.matchMedia('(pointer: coarse)').matches
+    if (coarsePointer) return
+
     const lenis = new Lenis({
       duration: 1.1,
       smoothWheel: true,
