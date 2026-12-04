@@ -135,11 +135,16 @@ describe('the call sites', () => {
     expect(src).not.toMatch(/useGLTF\.preload\('\/models\//)
   })
 
-  it('the share page still downloads one model: no preload outside preloadFamily', () => {
+  it('the share page still downloads one model: the file holds exactly one preload call, inside preloadFamily', () => {
     const src = read(MODEL)
-    const body = src.slice(src.indexOf('export function preloadFamily('))
-    const count = (s: string) => s.split('.preload(').length - 1
-    expect(count(body)).toBeGreaterThan(0)
-    expect(count(src)).toBe(count(body))
+    // Counted over the WHOLE file and bounded by preloadFamily's own closing
+    // brace: drei preloads conventionally sit at the bottom of a module, and a
+    // module-scope `useGLTF.preload(someUrl)` added down there — no '/models/'
+    // literal to catch it — is exactly the regression the comment above
+    // preloadFamily guards against (the share page must fetch ONE model).
+    const start = src.indexOf('export function preloadFamily(')
+    const body = src.slice(start, src.indexOf('\n}', start))
+    expect(body).toContain('useGLTF.preload(')
+    expect(src.split('useGLTF.preload(').length - 1).toBe(1)
   })
 })
