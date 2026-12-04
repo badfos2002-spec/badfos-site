@@ -1,7 +1,15 @@
+import type { Metadata } from 'next'
 import Link from 'next/link'
 import Image from 'next/image'
 import { Home, Shirt } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+
+// The root layout sets `title` as a plain string and defines no `title.template`,
+// so nothing appends the brand for us — the suffix is written out here. Without
+// this, every 404 carried the site-wide title and read like a real page.
+export const metadata: Metadata = {
+  title: 'העמוד לא נמצא | בדפוס',
+}
 
 export default function NotFound() {
   return (
