@@ -762,9 +762,10 @@ export default function Tshirt3DModel({
  * (the preload storm starved the design-texture request and the sketch appeared
  * without its artwork).
  *
- * TICKET-037: this used to warm all 15 GLBs — 11.5 MB on a phone, for models
- * the page cannot even switch to. The family comes from `getModel3D` via
- * `model-families`, so it follows the registry instead of a second list.
+ * TICKET-037: this used to warm all 15 GLBs — 12.20 MB (measured on disk), on a
+ * phone too, for models the page cannot even switch to. The family comes from
+ * `getModel3D` via `model-families`, so it follows the registry instead of a
+ * second list.
  */
 export function preloadFamily(variant: string): void {
   for (const url of familyUrls(variant)) useGLTF.preload(url);
