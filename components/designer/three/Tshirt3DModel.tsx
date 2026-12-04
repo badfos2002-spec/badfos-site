@@ -767,6 +767,9 @@ export default function Tshirt3DModel({
  * `getModel3D` via `model-families`, so it follows the registry instead of a
  * second list.
  */
-export function preloadFamily(variant: string): void {
+export function preloadFamily(variant: string | undefined): void {
+  // `variant` is optional on the stage (not every caller shows a garment yet):
+  // nothing to warm, and the page's own model loads on its own either way.
+  if (!variant) return;
   for (const url of familyUrls(variant)) useGLTF.preload(url);
 }
