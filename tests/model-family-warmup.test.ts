@@ -135,6 +135,15 @@ describe('the call sites', () => {
     expect(src).not.toMatch(/useGLTF\.preload\('\/models\//)
   })
 
+  it('a stage with no variant warms nothing: preloadFamily tolerates the optional prop', () => {
+    // Preview3DStage's `variant` prop is optional (the share pages do not always
+    // pass one), so the warm-up has to be total. It cannot be imported in jsdom
+    // — the module pulls in three/drei — hence the source gate.
+    const src = read(MODEL)
+    expect(src).toContain('export function preloadFamily(variant: string | undefined)')
+    expect(src).toMatch(/if \(!variant\) return;/)
+  })
+
   it('the share page still downloads one model: the file holds exactly one preload call, inside preloadFamily', () => {
     const src = read(MODEL)
     // Counted over the WHOLE file and bounded by preloadFamily's own closing
