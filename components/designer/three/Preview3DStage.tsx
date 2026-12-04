@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { ContactShadows, Bounds, Environment, Lightformer } from '@react-three/drei';
 import { useCoarsePointer } from '@/hooks/useCoarsePointer';
-import Tshirt3DModel, { ShirtDesign, ShirtVariant, preloadAllModels } from './Tshirt3DModel';
+import Tshirt3DModel, { ShirtDesign, ShirtVariant, preloadFamily } from './Tshirt3DModel';
 import { angleForArea } from './placements';
 import { DesignTransform } from './decalTransform';
 import type { DecalPreviewFn } from './DecalDragController';
@@ -258,11 +258,13 @@ export default function Preview3DStage({ colorHex, designs, showGuides, activeAr
   const dragEnabled = !!editArea && !coarse;
   useEffect(() => {
     if (!warmAll) return;
-    // Delay warming the OTHER models so this page's own model wins the
-    // bandwidth and appears immediately (even before a colour is chosen).
-    const t = setTimeout(() => preloadAllModels(), 4000);
+    // Delay warming the OTHER cuts of this product (TICKET-037: only its own
+    // family — the page cannot switch to another product anyway) so this page's
+    // own model wins the bandwidth and appears immediately (even before a
+    // colour is chosen).
+    const t = setTimeout(() => preloadFamily(variant), 4000);
     return () => clearTimeout(t);
-  }, [warmAll]);
+  }, [warmAll, variant]);
   // Re-arm the drag hint every time the user reaches the design step.
   useEffect(() => {
     if (showGuides) setInteracted(false);
