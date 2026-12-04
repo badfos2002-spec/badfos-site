@@ -1,4 +1,4 @@
-import { expect } from 'vitest'
+import { afterAll, beforeAll, expect } from 'vitest'
 import { imageConfigDefault } from 'next/dist/shared/lib/image-config'
 import nextConfig from '../../next.config.js'
 
@@ -12,13 +12,25 @@ import nextConfig from '../../next.config.js'
  * wholesale. Read from next.config.js on purpose: if firebasestorage.googleapis.com
  * ever leaves `remotePatterns`, the deal-image tests go red instead of quietly
  * rendering the un-optimized fallback.
+ *
+ * Call it at the TOP LEVEL of a test file: it registers its own beforeAll/afterAll
+ * so the replaced `process.env` never outlives the file (a leaked global inside a
+ * vitest worker is how a later test ends up passing — or failing — for a reason
+ * nobody can find), and so no caller has to remember to restore anything.
  */
 export function useProjectImageConfig(): void {
   const images = (nextConfig as { images?: Record<string, unknown> }).images ?? {}
-  process.env = {
-    ...process.env,
-    __NEXT_IMAGE_OPTS: { ...imageConfigDefault, ...images },
-  } as unknown as NodeJS.ProcessEnv
+  let original: NodeJS.ProcessEnv
+  beforeAll(() => {
+    original = process.env
+    process.env = {
+      ...original,
+      __NEXT_IMAGE_OPTS: { ...imageConfigDefault, ...images },
+    } as unknown as NodeJS.ProcessEnv
+  })
+  afterAll(() => {
+    process.env = original
+  })
 }
 
 /** Assert an attribute routes `src` through the Next image optimizer. */

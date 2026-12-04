@@ -62,8 +62,9 @@ const DEAL_SLIDE_B: HeroSlide = {
 
 let reducedMotion = false
 
+useProjectImageConfig()
+
 beforeEach(() => {
-  useProjectImageConfig()
   reducedMotion = false
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query.includes('prefers-reduced-motion') ? reducedMotion : false,

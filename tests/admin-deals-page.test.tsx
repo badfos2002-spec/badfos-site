@@ -396,7 +396,12 @@ describe('admin deals — the square image slot', () => {
     await openEditFirst()
     fireEvent.click(screen.getByLabelText('הצג את המבצע בהירו של דף הבית'))
     const hero = screen.getByTestId('hero-preview')
-    expect(hero.querySelector('picture img')).toHaveAttribute('src', '/images/deals/s.jpg')
+    // TICKET-037: the preview is a DealPicture, so its graphic is optimized too —
+    // the square URL still has to be the one inside it.
+    expect(hero.querySelector('picture img')).toHaveAttribute(
+      'src',
+      expect.stringContaining(`/_next/image?url=${encodeURIComponent('/images/deals/s.jpg')}`)
+    )
   })
 })
 

@@ -43,7 +43,8 @@ const deal = (over: Partial<Deal> = {}): Deal => ({
   ...over,
 })
 
-beforeEach(() => useProjectImageConfig())
+useProjectImageConfig()
+
 afterEach(() => {
   cleanup()
   vi.unstubAllEnvs()
