@@ -24,7 +24,12 @@ const { compressDealImage } = vi.hoisted(() => ({
     async (f: File) => new File(['webp'], `${f.name.replace(/\.[^.]+$/, '')}.webp`, { type: 'image/webp' })
   ),
 }))
-vi.mock('@/lib/deal-image-compress', () => ({ compressDealImage }))
+// Only the canvas-bound function is faked; `dealImageExtension` is pure, so the
+// page test runs the REAL one and the extension assertion means something.
+vi.mock('@/lib/deal-image-compress', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/deal-image-compress')>()),
+  compressDealImage,
+}))
 
 import AdminDealsPage from '@/app/admin/deals/page'
 import DealsManager from '@/components/admin/DealsManager'
