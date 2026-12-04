@@ -8,6 +8,7 @@ import DealCard from '@/components/deals/DealCard'
 import DealPicture from '@/components/deals/DealPicture'
 import { adminFetch } from '@/lib/admin-fetch'
 import { uploadSiteImage } from '@/lib/storage'
+import { compressDealImage, dealImageExtension } from '@/lib/deal-image-compress'
 import {
   DEAL_LIMITS,
   ORDER_TARGETS,
@@ -201,8 +202,11 @@ export default function DealsManager({ measure = measureImageSize }: { measure?:
     if (file.size > MAX_IMAGE_BYTES) return fail('הקובץ גדול מדי — עד 5MB')
     setUpload((u) => ({ ...u, [variant]: { busy: true, error: '' } }))
     try {
-      const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
-      const url = await uploadSiteImage(file, 'deals', `${Date.now()}-${variant}.${ext}`)
+      // Downscale + re-encode in the browser before storing (TICKET-037): the
+      // phone's original was 741 KB and became the home page's LCP element.
+      // The name follows the OUTPUT type, not the input's.
+      const compressed = await compressDealImage(file)
+      const url = await uploadSiteImage(compressed, 'deals', `${Date.now()}-${variant}.${dealImageExtension(compressed.type)}`)
       set(FIELD[variant], url)
       setUpload((u) => ({ ...u, [variant]: { busy: false, error: '' } }))
       await checkShape(variant, url)
