@@ -274,7 +274,8 @@ describe('admin deals — the square image slot', () => {
     fireEvent.change(screen.getByLabelText('תמונה ריבועית'), { target: { files: [new File(['x'], 'sq.png', { type: 'image/png' })] } })
     await waitFor(() => expect(uploadSiteImage).toHaveBeenCalledTimes(1))
     expect(uploadSiteImage.mock.calls[0][1]).toBe('deals')
-    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-square\.png$/)
+    // .webp, not the input's .png: the upload is the compressed WebP (TICKET-037).
+    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-square\.webp$/)
     const url = await uploadSiteImage.mock.results[0].value
     await waitFor(() => expect(screen.getByAltText('תצוגה מקדימה — ריבועית')).toHaveAttribute('src', url))
 
