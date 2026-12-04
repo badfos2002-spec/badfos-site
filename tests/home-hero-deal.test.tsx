@@ -32,7 +32,8 @@ vi.mock('@/components/home/HeroCarousel', async () => {
   }
 })
 // next/image is stubbed so the product slides render a plain <img> in jsdom.
-vi.mock('next/image', () => ({
+vi.mock('next/image', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/image')>()),
   default: ({ fill: _fill, priority: _priority, ...props }: Record<string, unknown>) => (
     // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
     <img {...(props as Record<string, string>)} />
@@ -100,6 +101,11 @@ const adv = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
 /** The deal's 8000 ms dwell + the 500 ms crossfade → the first product slide. */
 const toProductSlide = () => { adv(8000); adv(500) }
 const slideImg = () => screen.getByTestId('hero-carousel').querySelector('img')
+/** TICKET-037: the deal slide goes through the Next image optimizer, so its src
+ *  carries the original URL instead of being it. */
+const expectDealSrc = (img: Element | null, original: string) =>
+  expect(img).toHaveAttribute('src', expect.stringContaining(`/_next/image?url=${encodeURIComponent(original)}`))
+
 /** Only the active copy state is in the a11y tree — the sizer is aria-hidden. */
 const activeTitle = () => screen.getByRole('heading', { level: 1 })
 /** TICKET-027: the two block-level copy cells. Scoped on purpose — the desktop
@@ -133,12 +139,13 @@ describe('NewHeroSection with a hero deal', () => {
     expect(screen.getByTestId('product-river')).toBeInTheDocument()
   })
 
-  it('slide 0 is the deal: the square image as a plain eager <img> linking to the deal', () => {
+  it('slide 0 is the deal: the square image, eager and optimized, linking to the deal', () => {
     render(<NewHeroSection heroDeals={[DEAL]} />)
     const img = slideImg()!
-    expect(img).toHaveAttribute('src', '/images/deals/s.jpg') // the square slot, not the 4:5 one
+    expectDealSrc(img, '/images/deals/s.jpg') // the square slot, not the 4:5 one
     expect(img).toHaveAttribute('alt', 'מבצע חורף')
-    expect(img).toHaveAttribute('loading', 'eager')
+    // a priority image's props omit `loading` altogether — «never lazy» is the pin
+    expect(img).not.toHaveAttribute('loading', 'lazy')
     expect(img).toHaveAttribute('fetchpriority', 'high')
     expect(img.closest('a')).toHaveAttribute('href', `/deals/${enc('מבצע-חורף')}`)
     // the fixed deal box is gone — the carousel owns the image now
@@ -149,7 +156,7 @@ describe('NewHeroSection with a hero deal', () => {
 
   it('falls back to the nearest shape when the deal has no square image', () => {
     render(<NewHeroSection heroDeals={[{ ...DEAL, imageSquare: undefined }]} />)
-    expect(slideImg()).toHaveAttribute('src', '/images/deals/m.jpg')
+    expectDealSrc(slideImg(), '/images/deals/m.jpg')
   })
 
   it('after the deal dwell the copy is today’s default and the CTA is /designer', () => {
@@ -211,7 +218,7 @@ describe('NewHeroSection with a hero deal', () => {
     vi.useFakeTimers()
     render(<NewHeroSection heroDeals={[DEAL]} />)
     adv(30000)
-    expect(slideImg()).toHaveAttribute('src', '/images/deals/s.jpg')
+    expectDealSrc(slideImg(), '/images/deals/s.jpg')
     expect(activeTitle()).toHaveTextContent('מבצע חורף')
   })
 
@@ -342,7 +349,7 @@ describe('NewHeroSection with two hero deals', () => {
 
   it('at t0 the hero is the first deal: its badge, h1, price, CTA hrefs and WhatsApp', () => {
     render(<NewHeroSection heroDeals={BOTH} />)
-    expect(slideImg()).toHaveAttribute('src', '/images/deals/s.jpg')
+    expectDealSrc(slideImg(), '/images/deals/s.jpg')
     expect(activeTitle()).toHaveTextContent('מבצע חורף')
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('20% הנחה')
     expect(screen.getAllByTestId('hero-deal-badge')[0]).toHaveTextContent('מבצע')
@@ -366,7 +373,7 @@ describe('NewHeroSection with two hero deals', () => {
     expect(activeTitle()).toHaveTextContent('מבצע חורף')
 
     step() // slide 1 — the second deal, not a product photo
-    expect(slideImg()).toHaveAttribute('src', '/images/deals/b-s.jpg')
+    expectDealSrc(slideImg(), '/images/deals/b-s.jpg')
     expect(activeTitle()).toHaveTextContent('מבצע קבוצות')
     expect(screen.getByText('10 חולצות ו-10 קפוצ׳ונים לכל הקבוצה')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('₪1500')
@@ -473,7 +480,7 @@ describe('NewHeroSection with two hero deals', () => {
     vi.useFakeTimers()
     render(<NewHeroSection heroDeals={BOTH} />)
     adv(30000)
-    expect(slideImg()).toHaveAttribute('src', '/images/deals/s.jpg')
+    expectDealSrc(slideImg(), '/images/deals/s.jpg')
     expect(activeTitle()).toHaveTextContent('מבצע חורף')
     expect(visibleTitles()).toHaveLength(1)
   })

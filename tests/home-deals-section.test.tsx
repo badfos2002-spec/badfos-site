@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
+import { expectOptimized } from './helpers/next-image-config'
 import { within } from '@testing-library/react'
 import type { Deal } from '@/lib/types'
 
@@ -78,9 +79,9 @@ describe('NewDealsSection', () => {
     render(<NewDealsSection deals={[{ ...d(1), imageSquare: '/images/deals/s.jpg', imageMobile: '/images/deals/m.jpg', imageDesktop: '/images/deals/d.jpg' }]} />)
     const card = screen.getByTestId('home-deal-card')
     const img = card.querySelector('picture img')
-    expect(img).toHaveAttribute('src', '/images/deals/s.jpg')
+    expectOptimized(img, 'src', '/images/deals/s.jpg')
     const source = card.querySelector('picture source')
-    expect(source).toHaveAttribute('srcset', '/images/deals/d.jpg')
+    expectOptimized(source, 'srcset', '/images/deals/d.jpg')
     expect(source).toHaveAttribute('media', '(min-width: 768px)')
     const box = img!.closest('div')!
     expect(box.className).toContain('aspect-square')
@@ -89,7 +90,7 @@ describe('NewDealsSection', () => {
 
   it('without a square image the phone thumbnail falls back to the mobile one', () => {
     render(<NewDealsSection deals={[{ ...d(1), imageMobile: '/images/deals/m.jpg', imageDesktop: '/images/deals/d.jpg' }]} />)
-    expect(screen.getByTestId('home-deal-card').querySelector('picture img')).toHaveAttribute('src', '/images/deals/m.jpg')
+    expectOptimized(screen.getByTestId('home-deal-card').querySelector('picture img'), 'src', '/images/deals/m.jpg')
   })
 
   it('renders nothing when there are no live deals', () => {

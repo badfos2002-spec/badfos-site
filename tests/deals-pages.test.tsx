@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import { createFakeDb, FIXTURE_DEALS } from './helpers/fake-deals-db'
+import { expectOptimized } from './helpers/next-image-config'
 
 // TICKET-022: /deals (grid of live deals) and /deals/[slug] (detail with a
 // sticky WhatsApp/call bar on mobile). Both read on the server via adminDb.
@@ -81,14 +82,24 @@ describe('/deals list', () => {
     expect(within(winter).getByRole('link', { name: 'מבצע חורף' })).toHaveAttribute('href', `/deals/${enc('מבצע-חורף')}`)
   })
 
-  it('uses a <picture> with the desktop source and the mobile img', async () => {
+  it('uses a <picture> with the desktop source and the mobile img, both through the optimizer', async () => {
     const { container } = render(await DealsPage())
     const winter = screen.getAllByTestId('deal-card')[1]
     const source = winter.querySelector('picture source')
-    expect(source).toHaveAttribute('srcset', '/images/deals/d.jpg')
+    // TICKET-037: the art direction is unchanged, the graphics are optimized.
+    expectOptimized(source, 'srcset', '/images/deals/d.jpg')
     expect(source).toHaveAttribute('media', '(min-width: 768px)')
-    expect(winter.querySelector('picture img')).toHaveAttribute('src', '/images/deals/m.jpg')
+    expectOptimized(winter.querySelector('picture img'), 'src', '/images/deals/m.jpg')
     expect(container).toBeTruthy()
+  })
+
+  it('only the first card is eager — it is the LCP element of /deals (TICKET-037)', async () => {
+    render(await DealsPage())
+    const [first, second] = screen.getAllByTestId('deal-card').map((c) => c.querySelector('picture img')!)
+    expect(first).toHaveAttribute('fetchpriority', 'high')
+    expect(first).not.toHaveAttribute('loading', 'lazy')
+    expect(second).toHaveAttribute('loading', 'lazy')
+    expect(second).not.toHaveAttribute('fetchpriority')
   })
 
   it('empty state when there are no live deals', async () => {

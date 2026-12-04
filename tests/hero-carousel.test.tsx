@@ -3,7 +3,7 @@ import { render, screen, cleanup, act } from '@testing-library/react'
 
 // TICKET-025B phase 1: HeroCarousel becomes slide-driven — a per-slide dwell
 // instead of the fixed 5 s interval, an optional lead slide (the hero deal) at
-// index 0 whose Storage graphic is a plain eager <img>, and onChange so the
+// index 0 whose Storage graphic is the eager LCP candidate, and onChange so the
 // hero copy can follow the slide. With no props the output must stay
 // byte-identical to production — the snapshot here records that markup; the
 // dots' 44×44 tap area (TICKET-025 Addendum B) is the one sanctioned change.
@@ -12,13 +12,18 @@ import { render, screen, cleanup, act } from '@testing-library/react'
 // marked «בהירו» opens the rotation, consecutively and in the admin's sort order,
 // then the 5 product photos. Each lead slide carries its own alt/link/image;
 // only index 0 is the eager fetchPriority="high" LCP candidate, every later deal
-// slide is a plain lazy <img>. Empty or missing → today's 5-photo hero, byte for byte.
+// slide is lazy. Empty or missing → today's 5-photo hero, byte for byte.
+//
+// TICKET-037: the deal slides now go through the Next image optimizer via
+// getImageProps (741 KB straight from Storage was the home page's LCP), so the
+// stub below keeps the REAL getImageProps while still replacing the component.
 
 // next/image and next/link are stubbed so jsdom renders a plain <img>/<a>
 // without the App Router context Next 14 expects. The Next-only props land as
 // data-* so the byte-identity snapshot records them (and so a slide rendered
-// through next/image is told apart from the deal slide's plain <img>).
-vi.mock('next/image', () => ({
+// through the next/image COMPONENT is told apart from the deal slide's own <img>).
+vi.mock('next/image', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/image')>()),
   default: ({ fill, priority, ...props }: Record<string, unknown>) => (
     // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
     <img data-fill={String(!!fill)} data-priority={String(!!priority)} {...(props as Record<string, string>)} />
@@ -31,6 +36,7 @@ vi.mock('next/link', () => ({
 }))
 
 import HeroCarousel, { type HeroSlide } from '@/components/home/HeroCarousel'
+import { useProjectImageConfig } from './helpers/next-image-config'
 
 const PRODUCT_1 = '/assets/17c316b38_a3e2972a-35b1-4c08-a15d-c61ebe4f68712.webp'
 const PRODUCT_2 = '/assets/64ab08d41_IMG_3252.webp'
@@ -57,6 +63,7 @@ const DEAL_SLIDE_B: HeroSlide = {
 let reducedMotion = false
 
 beforeEach(() => {
+  useProjectImageConfig()
   reducedMotion = false
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query.includes('prefers-reduced-motion') ? reducedMotion : false,
@@ -81,6 +88,13 @@ const sizePx = (el: HTMLElement, axis: 'w' | 'h') => {
   return m ? parseFloat(m[1]) * 4 : 0
 }
 const imgs = () => Array.from(document.querySelectorAll('img'))
+/** A deal slide's Storage graphic goes through the Next optimizer (TICKET-037):
+ *  the URL carries the original, so the art direction and the link are unchanged
+ *  while the bytes are resized per viewport. Product slides keep using the
+ *  next/image COMPONENT, which the stub above renders with its raw src. */
+const expectDealSrc = (img: Element, original: string) =>
+  expect(img).toHaveAttribute('src', expect.stringContaining(`/_next/image?url=${encodeURIComponent(original)}`))
+
 
 describe('HeroCarousel without props — today’s 5-photo hero', () => {
   it('shows the first product photo with priority, its alt, and 5 dots', () => {
@@ -146,16 +160,17 @@ describe('HeroCarousel without props — today’s 5-photo hero', () => {
 })
 
 describe('HeroCarousel with a lead slide — the hero deal joins the rotation', () => {
-  it('puts the deal first: a plain eager <img> linking to the deal, one dot per slide', () => {
+  it('puts the deal first: an eager optimized <img> linking to the deal, one dot per slide', () => {
     render(<HeroCarousel leadSlides={[DEAL_SLIDE]} />)
     expect(dots()).toHaveLength(6)
     expect(activeDot()).toBe(0)
     const img = imgs()
     expect(img).toHaveLength(1)
-    expect(img[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(img[0], DEAL_SLIDE.image!)
     expect(img[0]).toHaveAttribute('alt', 'מבצע חורף')
-    // a plain <img loading="eager" fetchPriority="high"> — NOT next/image
-    expect(img[0]).toHaveAttribute('loading', 'eager')
+    // the LCP candidate: fetchPriority="high" and never lazy (the optimizer's
+    // props omit `loading` for a priority image), and NOT the next/image component
+    expect(img[0]).not.toHaveAttribute('loading', 'lazy')
     expect(img[0]).toHaveAttribute('fetchpriority', 'high')
     expect(img[0]).not.toHaveAttribute('data-fill')
     expect(img[0].closest('a')).toHaveAttribute('href', '/deals/winter')
@@ -167,7 +182,7 @@ describe('HeroCarousel with a lead slide — the hero deal joins the rotation', 
     render(<HeroCarousel leadSlides={[DEAL_SLIDE]} />)
     adv(5000) // a product dwell must NOT move the deal slide
     expect(activeDot()).toBe(0)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE.image!)
     adv(3000 + 500) // the deal's own 8000 ms + the 500 ms crossfade
     expect(activeDot()).toBe(1)
     expect(imgs()[0]).toHaveAttribute('src', PRODUCT_1)
@@ -197,7 +212,7 @@ describe('HeroCarousel with a lead slide — the hero deal joins the rotation', 
     const dealImg = imgs()[0]
     adv(8000 + 500)
     expect(document.body.contains(dealImg)).toBe(false)
-    expect(dealImg).toHaveAttribute('src', DEAL_SLIDE.image!) // its src was never mutated
+    expectDealSrc(dealImg, DEAL_SLIDE.image!) // its src was never mutated
     expect(imgs()[0]).not.toBe(dealImg)
     expect(imgs()[0]).toHaveAttribute('src', PRODUCT_1)
   })
@@ -236,7 +251,7 @@ describe('HeroCarousel with a lead slide — the hero deal joins the rotation', 
     render(<HeroCarousel leadSlides={[DEAL_SLIDE]} onChange={onChange} />)
     adv(30000)
     expect(activeDot()).toBe(0)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE.image!)
     expect(onChange).not.toHaveBeenCalled()
   })
 
@@ -273,29 +288,29 @@ describe('HeroCarousel with two lead slides — both deals join the rotation', (
     expect(dots()[6]).toHaveAttribute('aria-label', 'עבור לתמונה 7')
     const img = imgs()
     expect(img).toHaveLength(1)
-    expect(img[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(img[0], DEAL_SLIDE.image!)
     expect(img[0]).toHaveAttribute('alt', 'מבצע חורף')
     expect(img[0].closest('a')).toHaveAttribute('href', '/deals/winter')
   })
 
   // The LCP rule: index 0 is the one candidate the browser must fetch first.
-  // Every later deal slide is still a plain <img> (not next/image) but lazy and
-  // without fetchPriority, so it never competes with the painted hero image.
-  it('slide 0 is eager/high; slide 1 is a plain lazy <img> with no fetchPriority, its own alt and link', () => {
+  // Every later deal slide is lazy and without fetchPriority, so it never
+  // competes with the painted hero image.
+  it('slide 0 is eager/high; slide 1 is lazy with no fetchPriority, its own alt and link', () => {
     render(<HeroCarousel leadSlides={BOTH} />)
     const first = imgs()[0]
-    expect(first).toHaveAttribute('loading', 'eager')
+    expect(first).not.toHaveAttribute('loading', 'lazy')
     expect(first).toHaveAttribute('fetchpriority', 'high')
-    expect(first).not.toHaveAttribute('data-fill') // a plain <img>, NOT next/image
+    expect(first).not.toHaveAttribute('data-fill') // its own <img>, NOT the next/image component
     adv(8000)
     adv(500)
     const second = imgs()[0]
-    expect(second).toHaveAttribute('src', DEAL_SLIDE_B.image!)
+    expectDealSrc(second, DEAL_SLIDE_B.image!)
     expect(second).toHaveAttribute('alt', 'מבצע קבוצות')
     expect(second.closest('a')).toHaveAttribute('href', '/deals/group')
     expect(second).toHaveAttribute('loading', 'lazy')
     expect(second).not.toHaveAttribute('fetchpriority')
-    expect(second).not.toHaveAttribute('data-fill') // still a plain <img>, NOT next/image
+    expect(second).not.toHaveAttribute('data-fill') // still its own <img>, NOT the next/image component
   })
 
   it('every deal rests its own 8000 ms, then the products keep their 5000 ms', () => {
@@ -304,7 +319,7 @@ describe('HeroCarousel with two lead slides — both deals join the rotation', (
     expect(activeDot()).toBe(0)
     adv(3000 + 500) // deal A's own 8000 ms + the crossfade
     expect(activeDot()).toBe(1)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE_B.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE_B.image!)
     adv(5000) // deal B rests 8000 ms too, not 5000
     expect(activeDot()).toBe(1)
     adv(3000 + 500)
@@ -325,7 +340,7 @@ describe('HeroCarousel with two lead slides — both deals join the rotation', (
     adv(3000) // deal A's own 8000 ms: the fade to deal B starts here
     expect(onChange.mock.calls).toEqual([[1]])
     adv(500)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE_B.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE_B.image!)
     adv(8000) // deal B's own 8000 ms → the first product photo
     expect(onChange.mock.calls).toEqual([[1], [2]])
     adv(500)
@@ -334,7 +349,7 @@ describe('HeroCarousel with two lead slides — both deals join the rotation', (
 
   it('a second deal with no image keeps its own placeholder box and its own link', () => {
     render(<HeroCarousel leadSlides={[DEAL_SLIDE, { ...DEAL_SLIDE_B, image: undefined }]} />)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE.image!)
     adv(8000)
     adv(500)
     expect(imgs()).toHaveLength(0)
@@ -350,7 +365,7 @@ describe('HeroCarousel with two lead slides — both deals join the rotation', (
     render(<HeroCarousel leadSlides={BOTH} onChange={onChange} />)
     adv(30000)
     expect(activeDot()).toBe(0)
-    expect(imgs()[0]).toHaveAttribute('src', DEAL_SLIDE.image!)
+    expectDealSrc(imgs()[0], DEAL_SLIDE.image!)
     expect(onChange).not.toHaveBeenCalled()
   })
 
