@@ -14,6 +14,23 @@ const { uploadSiteImage } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/storage', () => ({ uploadSiteImage }))
 
+// TICKET-037 A1: the uploader compresses in the browser before storing. The
+// real helper needs a canvas, so it is mocked here and unit-tested on its own
+// (tests/deal-image-compress.test.ts); what matters at this level is the wiring
+// — the COMPRESSED file is what gets stored, its extension follows the OUTPUT
+// type, and the whitelist and the 5 MB limit still run before any of it.
+const { compressDealImage } = vi.hoisted(() => ({
+  compressDealImage: vi.fn(
+    async (f: File) => new File(['webp'], `${f.name.replace(/\.[^.]+$/, '')}.webp`, { type: 'image/webp' })
+  ),
+}))
+// Only the canvas-bound function is faked; `dealImageExtension` is pure, so the
+// page test runs the REAL one and the extension assertion means something.
+vi.mock('@/lib/deal-image-compress', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/deal-image-compress')>()),
+  compressDealImage,
+}))
+
 import AdminDealsPage from '@/app/admin/deals/page'
 import DealsManager from '@/components/admin/DealsManager'
 
@@ -28,6 +45,7 @@ const calls: Record<string, any>[] = []
 beforeEach(() => {
   calls.length = 0
   uploadSiteImage.mockClear()
+  compressDealImage.mockClear()
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_url: string, init: RequestInit) => {
@@ -115,17 +133,32 @@ describe('admin deals — form', () => {
     fireEvent.change(input, { target: { files: [pdf] } })
     expect(await screen.findByText(/רק קבצי JPG, PNG או WebP/)).toBeInTheDocument()
     expect(uploadSiteImage).not.toHaveBeenCalled()
+    // Both checks run on the file the admin picked, before anything is decoded.
+    expect(compressDealImage).not.toHaveBeenCalled()
   })
 
-  it('uploads a valid image to site-images/deals and shows it', async () => {
+  it('uploads the COMPRESSED image to site-images/deals, named by the output type, and shows it', async () => {
     await openNew()
     const input = screen.getByLabelText('תמונה לדסקטופ') as HTMLInputElement
     const ok = new File(['x'], 'wide.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [ok] } })
     await waitFor(() => expect(uploadSiteImage).toHaveBeenCalledTimes(1))
-    expect(uploadSiteImage.mock.calls[0][0]).toBe(ok)
+    expect(compressDealImage).toHaveBeenCalledWith(ok)
+    const uploaded = uploadSiteImage.mock.calls[0][0] as File
+    expect(uploaded).not.toBe(ok)
+    expect(uploaded.type).toBe('image/webp')
     expect(uploadSiteImage.mock.calls[0][1]).toBe('deals')
+    // .webp, not the input's .png — the stored name follows the OUTPUT type.
+    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-desktop\.webp$/)
     await waitFor(() => expect(screen.getByAltText('תצוגה מקדימה — דסקטופ')).toHaveAttribute('src', expect.stringContaining('site-images%2Fdeals%2F')))
+  })
+
+  it('a browser that cannot encode at all shows the upload error and stores nothing', async () => {
+    await openNew()
+    compressDealImage.mockRejectedValueOnce(new Error('no codec'))
+    fireEvent.change(screen.getByLabelText('תמונה לדסקטופ'), { target: { files: [new File(['x'], 'wide.png', { type: 'image/png' })] } })
+    expect(await screen.findByText(/ההעלאה נכשלה/)).toBeInTheDocument()
+    expect(uploadSiteImage).not.toHaveBeenCalled()
   })
 
   it('saves a full deal with the order button and coupon', async () => {
@@ -241,7 +274,8 @@ describe('admin deals — the square image slot', () => {
     fireEvent.change(screen.getByLabelText('תמונה ריבועית'), { target: { files: [new File(['x'], 'sq.png', { type: 'image/png' })] } })
     await waitFor(() => expect(uploadSiteImage).toHaveBeenCalledTimes(1))
     expect(uploadSiteImage.mock.calls[0][1]).toBe('deals')
-    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-square\.png$/)
+    // .webp, not the input's .png: the upload is the compressed WebP (TICKET-037).
+    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-square\.webp$/)
     const url = await uploadSiteImage.mock.results[0].value
     await waitFor(() => expect(screen.getByAltText('תצוגה מקדימה — ריבועית')).toHaveAttribute('src', url))
 
@@ -362,7 +396,12 @@ describe('admin deals — the square image slot', () => {
     await openEditFirst()
     fireEvent.click(screen.getByLabelText('הצג את המבצע בהירו של דף הבית'))
     const hero = screen.getByTestId('hero-preview')
-    expect(hero.querySelector('picture img')).toHaveAttribute('src', '/images/deals/s.jpg')
+    // TICKET-037: the preview is a DealPicture, so its graphic is optimized too —
+    // the square URL still has to be the one inside it.
+    expect(hero.querySelector('picture img')).toHaveAttribute(
+      'src',
+      expect.stringContaining(`/_next/image?url=${encodeURIComponent('/images/deals/s.jpg')}`)
+    )
   })
 })
 

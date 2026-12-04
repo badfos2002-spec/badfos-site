@@ -9,9 +9,11 @@ type Props = {
   deal: Deal
   /** Admin preview: force an image variant and disable the links. */
   preview?: 'mobile' | 'desktop'
+  /** The LCP candidate of /deals — the first card only (TICKET-037). */
+  eager?: boolean
 }
 
-export default function DealCard({ deal, preview }: Props) {
+export default function DealCard({ deal, preview, eager }: Props) {
   const href = dealPath(deal.slug || 'preview')
   return (
     <article data-testid="deal-card" className="flex flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-lg">
@@ -19,7 +21,7 @@ export default function DealCard({ deal, preview }: Props) {
         <DealPicture deal={deal} variant={preview} />
       ) : (
         <Link href={href} tabIndex={-1} aria-hidden="true">
-          <DealPicture deal={deal} />
+          <DealPicture deal={deal} eager={eager} />
         </Link>
       )}
       <div className="flex flex-1 flex-col gap-3 p-4 md:p-5">

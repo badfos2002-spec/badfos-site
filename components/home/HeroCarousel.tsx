@@ -4,6 +4,16 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { Tag } from 'lucide-react'
+import { dealImageAttrs } from '@/lib/deal-image-props'
+
+/**
+ * The slide box, for the optimizer: on phones the viewport minus the hero
+ * container's px-4 (2×16) and the card's own p-3 (2×12) = 56 px; from md it is
+ * the fixed 550 px card. Asking for 100vw made every slide land one width
+ * bucket too high (750 px for a 356 px box — TICKET-037). Both branches below
+ * share it because they share the box; a change to either padding belongs here.
+ */
+export const SLIDE_SIZES = '(max-width: 768px) calc(100vw - 56px), 550px'
 
 export interface HeroSlide {
   id: string
@@ -30,9 +40,10 @@ type Props = {
   /** TICKET-029: every deal marked «בהירו» joins the rotation first —
       consecutively, in the admin's sort order, each with its own dwell
       (8000 ms) and its own alt/link/image — and the 5 product photos follow.
-      Their Storage graphics render as plain `<img>` like `DealPicture`, not
-      through `next/image`; only index 0 is the eager fetchPriority="high" LCP
-      candidate. Empty or missing → today's 5-photo hero, unchanged. */
+      Their Storage graphics go through the image optimizer like `DealPicture`
+      (TICKET-037) on their own `<img>` rather than the `next/image` component;
+      only index 0 is the eager fetchPriority="high" LCP candidate. Empty or
+      missing → today's 5-photo hero, unchanged. */
   leadSlides?: HeroSlide[]
   /** Fires with the new index when the active slide starts changing, so the
       hero copy can crossfade together with the image. */
@@ -135,21 +146,31 @@ export default function HeroCarousel({ leadSlides, onChange }: Props = {}) {
 }
 
 function SlideImage({ slide, plain, className, priority }: { slide: HeroSlide; plain: boolean; className: string; priority: boolean }) {
+  // The deal's Storage graphic, through the optimizer at the slide's own size
+  // (TICKET-037). `null` = a URL the optimizer cannot serve; then the branch
+  // below renders exactly the plain <img> it rendered before this ticket.
+  const dealAttrs = plain && slide.image
+    ? dealImageAttrs({ src: slide.image, alt: slide.alt, sizes: SLIDE_SIZES, eager: priority })
+    : null
+
   const img = !slide.image ? (
     // A hero deal with no image at all — the same placeholder box the deal components use.
     <div className={`absolute inset-0 bg-gradient-to-br from-yellow-100 to-orange-100 flex items-center justify-center ${className}`}>
       <Tag className="h-12 w-12 text-yellow-500/60" aria-hidden="true" />
     </div>
   ) : plain ? (
-    // The deal's Storage graphic, like DealPicture: a plain eager <img>, so the
-    // LCP candidate does not wait for next/image's optimizer.
+    // One URL for every breakpoint — the hero shows the deal's SQUARE shape
+    // (NewHeroSection) — so there is no <source> to art-direct here, just the
+    // <img> this branch always rendered.
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={slide.image}
-      alt={slide.alt}
-      loading={priority ? 'eager' : 'lazy'}
-      fetchPriority={priority ? 'high' : undefined}
-      decoding="async"
+      {...(dealAttrs?.img ?? {
+        src: slide.image,
+        alt: slide.alt,
+        loading: priority ? 'eager' : 'lazy',
+        fetchPriority: priority ? 'high' : undefined,
+        decoding: 'async',
+      })}
       className={`object-cover rounded-[1.5rem] absolute inset-0 h-full w-full ${className}`}
     />
   ) : (
@@ -157,7 +178,7 @@ function SlideImage({ slide, plain, className, priority }: { slide: HeroSlide; p
       src={slide.image}
       alt={slide.alt}
       fill
-      sizes="(max-width: 768px) 100vw, 550px"
+      sizes={SLIDE_SIZES}
       className={`object-cover rounded-[1.5rem] absolute inset-0 ${className}`}
       priority={priority}
     />

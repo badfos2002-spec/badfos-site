@@ -393,7 +393,8 @@ export default function IntroOverlay() {
               style={{ opacity: 0 }}
             />
             <div data-intro-logo-m className="relative z-[2] h-24 w-24">
-              <Image src="/logo.png" alt="" fill priority sizes="336px" quality={95} className="object-contain" />
+              {/* 96px box: sizes="336px" + quality 95 pulled a 640×640 PNG (64KB) — TICKET-037 */}
+              <Image src="/logo.png" alt="" fill priority sizes="96px" className="object-contain" />
             </div>
           </div>
         </div>
@@ -506,7 +507,8 @@ export default function IntroOverlay() {
           data-intro-logo
           className="absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 sm:h-28 sm:w-28 z-[2]"
         >
-          <Image src="/logo.png" alt="" fill priority sizes="336px" quality={95} className="object-contain" />
+          {/* h-20 w-20, sm:h-28 sm:w-28 — the box, not 336px (TICKET-037) */}
+          <Image src="/logo.png" alt="" fill priority sizes="(max-width: 640px) 80px, 112px" className="object-contain" />
         </div>
 
         {/* Rotating ring container — holds the orbiting tiles (does NOT clip 3D). */}

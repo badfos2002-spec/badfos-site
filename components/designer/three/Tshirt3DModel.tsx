@@ -12,6 +12,7 @@ import DecalDragController, { DecalPreviewFn } from './DecalDragController';
  * be unit-tested without three / drei (this file cannot be imported in jsdom).
  * `ShirtVariant` is re-exported: `Preview3DStage` imports the type from here. */
 import { MODEL, VARIANTS, pickPanel } from './placements';
+import { familyUrls } from './model-families';
 import type { Placement, GuideBox, MeshSummary, ShirtVariant } from './placements';
 export type { ShirtVariant };
 
@@ -753,26 +754,22 @@ export default function Tshirt3DModel({
 }
 
 /**
- * Warm every 3D model into the loader cache. Called by the DESIGNER pages
- * (where the user may switch between types) — NOT at module scope, because
- * the public share page also imports this module and must download ONLY the
- * one model it shows (the ~35MB preload storm starved the design-texture
- * request and the sketch appeared without its artwork).
+ * Warm the models of ONE product family into the loader cache — the four tshirt
+ * cuts on the tshirt page, the three hoodie cuts on the sweatshirt page, and so
+ * on. Called by the DESIGNER pages (where the user may switch between the cuts
+ * of the product they came for) — NOT at module scope, because the public share
+ * page also imports this module and must download ONLY the one model it shows
+ * (the preload storm starved the design-texture request and the sketch appeared
+ * without its artwork).
+ *
+ * TICKET-037: this used to warm all 15 GLBs — 12.20 MB (measured on disk), on a
+ * phone too, for models the page cannot even switch to. The family comes from
+ * `getModel3D` via `model-families`, so it follows the registry instead of a
+ * second list.
  */
-export function preloadAllModels(): void {
-  useGLTF.preload('/models/tshirt-web.glb');
-  useGLTF.preload('/models/polo-web.glb');
-  useGLTF.preload('/models/oversized-web.glb');
-  useGLTF.preload('/models/longsleeve-web.glb');
-  useGLTF.preload('/models/cap-web.glb');
-  useGLTF.preload('/models/sweatshirt-web.glb');
-  useGLTF.preload('/models/hoodie-web.glb');
-  useGLTF.preload('/models/ziphoodie-web.glb');
-  useGLTF.preload('/models/tote-volume-web.glb');
-  useGLTF.preload('/models/meshcap-web.glb');
-  useGLTF.preload('/models/buff-web.glb');
-  useGLTF.preload('/models/vest-web.glb');
-  useGLTF.preload('/models/baby-web.glb');
-  useGLTF.preload('/models/apron-web.glb');
-  useGLTF.preload('/models/dsbag-web.glb');
+export function preloadFamily(variant: string | undefined): void {
+  // `variant` is optional on the stage (not every caller shows a garment yet):
+  // nothing to warm, and the page's own model loads on its own either way.
+  if (!variant) return;
+  for (const url of familyUrls(variant)) useGLTF.preload(url);
 }

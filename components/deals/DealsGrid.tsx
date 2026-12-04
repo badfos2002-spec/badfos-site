@@ -30,8 +30,9 @@ export default function DealsGrid({ deals }: { deals: Deal[] }) {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {deals.map((deal) => (
-              <DealCard key={deal.id} deal={deal} />
+            {deals.map((deal, i) => (
+              // The first card is the LCP element of /deals (TICKET-037).
+              <DealCard key={deal.id} deal={deal} eager={i === 0} />
             ))}
           </div>
         )}
