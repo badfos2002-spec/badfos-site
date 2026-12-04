@@ -14,6 +14,18 @@ const { uploadSiteImage } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/storage', () => ({ uploadSiteImage }))
 
+// TICKET-037 A1: the uploader compresses in the browser before storing. The
+// real helper needs a canvas, so it is mocked here and unit-tested on its own
+// (tests/deal-image-compress.test.ts); what matters at this level is the wiring
+// — the COMPRESSED file is what gets stored, its extension follows the OUTPUT
+// type, and the whitelist and the 5 MB limit still run before any of it.
+const { compressDealImage } = vi.hoisted(() => ({
+  compressDealImage: vi.fn(
+    async (f: File) => new File(['webp'], `${f.name.replace(/\.[^.]+$/, '')}.webp`, { type: 'image/webp' })
+  ),
+}))
+vi.mock('@/lib/deal-image-compress', () => ({ compressDealImage }))
+
 import AdminDealsPage from '@/app/admin/deals/page'
 import DealsManager from '@/components/admin/DealsManager'
 
@@ -28,6 +40,7 @@ const calls: Record<string, any>[] = []
 beforeEach(() => {
   calls.length = 0
   uploadSiteImage.mockClear()
+  compressDealImage.mockClear()
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_url: string, init: RequestInit) => {
@@ -115,17 +128,32 @@ describe('admin deals — form', () => {
     fireEvent.change(input, { target: { files: [pdf] } })
     expect(await screen.findByText(/רק קבצי JPG, PNG או WebP/)).toBeInTheDocument()
     expect(uploadSiteImage).not.toHaveBeenCalled()
+    // Both checks run on the file the admin picked, before anything is decoded.
+    expect(compressDealImage).not.toHaveBeenCalled()
   })
 
-  it('uploads a valid image to site-images/deals and shows it', async () => {
+  it('uploads the COMPRESSED image to site-images/deals, named by the output type, and shows it', async () => {
     await openNew()
     const input = screen.getByLabelText('תמונה לדסקטופ') as HTMLInputElement
     const ok = new File(['x'], 'wide.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [ok] } })
     await waitFor(() => expect(uploadSiteImage).toHaveBeenCalledTimes(1))
-    expect(uploadSiteImage.mock.calls[0][0]).toBe(ok)
+    expect(compressDealImage).toHaveBeenCalledWith(ok)
+    const uploaded = uploadSiteImage.mock.calls[0][0] as File
+    expect(uploaded).not.toBe(ok)
+    expect(uploaded.type).toBe('image/webp')
     expect(uploadSiteImage.mock.calls[0][1]).toBe('deals')
+    // .webp, not the input's .png — the stored name follows the OUTPUT type.
+    expect(uploadSiteImage.mock.calls[0][2]).toMatch(/^\d+-desktop\.webp$/)
     await waitFor(() => expect(screen.getByAltText('תצוגה מקדימה — דסקטופ')).toHaveAttribute('src', expect.stringContaining('site-images%2Fdeals%2F')))
+  })
+
+  it('a browser that cannot encode at all shows the upload error and stores nothing', async () => {
+    await openNew()
+    compressDealImage.mockRejectedValueOnce(new Error('no codec'))
+    fireEvent.change(screen.getByLabelText('תמונה לדסקטופ'), { target: { files: [new File(['x'], 'wide.png', { type: 'image/png' })] } })
+    expect(await screen.findByText(/ההעלאה נכשלה/)).toBeInTheDocument()
+    expect(uploadSiteImage).not.toHaveBeenCalled()
   })
 
   it('saves a full deal with the order button and coupon', async () => {
