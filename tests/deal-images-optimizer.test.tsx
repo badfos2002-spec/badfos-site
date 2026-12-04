@@ -9,10 +9,14 @@ import { useProjectImageConfig, expectOptimized } from './helpers/next-image-con
 // while the art direction (mobile shape < 768 px, desktop shape ≥ 768 px) stays
 // a <picture> + <source>, and the eager/lazy semantics stay exactly as they were.
 //
-// The guard is tested too: getImageProps THROWS on a host that is not in
-// next.config.js remotePatterns, and these URLs come out of Firestore — so a
-// legacy or hand-edited document must fall back to today's plain <img> instead
-// of taking the home page or /deals down with a 500.
+// The guard is tested too, and the two fallback cases stub NODE_ENV on purpose:
+// next/dist/shared/lib/image-loader.js only validates the host when NODE_ENV is
+// neither 'production' (line 13) nor 'test' (line 46), so under plain vitest the
+// throw CANNOT happen and a fallback test would pass while exercising the
+// optimizer path instead — coverage that does not exist. With 'development' the
+// real loader really throws, which is the environment that matters: this
+// project's mandatory pre-production Playwright pass runs against `next dev`,
+// where one malformed Firestore URL would 500 the home page and /deals.
 
 vi.mock('next/navigation', () => ({
   notFound: () => { throw new Error('NEXT_NOT_FOUND') },
@@ -40,7 +44,10 @@ const deal = (over: Partial<Deal> = {}): Deal => ({
 })
 
 beforeEach(() => useProjectImageConfig())
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  vi.unstubAllEnvs()
+})
 
 describe('DealPicture — through the optimizer, art direction kept', () => {
   it('the <img> and the ≥768px <source> both point at /_next/image', () => {
@@ -101,7 +108,27 @@ describe('DealPicture — through the optimizer, art direction kept', () => {
     expect(container.querySelector('img')).toBeNull()
   })
 
-  it('an off-whitelist host falls back to the plain <img> instead of throwing', () => {
+  it('the fallback is EXACTLY the markup from before the ticket, <source> included (dev)', () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    const m = 'https://cdn.example.com/legacy-m.jpg'
+    const d = 'https://cdn.example.com/legacy-d.jpg'
+    const { container } = render(<DealPicture deal={deal({ imageMobile: m, imageDesktop: d })} />)
+    const img = container.querySelector('picture img')!
+    expect(img.getAttribute('src')).toBe(m)
+    expect(img.getAttribute('loading')).toBe('lazy')
+    expect(img.getAttribute('decoding')).toBe('async')
+    expect(img).not.toHaveAttribute('srcset')
+    expect(img).not.toHaveAttribute('sizes')
+    expect(img).not.toHaveAttribute('style')
+    expect(img.className).toBe('absolute inset-0 h-full w-full object-cover object-center')
+    const source = container.querySelector('picture source')!
+    expect(source.getAttribute('srcset')).toBe(d)
+    expect(source).toHaveAttribute('media', '(min-width: 768px)')
+    expect(source).not.toHaveAttribute('sizes')
+  })
+
+  it('an off-whitelist host falls back to the plain <img> instead of throwing (dev)', () => {
+    vi.stubEnv('NODE_ENV', 'development')
     const rogue = 'https://cdn.example.com/legacy-deal.jpg'
     const { container } = render(<DealPicture deal={deal({ imageSquare: rogue, imageMobile: rogue, imageDesktop: rogue })} eager />)
     const img = container.querySelector('picture img')!
@@ -155,7 +182,8 @@ describe('HeroCarousel — the deal slide is optimized too', () => {
     expect(container.querySelector('img')).toHaveAttribute('sizes', '(max-width: 768px) calc(100vw - 56px), 550px')
   })
 
-  it('an off-whitelist slide graphic still renders a plain <img>', () => {
+  it('an off-whitelist slide graphic still renders a plain <img> (dev)', () => {
+    vi.stubEnv('NODE_ENV', 'development')
     const rogue = 'https://cdn.example.com/legacy-hero.jpg'
     const { container } = render(<HeroCarousel leadSlides={[slide({ image: rogue })]} />)
     const img = container.querySelector('img')!
