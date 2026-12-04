@@ -13,10 +13,15 @@ import { generateCouponCode } from '@/lib/db'
 // the code does guarantee is the SAVE10- prefix, an upper-case alphanumeric
 // suffix, and at most 13 of them (substring(2, 15)).
 //
+// The floor is 0, not 1: Math.random() returning exactly 0 gives "0", whose
+// substring(2, 15) is the empty string, so "SAVE10-" on its own is reachable
+// (p ≈ 2^-53). This test therefore pins the FORMAT — prefix and charset — and
+// deliberately not a minimum length.
+//
 // Firestore-coupled coupon behaviour (createCoupon, getCouponForOrder,
 // /api/coupon/validate) is deliberately out of scope — a future ticket.
 
-const CODE = /^SAVE10-[0-9A-Z]{1,13}$/
+const CODE = /^SAVE10-[0-9A-Z]{0,13}$/
 
 describe('generateCouponCode', () => {
   it('starts with SAVE10- and carries an upper-case alphanumeric suffix of at most 13', () => {
@@ -24,8 +29,8 @@ describe('generateCouponCode', () => {
       const code = generateCouponCode()
       expect(code).toMatch(CODE)
       expect(code.startsWith('SAVE10-')).toBe(true)
-      // 'SAVE10-' is 7 characters, the suffix at most 13 → at most 20.
-      expect(code.length).toBeGreaterThanOrEqual(8)
+      // 'SAVE10-' is 7 characters, the suffix at most 13 → 7 to 20.
+      expect(code.length).toBeGreaterThanOrEqual(7)
       expect(code.length).toBeLessThanOrEqual(20)
     }
   })

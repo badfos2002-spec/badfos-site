@@ -131,6 +131,31 @@ describe('addItem — a new line', () => {
     expect(item.totalPrice).toBe(84)
   })
 
+  it('keeps a NEGATIVE quantity on a new line, and keeps it BY VALUE', () => {
+    // Same missing validation as the row above, one step uglier: a negative
+    // quantity reaches the line and is subtracted from the total. Asserted on
+    // the numbers, not on the array identity — a clamp applied in place would
+    // leave the array reference intact (so the aliasing test below would still
+    // pass) and only these three values would move.
+    useCart.getState().addItem(
+      fixtureA([
+        { size: 'M', quantity: -1 },
+        { size: 'L', quantity: 3 },
+      ])
+    )
+
+    const [item] = useCart.getState().items
+    expect(item.sizes).toEqual([
+      { size: 'M', quantity: -1 },
+      { size: 'L', quantity: 3 },
+    ])
+    // -1 + 3 = 2 units; the surcharge averages to (0×-1 + 0×3) / 2 = 0 → 42
+    // per unit → 84. Clamping the -1 to 0 would give 3 units → 126.
+    expect(item.totalQuantity).toBe(2)
+    expect(item.pricePerUnit).toBe(42)
+    expect(item.totalPrice).toBe(84)
+  })
+
   it('averages the size surcharge by quantity: 3 M + 1 3XL is 45, not 54', () => {
     // 37 + 5 + (0×3 + 12×1) / (3 + 1) = 37 + 5 + 3 = 45. Summing the
     // surcharges would give 54, charging the largest would give 49.
@@ -216,6 +241,23 @@ describe('addItem — merging into an identical line', () => {
       { size: 'M', quantity: 2 },
       { size: 'L', quantity: 3 },
     ])
+    expect(item.totalQuantity).toBe(5)
+    expect(item.totalPrice).toBe(210)
+  })
+
+  it('skips a NEGATIVE quantity for a size already in the line', () => {
+    // The guard reads `quantity < 1`, and for a size already in the line only
+    // a negative delta can show that: adding 0 to 2 is numerically a no-op, so
+    // the test above would pass even with the guard gone. This one would not.
+    useCart.getState().addItem(fixtureA())
+    useCart.getState().addItem(fixtureA([{ size: 'M', quantity: -1 }]))
+
+    const [item] = useCart.getState().items
+    expect(item.sizes).toEqual([
+      { size: 'M', quantity: 2 },
+      { size: 'L', quantity: 3 },
+    ])
+    // Without the guard M would be 2 + (-1) = 1 → 4 units → 42 × 4 = 168.
     expect(item.totalQuantity).toBe(5)
     expect(item.totalPrice).toBe(210)
   })
@@ -403,6 +445,24 @@ describe('repriceItems', () => {
     expect(item.totalPrice).toBe(210)
   })
 
+  it('multiplies by the STORED totalQuantity, not by the sizes it holds', () => {
+    useCart.getState().addItem(fixtureA())
+    const [stored] = useCart.getState().items
+    // A line whose sizes and totalQuantity disagree — what a cart written by
+    // an older build can look like in localStorage. repriceItems takes the
+    // per-unit price from the sizes but the quantity from the stored field.
+    useCart.setState({ items: [{ ...stored, sizes: [{ size: 'M', quantity: 1 }] }] })
+
+    useCart.getState().repriceItems()
+
+    const [item] = useCart.getState().items
+    // 37 + 5 + 0 = 42 per unit, × the STORED 5 = 210. Taking the quantity from
+    // the sizes instead would have given 42 × 1 = 42.
+    expect(item.pricePerUnit).toBe(42)
+    expect(item.totalQuantity).toBe(5)
+    expect(item.totalPrice).toBe(210)
+  })
+
   it('picks up the admin price that loaded after the item was added', () => {
     useCart.getState().addItem(fixtureA())
     expect(useCart.getState().items[0].pricePerUnit).toBe(42)
@@ -507,6 +567,19 @@ describe('removeItem', () => {
     const { items } = useCart.getState()
     expect(items).toHaveLength(1)
     expect(items[0].id).toBe(survivorId)
+  })
+
+  it('leaves editingItemId pointing at the line it just removed', () => {
+    // Same shape as the clearCart pin: removeItem touches the items array
+    // only, so the editing marker outlives the line it refers to.
+    useCart.getState().addItem(fixtureA())
+    const id = useCart.getState().items[0].id
+    useCart.getState().setEditingItem(id)
+
+    useCart.getState().removeItem(id)
+
+    expect(useCart.getState().items).toHaveLength(0)
+    expect(useCart.getState().editingItemId).toBe(id)
   })
 })
 
