@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import OrderItem3DButton from '@/components/admin/OrderItem3DButton'
+import { getModel3D } from '@/lib/constants'
 import type { DesignArea, OrderItem, ProductType } from '@/lib/types'
 
 // TICKET-006: the button that sits in the per-item card of /admin/orders. The
@@ -81,7 +82,35 @@ describe('the 3D button only exists where there is a 3D model', () => {
     expect(screen.getByRole('button', { name: BUTTON })).toBeInTheDocument()
   })
 
-  it.each(['cap', 'tote', 'buff', 'vest', 'baby', 'apron', 'other'])(
+  // TICKET-039 — the user asked for the 3D view on EVERY product that has a
+  // model, not just shirts. The gate is `getModel3D(...) !== null`, so the
+  // sub-type has to reach it: a lost type id would serve the sibling model
+  // (a mesh cap on the tembel model) and nothing would look broken.
+  it.each([
+    { label: 'כובע טמבל', productType: 'cap', fabricType: 'tembel', url: '/models/cap-web.glb' },
+    { label: 'כובע רשת', productType: 'cap', fabricType: 'mesh', url: '/models/meshcap-web.glb' },
+    { label: 'תיק קנבס', productType: 'tote', fabricType: 'volume', url: '/models/tote-volume-web.glb' },
+    { label: 'תיק שרוכים', productType: 'tote', fabricType: 'drawstring', url: '/models/dsbag-web.glb' },
+    // No sub-type exists for these four, and their designers write none.
+    { label: 'באף', productType: 'buff', fabricType: undefined, url: '/models/buff-web.glb' },
+    { label: 'וסט', productType: 'vest', fabricType: undefined, url: '/models/vest-web.glb' },
+    { label: 'בגד גוף', productType: 'baby', fabricType: undefined, url: '/models/baby-web.glb' },
+    { label: 'סינר', productType: 'apron', fabricType: undefined, url: '/models/apron-web.glb' },
+    { label: 'קפוצ׳ון קנגרו', productType: 'sweatshirt', fabricType: 'kangaroo', url: '/models/hoodie-web.glb' },
+    { label: 'קפוצ׳ון רוכסן', productType: 'sweatshirt', fabricType: 'zip', url: '/models/ziphoodie-web.glb' },
+  ])('$label offers it, and resolves to $url', ({ productType, fabricType, url }) => {
+    render(
+      <OrderItem3DButton item={item(productType, { fabricType })} orderNumber={1592} index={0} />
+    )
+
+    expect(screen.getByRole('button', { name: BUTTON })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: BUTTON }))
+    const passed = dyn.props[0].item as OrderItem
+    expect(getModel3D(passed.productType, passed.fabricType)?.url).toBe(url)
+  })
+
+  it.each(['other', 'wombat'])(
     'a %s item does not — the card is unchanged for it',
     productType => {
       render(<OrderItem3DButton item={item(productType)} orderNumber={1592} index={0} />)

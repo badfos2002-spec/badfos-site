@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react'
 import OrderItem3DViewer from '@/components/admin/OrderItem3DViewer'
-import { angleForArea } from '@/components/designer/three/placements'
-import type { DesignArea, DesignAreaType, OrderItem } from '@/lib/types'
+import { VARIANTS, angleForArea } from '@/components/designer/three/placements'
+import type { ShirtVariant } from '@/components/designer/three/placements'
+import type { DesignArea, DesignAreaType, OrderItem, ProductType } from '@/lib/types'
 
 // TICKET-006: the live viewer inside an admin order card. The WebGL stage is
 // mocked away — what is tested here is the control surface around it: one
@@ -95,6 +96,23 @@ afterEach(() => {
 })
 
 const lastStageProps = () => stage.props[stage.props.length - 1]
+
+/** The angle row, in the order the producer reads it. «קדימה» always exists. */
+const angleLabels = () => {
+  const row = screen.getByRole('button', { name: 'קדימה' }).parentElement as HTMLElement
+  return [...row.querySelectorAll('button')].map(b => b.textContent?.trim())
+}
+
+/** A design served from our own origin — no proxy rewrite, so the url the
+ *  stage receives is exactly the one the order carries. */
+function localDesign(area: string): DesignArea {
+  return {
+    area,
+    areaName: area,
+    imageUrl: `/designs/${area}.png`,
+    fileName: `${area}.png`,
+  } as DesignArea
+}
 
 describe('OrderItem3DViewer — the angle buttons', () => {
   it('renders one button per angle the item has, and only those', () => {
@@ -319,5 +337,254 @@ describe('OrderItem3DViewer — phone first', () => {
     for (const name of ['קדימה', 'גב', 'כתף ימין', 'שמור תמונה']) {
       expect(screen.getByRole('button', { name }).className).toMatch(/min-h-\[44px\]/)
     }
+  })
+})
+
+// TICKET-039 — the viewer is no longer shirts-only. One row per product /
+// sub-type a real order can carry, carrying EVERY area that product's own
+// designer offers (the ids come from `*_DESIGN_AREAS` + the designer filters,
+// see tests/admin-3d-all-products.test.ts), with one local design image each.
+//
+// Two things are asserted per row, and they are the two ways this could be
+// silently wrong:
+//   - the stage gets every design back, on the variant whose placement table
+//     actually has that area — `Tshirt3DModel` drops a decal whose area is
+//     missing from `VARIANTS[variant].areas` with no error at all;
+//   - the angle row says what the garment really has. «גב» on a cap or a buff
+//     is a lie: both buttons would turn the model to 0.
+const SHIRT_ANGLES = ['קדימה', 'גב', 'כתף ימין', 'כתף שמאל']
+
+const PRODUCT_ROWS: readonly {
+  label: string
+  productType: ProductType
+  fabricType?: string
+  variant: ShirtVariant
+  modelUrl: string
+  areas: string[]
+  angles: string[]
+}[] = [
+  {
+    label: 'חולצת כותנה',
+    productType: 'tshirt',
+    fabricType: 'cotton',
+    variant: 'tshirt',
+    modelUrl: '/models/tshirt-web.glb',
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'chest_logo_center', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'פולו',
+    productType: 'tshirt',
+    fabricType: 'polo',
+    variant: 'polo',
+    modelUrl: '/models/polo-web.glb',
+    // No centre-chest logo on the polo — the button placket runs down it.
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'אוברסייז',
+    productType: 'tshirt',
+    fabricType: 'oversized',
+    variant: 'oversized',
+    modelUrl: '/models/oversized-web.glb',
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'chest_logo_center', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'שרוול ארוך',
+    productType: 'tshirt',
+    fabricType: 'long-sleeve',
+    variant: 'longsleeve',
+    modelUrl: '/models/longsleeve-web.glb',
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'chest_logo_center', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'פוטר',
+    productType: 'sweatshirt',
+    fabricType: 'putter',
+    variant: 'sweatshirt',
+    modelUrl: '/models/sweatshirt-web.glb',
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'chest_logo_center', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'קפוצ׳ון קנגרו',
+    productType: 'sweatshirt',
+    fabricType: 'kangaroo',
+    variant: 'hoodie',
+    modelUrl: '/models/hoodie-web.glb',
+    areas: ['front_full', 'back', 'chest_logo', 'chest_logo_right', 'chest_logo_center', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'קפוצ׳ון רוכסן',
+    productType: 'sweatshirt',
+    fabricType: 'zip',
+    variant: 'ziphoodie',
+    modelUrl: '/models/ziphoodie-web.glb',
+    // No full-front print — the zipper runs down the centre. The chest logos
+    // still face front, so «קדימה» stays a real angle.
+    areas: ['back', 'chest_logo', 'chest_logo_right', 'shoulder_right', 'shoulder_left'],
+    angles: SHIRT_ANGLES,
+  },
+  {
+    label: 'כובע טמבל',
+    productType: 'cap',
+    fabricType: 'tembel',
+    variant: 'cap',
+    modelUrl: '/models/cap-web.glb',
+    areas: ['center', 'center_wide'],
+    angles: ['קדימה'],
+  },
+  {
+    label: 'כובע רשת',
+    productType: 'cap',
+    fabricType: 'mesh',
+    variant: 'meshcap',
+    modelUrl: '/models/meshcap-web.glb',
+    areas: ['center'],
+    angles: ['קדימה'],
+  },
+  {
+    label: 'תיק קנבס',
+    productType: 'tote',
+    fabricType: 'volume',
+    variant: 'totevolume',
+    modelUrl: '/models/tote-volume-web.glb',
+    areas: ['front_full', 'back'],
+    angles: ['קדימה', 'גב'],
+  },
+  {
+    label: 'תיק שרוכים',
+    productType: 'tote',
+    fabricType: 'drawstring',
+    variant: 'dsbag',
+    modelUrl: '/models/dsbag-web.glb',
+    // The cords run down the back — front panel only, so one angle.
+    areas: ['front_full'],
+    angles: ['קדימה'],
+  },
+  {
+    label: 'באף',
+    productType: 'buff',
+    fabricType: undefined,
+    variant: 'buff',
+    modelUrl: '/models/buff-web.glb',
+    areas: ['center'],
+    angles: ['קדימה'],
+  },
+  {
+    label: 'סינר',
+    productType: 'apron',
+    fabricType: undefined,
+    variant: 'apron',
+    modelUrl: '/models/apron-web.glb',
+    areas: ['center'],
+    angles: ['קדימה'],
+  },
+  {
+    label: 'בגד גוף',
+    productType: 'baby',
+    fabricType: undefined,
+    variant: 'baby',
+    modelUrl: '/models/baby-web.glb',
+    areas: ['front_full', 'back'],
+    angles: ['קדימה', 'גב'],
+  },
+  {
+    label: 'וסט',
+    productType: 'vest',
+    fabricType: undefined,
+    variant: 'vest',
+    modelUrl: '/models/vest-web.glb',
+    // Big print on the back, small logos on the chest panels — both sides.
+    areas: ['back', 'chest_logo', 'chest_logo_right'],
+    angles: ['קדימה', 'גב'],
+  },
+]
+
+describe('OrderItem3DViewer — every product that has a 3D model', () => {
+  it.each(PRODUCT_ROWS)(
+    '$label opens on $variant with $angles.length angle button(s)',
+    ({ productType, fabricType, variant, modelUrl, areas, angles }) => {
+      render(
+        <OrderItem3DViewer
+          item={item(areas.map(localDesign), { productType, fabricType })}
+          orderNumber={1592}
+          index={0}
+        />
+      )
+
+      const props = lastStageProps()
+      expect(props.variant).toBe(variant)
+      expect(props.modelUrl).toBe(modelUrl)
+
+      // Projected fields only — the transform is lib/enlarge.ts's business.
+      const designs = props.designs as { area: string; url: string }[]
+      expect(designs.map(d => ({ area: d.area, url: d.url }))).toEqual(
+        areas.map(area => ({ area, url: `/designs/${area}.png` }))
+      )
+      // No decal silently dropped: the model this item opens on has a
+      // placement for every area the item can carry.
+      const placements = Object.keys(VARIANTS[variant].areas)
+      expect(designs.filter(d => !placements.includes(d.area)).map(d => d.area)).toEqual([])
+
+      expect(angleLabels()).toEqual(angles)
+      expect(props.focusAngle).toBe(0)
+    }
+  )
+
+  it('a cap has no «גב» button — it would turn the model to the same 0', () => {
+    render(
+      <OrderItem3DViewer
+        item={item([localDesign('center')], { productType: 'cap', fabricType: 'tembel' })}
+        orderNumber={1592}
+        index={0}
+      />
+    )
+
+    expect(screen.queryByRole('button', { name: 'גב' })).toBeNull()
+    expect(angleForArea('cap', 'back')).toBe(angleForArea('cap', 'center'))
+  })
+
+  it('a corrupt shoulder design on a cap adds no second front button', () => {
+    // A shoulder gets a button from the item's designs, so the variant has to
+    // agree: `cap` has no shoulder placement, and `angleForArea` would answer 0.
+    render(
+      <OrderItem3DViewer
+        item={item([localDesign('center'), localDesign('shoulder_right')], {
+          productType: 'cap',
+          fabricType: 'tembel',
+        })}
+        orderNumber={1592}
+        index={0}
+      />
+    )
+
+    expect(angleLabels()).toEqual(['קדימה'])
+  })
+})
+
+describe('OrderItem3DViewer — an item with no 3D model at all', () => {
+  it('still gets exactly one «קדימה» at 0, instead of crashing on angles[0]', () => {
+    // `OrderItem3DViewer` dereferences `angles[0].angle` in `useState`, so an
+    // empty angle list is a crash — and a second button labelled «גב» that
+    // turns to the same 0 is the lie this ticket removes.
+    expect(() =>
+      render(
+        <OrderItem3DViewer
+          item={item([localDesign('front_full')], { productType: 'other' as ProductType })}
+          orderNumber={1592}
+          index={0}
+        />
+      )
+    ).not.toThrow()
+
+    expect(angleLabels()).toEqual(['קדימה'])
+    expect(lastStageProps().focusAngle).toBe(0)
+    expect(lastStageProps().variant).toBeUndefined()
+    expect(lastStageProps().modelUrl).toBeUndefined()
   })
 })
