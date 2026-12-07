@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { adminFetch } from '@/lib/admin-fetch'
+import { copyToClipboard } from '@/lib/clipboard'
 import type { LockSummary, Passcode, PasscodeType } from '@/lib/ttlock'
 
 // TICKET-035 — the TTLock pilot screen. One padlock, no gateway, no order linkage:
@@ -48,23 +49,6 @@ function errorText(status: number, body: { error?: string; errcode?: number; err
   }
   if (body?.error === 'bad_params') return 'הפרמטרים לא תקינים'
   return `השרת החזיר שגיאה (${status})`
-}
-
-async function copyToClipboard(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  // Fallback for browsers (or an insecure context) without the clipboard API.
-  const field = document.createElement('textarea')
-  field.value = text
-  field.setAttribute('readonly', '')
-  field.style.position = 'fixed'
-  field.style.opacity = '0'
-  document.body.appendChild(field)
-  field.select()
-  document.execCommand('copy')
-  document.body.removeChild(field)
 }
 
 function formatWindowEnd(end: number): string {
