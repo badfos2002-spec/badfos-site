@@ -254,6 +254,43 @@ describe('שדות ריקים והזמנת איסוף עצמי', () => {
 })
 
 // ---------------------------------------------------------------------------
+// 3ב. העטיפה שהפיצ'ר הוסיף לא מכווצת את שטח הלחיצה של הקישורים במובייל
+//     ה-<a> נושא בעצמו flex items-center, ולכן כשהעטיפה היא div רגיל (מתחת
+//     ל-md) הוא block-level flex וממלא את כל השורה — בדיוק כמו לפני הטיקט.
+//     עטיפה שהיא flex בכל רוחב הופכת אותו לפריט מתכווץ, והקשה על החלק הריק
+//     של השורה מפסיקה לחייג. מ-md ומעלה העטיפה היא flex והאייקון צמוד לערך.
+// ---------------------------------------------------------------------------
+
+describe('העטיפה של שורות הקישור — flex רק מ-md ומעלה', () => {
+  // [aria-label של הכפתור, href של הקישור, מחרוזת המחלקות המדויקת של הקישור]
+  const WRAPPED: [string, string, string][] = [
+    ['העתק טלפון', 'tel:0501234567', 'flex items-center hover:text-blue-600'],
+    ['העתק אימייל', 'mailto:dana@example.com', 'flex items-center hover:text-blue-600'],
+    ['העתק טלפון משני', 'tel:0529998888', 'text-gray-900 hover:text-blue-600 flex items-center'],
+    ['העתק טלפון נוסף', 'tel:0541112222', 'text-gray-900 hover:text-blue-600 flex items-center'],
+  ]
+
+  for (const [name, href, anchorClass] of WRAPPED) {
+    it(`${name}: העטיפה md:flex md:items-center ולא flex, והקישור ילד ישיר שלה ולא נגוע`, () => {
+      renderExpanded(fullDeliveryOrder())
+
+      const wrapper = screen.getByRole('button', { name }).parentElement!
+      const anchor = wrapper.querySelector(`:scope > a[href="${href}"]`)
+      expect(anchor).not.toBeNull()
+
+      // classList ולא מחרוזת: «md:flex» מכיל את המחרוזת «flex»
+      expect(wrapper.classList.contains('md:flex')).toBe(true)
+      expect(wrapper.classList.contains('md:items-center')).toBe(true)
+      expect(wrapper.classList.contains('flex')).toBe(false)
+      expect(wrapper.classList.contains('items-center')).toBe(false)
+
+      // הקישור עצמו נשאר בדיוק כמו שהיה — הוא זה שממלא את השורה מתחת ל-md
+      expect(anchor!.getAttribute('class')).toBe(anchorClass)
+    })
+  }
+})
+
+// ---------------------------------------------------------------------------
 // 4. שורת «טלפון משני» — שדה שקיים בטיפוס ובשרת ולא הוצג עד היום
 // ---------------------------------------------------------------------------
 
