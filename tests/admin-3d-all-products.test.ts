@@ -36,8 +36,9 @@ import type { ProductType } from '@/lib/types'
 // Both tests read the real tables — there is no second mapping here to drift.
 
 /** Every product / sub-type pair a real order can carry, and the model it
- *  resolves to. One row per reachable `VARIANTS` entry (the flat `tote` variant
- *  is NOT reachable: `getModel3D('tote')` serves `totevolume`). */
+ *  resolves to: 16 rows over the 15 reachable variants — cotton and dri-fit
+ *  share the `tshirt` model. The flat `tote` variant is the one `VARIANTS` key
+ *  no product/sub-type reaches: `getModel3D('tote')` serves `totevolume`. */
 const PRODUCTS: readonly {
   label: string
   productType: ProductType
@@ -89,10 +90,15 @@ function designerAreaIds(productType: ProductType, subType?: string): string[] {
 const SHOULDERS = ['shoulder_right', 'shoulder_left']
 
 describe('every area the designer offers has a placement on the model the admin sees', () => {
-  it('the table covers every variant the admin viewer can reach', () => {
-    const reachable = new Set(PRODUCTS.map(p => p.variant))
-    // `tote` is the flat tote's placements — no product/sub-type resolves to it.
-    expect([...Object.keys(VARIANTS)].filter(v => v !== 'tote').sort()).toEqual([...reachable].sort())
+  it('the table reaches every VARIANTS entry except the flat tote — 15 of 16', () => {
+    // EQUALITY, not a subset: a variant added to `VARIANTS` with no `getModel3D`
+    // row (or a row added with no table entry here) goes red, instead of staying
+    // silently uncovered by every assertion below.
+    const reached = new Set(PRODUCTS.map(p => p.variant))
+    const expected = Object.keys(VARIANTS).filter(v => v !== 'tote')
+
+    expect([...reached].sort()).toEqual([...expected].sort())
+    expect(reached.size).toBe(15)
   })
 
   it.each(PRODUCTS)('$label: $productType/$fabricType → $variant', ({ productType, fabricType, variant }) => {
