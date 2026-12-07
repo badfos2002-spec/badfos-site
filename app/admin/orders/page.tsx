@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { Search, Download, Trash2, Package, Loader2, MapPin, Phone, Mail, User, ChevronUp, ChevronDown, StickyNote, MessageCircle, Star, Navigation, Pencil } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Search, Download, Trash2, Package, Loader2, MapPin, Phone, Mail, User, ChevronUp, ChevronDown, StickyNote, MessageCircle, Star, Navigation, Pencil, Copy, Check } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { getAllOrders, updateOrderStatus, deleteDocument, createCoupon, createRecoveryCoupon, updateDocument, deductInventory, markAbandonedOrders, onOrdersSnapshot } from '@/lib/db'
@@ -17,6 +17,7 @@ import OrderZipButton from '@/components/admin/OrderZipButton'
 import { sizeLabel } from '@/lib/daily-orders'
 import { typeLabelAfterNoun } from '@/lib/constants'
 import { adminFetch } from '@/lib/admin-fetch'
+import { copyToClipboard } from '@/lib/clipboard'
 import { buildDesignDownloadNames, extFor, filenameFromContentDisposition } from '@/lib/design-download-name'
 import { enlargeLabel, normalizeEnlarge } from '@/lib/enlarge'
 
@@ -84,6 +85,38 @@ function upscaleStatusInfo(u?: DesignUpscale): { text: string; tone: 'muted' | '
     return { text: `⚠️ הגדלה לא בוצעה${why}`, tone: 'warn' }
   }
   return { text: `ℹ️ סטטוס הגדלה: ${String(u.status)}`, tone: 'muted' }
+}
+
+/** כמה זמן ה-✓ נשאר אחרי לחיצה (TICKET-038) */
+const COPY_FEEDBACK_MS = 1500
+
+// TICKET-038 — הבעלים מקליד את פרטי המשלוח במערכת של חברת השליחויות, ולכן ליד כל
+// שדה מוצג אייקון העתקה. דסקטופ בלבד (`hidden md:inline-flex`) — בטלפון אין לאן
+// להדביק, וכך גם אין שינוי בכרטיס במובייל. ה-✓ הוא state של הכפתור עצמו, ולכן
+// הוא תמיד רק בשדה שנלחץ.
+function CopyFieldButton({ value, field }: { value: string; field: string }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const label = `העתק ${field}`
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        copyToClipboard(value.trim()).catch(console.error)
+        setCopied(true)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setCopied(false), COPY_FEEDBACK_MS)
+      }}
+      className="hidden md:inline-flex items-center justify-center align-middle p-2 text-gray-400 hover:text-gray-700 transition-colors"
+    >
+      {copied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4" />}
+    </button>
+  )
 }
 
 export default function AdminOrdersPage() {
@@ -725,16 +758,39 @@ export default function AdminOrdersPage() {
                             <div className="flex items-center">
                               <User className="w-4 h-4 text-gray-400 ml-2" />
                               <span>{customerName}</span>
+                              {customerName.trim() && <CopyFieldButton value={customerName} field="שם" />}
                             </div>
-                            <a href={`tel:${order.customer.phone}`} className="flex items-center hover:text-blue-600">
-                              <Phone className="w-4 h-4 text-gray-400 ml-2" />
-                              <span>{order.customer.phone}</span>
-                            </a>
-                            {order.customer.email && (
-                              <a href={`mailto:${order.customer.email}`} className="flex items-center hover:text-blue-600">
-                                <Mail className="w-4 h-4 text-gray-400 ml-2" />
-                                <span>{order.customer.email}</span>
+                            {/* הכפתור הוא אח של הקישור ולא בתוכו — כפתור בתוך <a href="tel:…"> גם מעתיק וגם מחייג.
+                                העטיפה היא flex רק מ-md: מתחת לזה היא div רגיל, והקישור (שהוא עצמו flex) ממלא
+                                את השורה כמו לפני הטיקט, כדי שלא יתכווץ שטח הלחיצה לחיוג בטלפון */}
+                            <div className="md:flex md:items-center">
+                              <a href={`tel:${order.customer.phone}`} className="flex items-center hover:text-blue-600">
+                                <Phone className="w-4 h-4 text-gray-400 ml-2" />
+                                <span>{order.customer.phone}</span>
                               </a>
+                              {order.customer.phone && <CopyFieldButton value={order.customer.phone} field="טלפון" />}
+                            </div>
+                            {order.customer.email && (
+                              <div className="md:flex md:items-center">
+                                <a href={`mailto:${order.customer.email}`} className="flex items-center hover:text-blue-600">
+                                  <Mail className="w-4 h-4 text-gray-400 ml-2" />
+                                  <span>{order.customer.email}</span>
+                                </a>
+                                <CopyFieldButton value={order.customer.email} field="אימייל" />
+                              </div>
+                            )}
+                            {/* TICKET-038 — טלפון משני נשמר בהזמנות ידניות מאז ומעולם ולא הוצג כאן */}
+                            {order.customer.phoneSecondary && (
+                              <div className="grid grid-cols-[auto_1fr] gap-x-3 text-sm">
+                                <span className="font-semibold text-gray-700">טלפון משני:</span>
+                                <div className="md:flex md:items-center">
+                                  <a href={`tel:${order.customer.phoneSecondary}`} className="text-gray-900 hover:text-blue-600 flex items-center">
+                                    <Phone className="w-4 h-4 text-gray-400 ml-2" />
+                                    <span>{order.customer.phoneSecondary}</span>
+                                  </a>
+                                  <CopyFieldButton value={order.customer.phoneSecondary} field="טלפון משני" />
+                                </div>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -773,23 +829,24 @@ export default function AdminOrdersPage() {
                                   }
                                   return (
                                     <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
+                                      {/* TICKET-038 — הכפתור יושב בתוך תא הערך, אחרי הערך, ולא כעמודה שלישית */}
                                       <span className="font-semibold text-gray-700">רחוב:</span>
-                                      <span className="text-gray-900">{addr.street || '—'}</span>
+                                      <span className="text-gray-900">{addr.street || '—'}{addr.street && <CopyFieldButton value={addr.street} field="רחוב" />}</span>
 
                                       <span className="font-semibold text-gray-700">מספר:</span>
-                                      <span className="text-gray-900">{buildingNum || '—'}</span>
+                                      <span className="text-gray-900">{buildingNum || '—'}{buildingNum && <CopyFieldButton value={buildingNum} field="מספר" />}</span>
 
                                       <span className="font-semibold text-gray-700">דירה:</span>
-                                      <span className="text-gray-900">{aptNum || '—'}</span>
+                                      <span className="text-gray-900">{aptNum || '—'}{aptNum && <CopyFieldButton value={aptNum} field="דירה" />}</span>
 
                                       <span className="font-semibold text-gray-700">קומה:</span>
-                                      <span className="text-gray-900">{addr.floor || '—'}</span>
+                                      <span className="text-gray-900">{addr.floor || '—'}{addr.floor && <CopyFieldButton value={addr.floor} field="קומה" />}</span>
 
                                       <span className="font-semibold text-gray-700">כניסה:</span>
-                                      <span className="text-gray-900">{addr.entrance || '—'}</span>
+                                      <span className="text-gray-900">{addr.entrance || '—'}{addr.entrance && <CopyFieldButton value={addr.entrance} field="כניסה" />}</span>
 
                                       <span className="font-semibold text-gray-700">עיר:</span>
-                                      <span className="text-gray-900">{addr.city || '—'}</span>
+                                      <span className="text-gray-900">{addr.city || '—'}{addr.city && <CopyFieldButton value={addr.city} field="עיר" />}</span>
                                     </div>
                                   )
                                 })()}
@@ -810,10 +867,13 @@ export default function AdminOrdersPage() {
                                 {order.shipping.additionalPhone && (
                                   <div className="grid grid-cols-[auto_1fr] gap-x-3 text-sm pt-1">
                                     <span className="font-semibold text-gray-700">טלפון נוסף:</span>
-                                    <a href={`tel:${order.shipping.additionalPhone}`} className="text-gray-900 hover:text-blue-600 flex items-center">
-                                      <Phone className="w-4 h-4 text-gray-400 ml-2" />
-                                      <span>{order.shipping.additionalPhone}</span>
-                                    </a>
+                                    <div className="md:flex md:items-center">
+                                      <a href={`tel:${order.shipping.additionalPhone}`} className="text-gray-900 hover:text-blue-600 flex items-center">
+                                        <Phone className="w-4 h-4 text-gray-400 ml-2" />
+                                        <span>{order.shipping.additionalPhone}</span>
+                                      </a>
+                                      <CopyFieldButton value={order.shipping.additionalPhone} field="טלפון נוסף" />
+                                    </div>
                                   </div>
                                 )}
                               </div>
