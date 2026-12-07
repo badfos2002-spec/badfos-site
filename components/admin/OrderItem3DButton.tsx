@@ -3,13 +3,15 @@
 /**
  * TICKET-006 — הכפתור בכרטיס הפריט ב-/admin/orders: "תצוגה תלת-ממדית".
  *
- * מוצג רק לפריטים שיש להם מודל תלת-ממד (חולצה/סווטשרט), והתצוגה עצמה נטענת
- * בעצלתיים כדי שחבילת עמוד ההזמנות לא תגדל עד שמנהל באמת מבקש תלת-ממד.
+ * מוצג רק לפריטים שיש להם מודל תלת-ממד — כלומר לכל מוצר בקטלוג חוץ מ«אחר»
+ * (TICKET-039; קודם חולצה/סווטשרט בלבד) — והתצוגה עצמה נטענת בעצלתיים כדי
+ * שחבילת עמוד ההזמנות לא תגדל עד שמנהל באמת מבקש תלת-ממד.
  */
 
 import { useState } from 'react'
 import nextDynamic from 'next/dynamic'
 import { Box, X } from 'lucide-react'
+import { getModel3D } from '@/lib/constants'
 import type { OrderItem } from '@/lib/types'
 
 /** three + drei + טעינת ה-GLB נכנסים רק בלחיצה; ssr:false — זה WebGL. */
@@ -17,9 +19,6 @@ const OrderItem3DViewer = nextDynamic(() => import('@/components/admin/OrderItem
   ssr: false,
   loading: () => <p className="text-sm text-gray-500">טוען תצוגה תלת-ממדית…</p>,
 })
-
-/** The product types `getModel3D` has a shirt model for. */
-const SUPPORTED: readonly string[] = ['tshirt', 'sweatshirt']
 
 export default function OrderItem3DButton({
   item,
@@ -33,7 +32,10 @@ export default function OrderItem3DButton({
   className?: string
 }) {
   const [open, setOpen] = useState(false)
-  if (!SUPPORTED.includes(item.productType as string)) return null
+  // The single gate: the viewer resolves its model with exactly this call, so a
+  // product can never get a button that opens onto nothing. «אחר» (manual
+  // orders) and an unknown type still get nothing.
+  if (!getModel3D(item.productType, item.fabricType)) return null
 
   const btn = 'inline-flex min-h-[44px] items-center gap-1 rounded-lg border px-3 text-sm font-semibold'
   return (

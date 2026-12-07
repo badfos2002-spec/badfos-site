@@ -6,7 +6,7 @@
  * Pure module (no React, no three) so it can be unit-tested directly.
  */
 
-import { angleForArea } from '@/components/designer/three/placements'
+import { VARIANTS, angleForArea } from '@/components/designer/three/placements'
 import type { ShirtVariant } from '@/components/designer/three/placements'
 import type { ShirtDesign } from '@/components/designer/three/Tshirt3DModel'
 import { getModel3D } from '@/lib/constants'
@@ -14,7 +14,10 @@ import { to3DDesigns } from '@/lib/enlarge'
 import type { OrderItem } from '@/lib/types'
 
 export interface ViewerAngle {
-  /** The design area this angle faces — doubles as the button key. */
+  /** The side this angle faces, as a stable button key and the area whose
+   *  placement the label names. It is the SIDE, not necessarily an area the
+   *  item prints on: a zip hoodie faces front for its chest logos and a buff
+   *  for its centre print, and both say `front_full`. */
   area: string
   /** Hebrew button label, and the suffix of the saved file name. */
   label: string
@@ -28,26 +31,63 @@ const SHOULDERS: readonly { area: string; label: string }[] = [
   { area: 'shoulder_left', label: 'כתף שמאל' },
 ]
 
+/**
+ * The two sides a garment can be turned to, in reading order. These are the
+ * only labels there are, so a placement at any other yaw would get no button —
+ * guarded by tests/admin-3d-all-products.test.ts, which fails if a future
+ * placement faces anywhere but 0 or π.
+ */
+const SIDES: readonly ViewerAngle[] = [
+  { area: 'front_full', label: 'קדימה', angle: 0 },
+  { area: 'back', label: 'גב', angle: Math.PI },
+]
+
 /** The item's 3D variant — the same mapping the designers use. */
 function variantOf(item: OrderItem): ShirtVariant | undefined {
   return getModel3D(item.productType, item.fabricType)?.variant as ShirtVariant | undefined
 }
 
+/** The placement keys this variant actually has — its own table, never a list
+ *  written again here. An unknown variant has none. */
+function placementKeys(variant: ShirtVariant | undefined): string[] {
+  if (!variant) return []
+  const areas = (VARIANTS[variant] as { areas?: Record<string, unknown> } | undefined)?.areas
+  return areas ? Object.keys(areas) : []
+}
+
 /**
- * Front and back always (a garment has two sides to check), plus a quarter turn
- * for each shoulder that carries a print. The angles are NEVER derived here:
- * `angleForArea` owns the relation between a placement's projector rotation and
- * the turntable, so a shoulder's sign can only ever be wrong in one place.
+ * A button per side the garment can really be turned to, plus a quarter turn
+ * for each shoulder that carries a print.
+ *
+ * The sides are DERIVED from the variant's own placements (TICKET-039): front
+ * and back used to be hard-coded, which gave a cap, a buff, an apron and a
+ * drawstring bag two buttons that both turned the model to 0 — «גב» was a lie,
+ * because `angleForArea` answers 0 for an area the variant cannot print. A
+ * variant with no back-facing placement now gets no «גב».
+ *
+ * The angles themselves are NEVER derived here: `angleForArea` owns the
+ * relation between a placement's projector rotation and the turntable, so a
+ * shoulder's sign can only ever be wrong in one place.
+ *
+ * NEVER EMPTY. `OrderItem3DViewer` reads `angles[0].angle` in a `useState`
+ * initialiser, so an unknown variant (a manual «אחר» item that reached the
+ * viewer anyway) must still get the front button rather than crash the card.
  */
 export function anglesForItem(item: OrderItem): ViewerAngle[] {
   const variant = variantOf(item)
   const designs = Array.isArray(item.designs) ? item.designs : []
-  const angles: ViewerAngle[] = [
-    { area: 'front_full', label: 'קדימה', angle: angleForArea(variant, 'front_full') },
-    { area: 'back', label: 'גב', angle: angleForArea(variant, 'back') },
-  ]
+  const keys = placementKeys(variant)
+  const faces = new Set(
+    keys.filter(a => !SHOULDERS.some(s => s.area === a)).map(a => angleForArea(variant, a))
+  )
+
+  const angles = SIDES.filter(side => faces.has(side.angle))
+  if (angles.length === 0) angles.push(SIDES[0])
+
   for (const shoulder of SHOULDERS) {
-    if (designs.some(d => d?.area === shoulder.area)) {
+    // The variant has to agree: a corrupt `shoulder_right` on a cap would
+    // otherwise add a second button at angle 0.
+    if (keys.includes(shoulder.area) && designs.some(d => d?.area === shoulder.area)) {
       angles.push({ ...shoulder, angle: angleForArea(variant, shoulder.area) })
     }
   }
