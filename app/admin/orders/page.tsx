@@ -760,8 +760,10 @@ export default function AdminOrdersPage() {
                               <span>{customerName}</span>
                               {customerName.trim() && <CopyFieldButton value={customerName} field="שם" />}
                             </div>
-                            {/* הכפתור הוא אח של הקישור ולא בתוכו — כפתור בתוך <a href="tel:…"> גם מעתיק וגם מחייג */}
-                            <div className="flex items-center">
+                            {/* הכפתור הוא אח של הקישור ולא בתוכו — כפתור בתוך <a href="tel:…"> גם מעתיק וגם מחייג.
+                                העטיפה היא flex רק מ-md: מתחת לזה היא div רגיל, והקישור (שהוא עצמו flex) ממלא
+                                את השורה כמו לפני הטיקט, כדי שלא יתכווץ שטח הלחיצה לחיוג בטלפון */}
+                            <div className="md:flex md:items-center">
                               <a href={`tel:${order.customer.phone}`} className="flex items-center hover:text-blue-600">
                                 <Phone className="w-4 h-4 text-gray-400 ml-2" />
                                 <span>{order.customer.phone}</span>
@@ -769,7 +771,7 @@ export default function AdminOrdersPage() {
                               {order.customer.phone && <CopyFieldButton value={order.customer.phone} field="טלפון" />}
                             </div>
                             {order.customer.email && (
-                              <div className="flex items-center">
+                              <div className="md:flex md:items-center">
                                 <a href={`mailto:${order.customer.email}`} className="flex items-center hover:text-blue-600">
                                   <Mail className="w-4 h-4 text-gray-400 ml-2" />
                                   <span>{order.customer.email}</span>
@@ -781,7 +783,7 @@ export default function AdminOrdersPage() {
                             {order.customer.phoneSecondary && (
                               <div className="grid grid-cols-[auto_1fr] gap-x-3 text-sm">
                                 <span className="font-semibold text-gray-700">טלפון משני:</span>
-                                <div className="flex items-center">
+                                <div className="md:flex md:items-center">
                                   <a href={`tel:${order.customer.phoneSecondary}`} className="text-gray-900 hover:text-blue-600 flex items-center">
                                     <Phone className="w-4 h-4 text-gray-400 ml-2" />
                                     <span>{order.customer.phoneSecondary}</span>
@@ -865,7 +867,7 @@ export default function AdminOrdersPage() {
                                 {order.shipping.additionalPhone && (
                                   <div className="grid grid-cols-[auto_1fr] gap-x-3 text-sm pt-1">
                                     <span className="font-semibold text-gray-700">טלפון נוסף:</span>
-                                    <div className="flex items-center">
+                                    <div className="md:flex md:items-center">
                                       <a href={`tel:${order.shipping.additionalPhone}`} className="text-gray-900 hover:text-blue-600 flex items-center">
                                         <Phone className="w-4 h-4 text-gray-400 ml-2" />
                                         <span>{order.shipping.additionalPhone}</span>
