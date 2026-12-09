@@ -49,9 +49,11 @@ function metaBody(n = 0) {
   return JSON.parse(metaCalls()[n][1].body as string).data[0]
 }
 
-function seed(docs: Record<string, Record<string, unknown>>) {
+function seed(docs: Record<string, Record<string, unknown>>): FirebaseFirestore.DocumentReference {
   h.fake = createFakeOrdersDb({ orders: docs })
-  return h.fake.db.collection('orders').doc(Object.keys(docs)[0])
+  // The fake implements only the slice of DocumentReference this code path uses
+  // (id, get, update) — the cast is the whole point of the fake.
+  return h.fake.db.collection('orders').doc(Object.keys(docs)[0]) as unknown as FirebaseFirestore.DocumentReference
 }
 
 beforeEach(() => {

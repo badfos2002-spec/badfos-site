@@ -37,6 +37,22 @@ function deletePath(obj: Data, path: string) {
   delete cur[parts[parts.length - 1]]
 }
 
+/**
+ * Deep-copies plain objects and arrays and passes everything else through BY
+ * REFERENCE. `structuredClone` was wrong here: it strips the prototype off a
+ * Firestore Timestamp, so `paidAt.toMillis` vanished and the fake handed the
+ * code a plain `{_seconds}` bag that the real Admin SDK never returns —
+ * event_time silently fell back to now and a fresh claim looked unclaimed.
+ */
+function clone<T>(v: T): T {
+  if (Array.isArray(v)) return v.map(clone) as unknown as T
+  if (v && typeof v === 'object') {
+    if (Object.getPrototypeOf(v) !== Object.prototype) return v
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) as T
+  }
+  return v
+}
+
 function getPath(obj: Data | undefined, path: string): unknown {
   return path.split('.').reduce<unknown>((o, k) => (o && typeof o === 'object' ? (o as Data)[k] : undefined), obj)
 }
@@ -44,7 +60,7 @@ function getPath(obj: Data | undefined, path: string): unknown {
 export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = {}) {
   const store = new Map<string, Map<string, Data>>()
   for (const [col, docs] of Object.entries(seed)) {
-    store.set(col, new Map(Object.entries(docs).map(([id, d]) => [id, structuredClone(d)])))
+    store.set(col, new Map(Object.entries(docs).map(([id, d]) => [id, clone(d)])))
   }
   const col = (name: string) => {
     if (!store.has(name)) store.set(name, new Map())
@@ -62,7 +78,7 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
       id,
       ref: docRef(name, id),
       exists: data !== undefined,
-      data: () => (data ? structuredClone(data) : undefined),
+      data: () => (data ? clone(data) : undefined),
       get: (path: string) => getPath(data, path),
     }
   }
@@ -70,7 +86,7 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
   function apply(name: string, id: string, patch: Data) {
     const cur = col(name).get(id)
     if (!cur) throw new Error(`NOT_FOUND ${name}/${id}`)
-    const next = structuredClone(cur)
+    const next = clone(cur)
     for (const [k, v] of Object.entries(patch)) {
       if (v instanceof FieldValue) deletePath(next, k)
       else setPath(next, k, v)
