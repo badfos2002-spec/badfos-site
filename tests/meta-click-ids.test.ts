@@ -165,15 +165,26 @@ describe('the capture and the order payload are actually wired up', () => {
     expect(src).toContain('captureFbclid')
   })
 
-  it('CartPage sends fbp, fbc and the user agent everywhere it sends the gclid', () => {
+  it('CartPage sends fbp, fbc and the user agent on both paths that WRITE the order', () => {
     const src = read('components', 'cart', 'CartPage.tsx')
-    const gclidLines = src.split('\n').filter(l => l.includes('gclid: getGclid()'))
-    // createOrder + the order-sync self-heal
-    expect(gclidLines).toHaveLength(2)
-    for (const key of ['getFbp()', 'getFbc()', 'userAgent']) {
-      // once beside createOrder, once beside the order-sync body
-      expect(src.split(key).length - 1).toBeGreaterThanOrEqual(2)
-    }
+    // Three places send the gclid, but only two of them write the order doc:
+    // createOrder and the /api/order-sync self-heal. The third is the
+    // /api/payment/create body — see the next case.
+    expect(src.split('gclid: getGclid()').length - 1).toBe(3)
+    expect(src.split('fbp: getFbp()').length - 1).toBe(2)
+    expect(src.split('fbc: getFbc()').length - 1).toBe(2)
+    expect(src.split('userAgent: navigator.userAgent').length - 1).toBe(2)
+  })
+
+  it('the /api/payment/create body does NOT carry them — that route cannot write the order', () => {
+    // It only forwards the gclid to Make. Putting fbp/fbc there would look like
+    // capture and store nothing, which is exactly the trap this pins shut.
+    const src = read('components', 'cart', 'CartPage.tsx')
+    const start = src.indexOf('const paymentBody = {')
+    expect(start).toBeGreaterThan(-1)
+    const block = src.slice(start, src.indexOf('\n    }', start))
+    expect(block).toContain('gclid: getGclid()')
+    for (const key of ['getFbp()', 'getFbc()', 'navigator.userAgent']) expect(block).not.toContain(key)
   })
 
   it('the order type carries the new fields next to gclid', () => {
