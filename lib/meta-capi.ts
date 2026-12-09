@@ -92,6 +92,15 @@ function validUserAgent(value: unknown): string | undefined {
  * not fail or delay a payment confirmation. Returns what actually happened so
  * the caller can stamp the order only on a real send.
  */
+/**
+ * Whether the server can report to Meta at all. The ONLY place this env var is
+ * read besides sendMetaPurchase — lib/meta-purchase.ts asks here instead of
+ * re-reading process.env, so the configuration knowledge stays in one file.
+ */
+export function isMetaCapiConfigured(): boolean {
+  return !!process.env.META_CAPI_ACCESS_TOKEN
+}
+
 export async function sendMetaPurchase(input: MetaPurchaseInput): Promise<MetaCapiResult> {
   const token = process.env.META_CAPI_ACCESS_TOKEN
   // No token (local dev, previews, tests, and production until the user sets

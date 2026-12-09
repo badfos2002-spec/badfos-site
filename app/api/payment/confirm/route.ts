@@ -5,6 +5,7 @@ import { sendServerConversions } from '@/lib/server-tracking'
 import { findOrderByFallback } from '@/lib/order-fallback'
 import { notifyOwnerNewOrder } from '@/lib/telegram'
 import { PAID_OR_LATER, paidRecently, sendPaidOrderEmails } from '@/lib/order-emails'
+import { reportPurchaseOnce } from '@/lib/meta-purchase'
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET
 
@@ -168,8 +169,11 @@ export async function POST(request: NextRequest) {
     if (alreadyProcessed) {
       // Paid earlier (e.g. via client-confirm, which sends no emails) — make sure
       // the customer emails went out; the once-claims make this a no-op otherwise.
+      // Same guard for the Meta Purchase — see the note in /api/webhooks:
+      // without paidRecently a replayed confirmation reports old orders.
       if (freshStatus && PAID_OR_LATER.includes(freshStatus) && freshRecent) {
         waitUntil(sendPaidOrderEmails(orderRef).catch(err => console.error('Failed to send paid-order emails:', err)))
+        waitUntil(reportPurchaseOnce(orderRef).catch(err => console.error('Failed to report the purchase to Meta:', err)))
       }
       return NextResponse.json({
         success: true,
@@ -194,8 +198,13 @@ export async function POST(request: NextRequest) {
     // Send confirmation + design mockup emails (direct call, each once per order)
     waitUntil(sendPaidOrderEmails(orderRef).catch(err => console.error('Failed to send paid-order emails:', err)))
 
-    // Server-side conversion tracking (backup for when client doesn't fire)
-    // GA4 Measurement Protocol + Meta Conversions API
+    // Report the Purchase to Meta (Conversions API), once per order, built from
+    // the document as re-read inside the claim — not from `order` above, which
+    // predates the paid update and has neither paidAt nor paymentSum.
+    waitUntil(reportPurchaseOnce(orderRef).catch(err => console.error('Failed to report the purchase to Meta:', err)))
+
+    // Server-side GA4 conversion (backup for when the client doesn't fire).
+    // Meta is NOT here: it has one sender, lib/meta-purchase.ts above.
     sendServerConversions({
       orderId: orderDoc.id,
       total: order.total || Number(paymentSum) || 0,

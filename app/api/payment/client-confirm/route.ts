@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { waitUntil } from '@vercel/functions'
 import { adminDb } from '@/lib/firebase-admin'
 import { notifyOwnerNewOrder } from '@/lib/telegram'
+import { reportPurchaseOnce } from '@/lib/meta-purchase'
 
 /**
  * Client-side fallback confirmation.
@@ -59,9 +60,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Only update if still pending or abandoned — use transaction to prevent race
+    const orderRef = adminDb.collection('orders').doc(orderDoc.id)
     let becamePaid = false
     if (order.status === 'pending_payment' || order.status === 'cart_abandoned') {
-      const orderRef = adminDb.collection('orders').doc(orderDoc.id)
       await adminDb.runTransaction(async (transaction) => {
         const freshDoc = await transaction.get(orderRef)
         const freshData = freshDoc.data()
@@ -103,6 +104,10 @@ export async function POST(request: NextRequest) {
 
       // Notify the owner on Telegram about the new paid order (reliable via waitUntil)
       waitUntil(notifyOwnerNewOrder(order).catch(err => console.error('Failed to notify owner on Telegram:', err)))
+
+      // Report the Purchase to Meta (Conversions API), once per order. This path
+      // is the one that fires when the webhook is late, so it must report too.
+      waitUntil(reportPurchaseOnce(orderRef).catch(err => console.error('Failed to report the purchase to Meta:', err)))
     }
 
     return NextResponse.json({ success: true, status: order.status })

@@ -1,21 +1,22 @@
 /**
- * Server-side conversion tracking for Google Analytics 4 (Measurement Protocol)
- * and Meta Conversions API.
+ * Server-side conversion tracking for Google Analytics 4 (Measurement Protocol).
  *
  * Used as a backup when the client-side (browser) tracking doesn't fire
  * (e.g., customer closes browser before returning to success page).
  *
+ * Meta is NOT here. It used to be, with its own sendMetaPurchase on Graph v18.0,
+ * no dedupe and no timeout, and it never fired because its env var was never
+ * set. It now has exactly ONE sender — lib/meta-capi.ts, claimed once per order
+ * by lib/meta-purchase.ts — so a purchase can never be reported to Meta twice.
+ * Do not add a Meta call back into this file (TICKET-040).
+ *
  * Required env vars:
  *   GA4_API_SECRET          — from GA4 Admin → Data Streams → Measurement Protocol API secrets
  *   NEXT_PUBLIC_GA_MEASUREMENT_ID — e.g. G-4P6F1YWVN5
- *   META_CONVERSIONS_TOKEN  — from Meta Events Manager → Settings → Generate access token
- *   NEXT_PUBLIC_META_PIXEL_ID     — e.g. 877576361459806
  */
 
 const GA_MEASUREMENT_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || 'G-4P6F1YWVN5'
 const GA_API_SECRET = process.env.GA4_API_SECRET
-const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || '877576361459806'
-const META_TOKEN = process.env.META_CONVERSIONS_TOKEN
 
 interface PurchaseData {
   orderId: string
@@ -73,76 +74,11 @@ async function sendGA4Purchase(data: PurchaseData): Promise<void> {
 }
 
 /**
- * Send purchase event to Meta via Conversions API (server-side).
- * Docs: https://developers.facebook.com/docs/marketing-api/conversions-api
- */
-async function sendMetaPurchase(data: PurchaseData): Promise<void> {
-  if (!META_TOKEN) {
-    console.log('Server tracking: META_CONVERSIONS_TOKEN not set, skipping Meta purchase event')
-    return
-  }
-
-  const url = `https://graph.facebook.com/v18.0/${META_PIXEL_ID}/events?access_token=${META_TOKEN}`
-
-  // Hash user data for Meta (SHA-256)
-  const crypto = await import('crypto')
-  const hash = (val: string) => crypto.createHash('sha256').update(val.trim().toLowerCase()).digest('hex')
-
-  const userData: Record<string, string> = {}
-  if (data.email) userData.em = hash(data.email)
-  if (data.phone) {
-    let phone = data.phone.replace(/[\s\-()]/g, '')
-    if (phone.startsWith('0')) phone = '+972' + phone.slice(1)
-    else if (!phone.startsWith('+')) phone = '+972' + phone
-    userData.ph = hash(phone)
-  }
-  if (data.firstName) userData.fn = hash(data.firstName)
-  if (data.lastName) userData.ln = hash(data.lastName)
-  userData.country = hash('il')
-
-  const payload = {
-    data: [
-      {
-        event_name: 'Purchase',
-        event_time: Math.floor(Date.now() / 1000),
-        event_id: `purchase_${data.orderId}`,
-        action_source: 'website',
-        user_data: userData,
-        custom_data: {
-          value: data.total,
-          currency: 'ILS',
-          order_id: data.orderId,
-          content_type: 'product',
-          contents: (data.items || []).map((item) => ({
-            id: item.productType,
-            quantity: item.totalQuantity,
-          })),
-        },
-      },
-    ],
-  }
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-
-  if (!res.ok) {
-    console.error('Server tracking: Meta purchase failed, status:', res.status)
-  } else {
-    console.log(`Server tracking: Meta purchase sent for order ${data.orderId}`)
-  }
-}
-
-/**
  * Send all server-side purchase conversions.
  * Call this from /api/payment/confirm after updating order to 'paid'.
  * Non-blocking — errors are logged but don't affect the response.
+ * GA4 only; the Meta Purchase goes through lib/meta-purchase.ts.
  */
 export async function sendServerConversions(data: PurchaseData): Promise<void> {
-  await Promise.allSettled([
-    sendGA4Purchase(data),
-    sendMetaPurchase(data),
-  ])
+  await Promise.allSettled([sendGA4Purchase(data)])
 }
