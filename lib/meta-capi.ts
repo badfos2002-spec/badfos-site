@@ -77,9 +77,20 @@ function normalisePhone(raw: string): string | undefined {
 /**
  * fbp / fbc are re-validated HERE and not only where they were stored: the
  * browser writes the order doc, so anything could be in those fields.
+ *
+ * Charset, length AND shape. Charset alone is not enough: 'notarealfbp' is
+ * charset-clean and is not an fbp. Meta's format is
+ * `fb.<version>.<creationTime ms>.<id>`, so the prefix is required too.
  */
 function validClickId(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(value) ? value : undefined
+  if (typeof value !== 'string') return undefined
+  if (!/^[A-Za-z0-9._-]{1,200}$/.test(value)) return undefined
+  return /^fb\.\d+\.\d+\..+$/.test(value) ? value : undefined
+}
+
+/** Only a real string is hashable — see the non-string guard note below. */
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined
 }
 
 /** Printable ASCII only — drops control chars and anything over the cap. */
@@ -107,12 +118,21 @@ export async function sendMetaPurchase(input: MetaPurchaseInput): Promise<MetaCa
   // it): no network and NO log line — the old module logged once per confirm.
   if (!token) return 'skipped'
 
+  // Every identity field goes through text(): the BROWSER writes the order
+  // document and firestore.rules validates no field on it, so email can arrive
+  // as a number. `input.email?.trim()` passed the `?.` guard and then threw —
+  // outside the try, which broke the never-rejects contract and left the
+  // caller's claim unreleased for every malformed order.
   const user_data: Record<string, string> = {}
-  if (input.email?.trim()) user_data.em = await hash(input.email)
-  const phone = input.phone?.trim() ? normalisePhone(input.phone) : undefined
+  const email = text(input.email)
+  if (email) user_data.em = await hash(email)
+  const rawPhone = text(input.phone)
+  const phone = rawPhone ? normalisePhone(rawPhone) : undefined
   if (phone) user_data.ph = await hash(phone)
-  if (input.firstName?.trim()) user_data.fn = await hash(input.firstName)
-  if (input.lastName?.trim()) user_data.ln = await hash(input.lastName)
+  const firstName = text(input.firstName)
+  if (firstName) user_data.fn = await hash(firstName)
+  const lastName = text(input.lastName)
+  if (lastName) user_data.ln = await hash(lastName)
 
   const fbp = validClickId(input.fbp)
   if (fbp) user_data.fbp = fbp
