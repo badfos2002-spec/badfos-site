@@ -160,11 +160,20 @@ export function sendMetaLeadEvent() {
 
 export function sendMetaPurchaseEvent(value = 1.0, orderId?: string) {
   if (typeof window !== 'undefined' && window.fbq) {
-    window.fbq('track', 'Purchase', {
-      value,
-      currency: 'ILS',
-      ...(orderId && { order_id: orderId }),
-    })
+    window.fbq(
+      'track',
+      'Purchase',
+      {
+        value,
+        currency: 'ILS',
+        ...(orderId && { order_id: orderId }),
+      },
+      // 4th fbq argument. The server sends the same event with the same
+      // event_id (lib/meta-capi.ts: `purchase_<orderId>`), so Meta keeps one
+      // Purchase instead of two. The browser event stays — Meta recommends
+      // sending both, and the eventID is what makes that safe.
+      ...(orderId ? [{ eventID: `purchase_${orderId}` }] : [])
+    )
   }
 }
 
@@ -197,6 +206,105 @@ export function sendLeadWebhook(data: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   }).catch(err => console.error('Lead webhook failed:', err))
+}
+
+// ── Meta click ids (TICKET-040) ─────────────────────────────────────────────
+// Stored on the order next to gclid and sent to the Conversions API, so a paid
+// order is reported even when the consent-gated Pixel never loaded.
+
+/** Charset + length, and the `fb.<version>.<ms>.<id>` shape Meta specifies. */
+function isValidFbId(value: string): boolean {
+  return value.length <= 200 && /^[A-Za-z0-9._-]+$/.test(value) && /^fb\.\d+\.\d+\..+$/.test(value)
+}
+
+/** A fbclid is URL-safe base64-ish; the case is meaningful and is never changed. */
+function isValidFbclid(value: string): boolean {
+  return value.length > 0 && value.length <= 150 && /^[A-Za-z0-9._-]+$/.test(value)
+}
+
+function readCookie(name: string): string | undefined {
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]+)`))
+  if (!match) return undefined
+  try {
+    return decodeURIComponent(match[1]).trim()
+  } catch {
+    return match[1].trim()
+  }
+}
+
+/**
+ * Meta's `_fbp` browser id. ONLY from Meta's own cookie: it is a random value
+ * the Pixel generates, so there is nothing to derive it from — inventing one
+ * would send a value this browser never had. Absent is fine; the order is still
+ * reported.
+ */
+export function getFbp(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const fromCookie = readCookie('_fbp')
+    return fromCookie && isValidFbId(fromCookie) ? fromCookie : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Meta's `_fbc` click id. Unlike fbp this one has a specified format
+ * (`fb.1.<creationTime ms>.<fbclid>`), so when the Pixel never wrote the cookie
+ * — which is the normal case here, because the Pixel is consent-gated — it can
+ * be built from the fbclid URL parameter.
+ *
+ * Order: Meta's own cookie, then our persisted copy (first click wins), then
+ * a value built from the URL on the spot.
+ */
+export function getFbc(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const metas = readCookie('_fbc')
+    if (metas && isValidFbId(metas)) return metas
+
+    const stored = localStorage.getItem('fbc')?.trim()
+    if (stored && isValidFbId(stored)) return stored
+
+    const ours = readCookie('fbc')
+    if (ours && isValidFbId(ours)) return ours
+
+    return buildFbc()
+  } catch {
+    return buildFbc()
+  }
+}
+
+/** `fb.1.<now ms>.<fbclid>` from the URL parameter, or undefined. */
+function buildFbc(): string | undefined {
+  try {
+    const fbclid = new URLSearchParams(window.location.search).get('fbclid')?.trim()
+    return fbclid && isValidFbclid(fbclid) ? `fb.1.${Date.now()}.${fbclid}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Persist the fbc on the landing page, the way the gclid is persisted, so it
+ * survives navigation to the cart. The BUILT value is stored rather than the
+ * bare fbclid, because the timestamp in it means "when the click was first
+ * seen" — building it later at checkout would stamp the wrong time.
+ *
+ * First value wins: an existing value is never overwritten.
+ */
+export function captureFbclid(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const existing = localStorage.getItem('fbc')?.trim() || readCookie('fbc')
+    if (existing && isValidFbId(existing)) return
+    const fbc = buildFbc()
+    if (!fbc) return
+    try {
+      localStorage.setItem('fbc', fbc)
+    } catch {}
+    document.cookie = `fbc=${fbc}; max-age=${90 * 24 * 60 * 60}; path=/; SameSite=Lax`
+  } catch {}
 }
 
 /** Validate GCLID format — must be base64-like string, typically starts with EAI */

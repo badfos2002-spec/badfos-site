@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { usePathname } from 'next/navigation'
+import { captureFbclid } from '@/lib/tracking'
 
 declare global {
   interface Window {
@@ -22,8 +23,11 @@ export default function TrackingScripts() {
   // Owner's /admin visits must not hit the Meta Pixel (or show AdSense).
   const isAdmin = usePathname()?.startsWith('/admin') ?? false
 
-  // Capture GCLID from URL and save to localStorage + cookie (90 day expiry)
+  // Capture GCLID and the Meta fbclid from the URL, into localStorage + cookie
+  // (90 day expiry). Both must survive the navigation to the cart, where they
+  // are attached to the order for offline/server-side conversion reporting.
   useEffect(() => {
+    captureFbclid()
     try {
       const params = new URLSearchParams(window.location.search)
       const raw = params.get('gclid')
