@@ -15,16 +15,26 @@
  *                                so the event shows up in Events Manager → Test events.
  *   NEXT_PUBLIC_META_PIXEL_ID  — same id the browser pixel inits with.
  *
- * The token travels in the request BODY, never in the URL: a URL ends up in
- * logs, proxies and error bodies, which is how the previous implementation
- * (lib/server-tracking.ts, now Meta-free) leaked it.
+ * The token travels in the request BODY as a multipart form field, never in
+ * the URL: a URL ends up in logs, proxies and error bodies, which is how the
+ * previous implementation (lib/server-tracking.ts, now Meta-free) leaked it.
+ * Multipart is also the ONLY in-body transport Meta documents — both the
+ * "Using the API" and the offline-events pages show
+ * `-F 'data=[...]' -F 'access_token=...'`. A top-level access_token inside a
+ * JSON body is not documented anywhere, so we do not send one: on this path the
+ * first real purchase is the first test, and an undocumented shape would fail
+ * as a 400 per order with no Purchases at all.
  */
 
 /**
  * Pinned Graph API version. Source: Meta's Marketing API changelog, whose
  * header line reads "The latest Graph API version is: v27.0" (v27.0 introduced
- * 4.11.2026). Checked 9.12.2026. Meta's versioning page still showed v26.0 at
- * that time — the changelog is the authority. Do not bump without re-checking.
+ * 4.11.2026). Checked 9.12.2026.
+ *
+ * DO NOT "fix" this down to v26.0. The curl example on Meta's own "Using the
+ * API" page is still written against v26.0, and the versioning page lagged too
+ * — the EXAMPLE is stale, not the changelog. Both versions are live today.
+ * Re-check the changelog before bumping.
  */
 const GRAPH_API_VERSION = 'v27.0'
 
@@ -141,30 +151,33 @@ export async function sendMetaPurchase(input: MetaPurchaseInput): Promise<MetaCa
   const ua = validUserAgent(input.userAgent)
   if (ua) user_data.client_user_agent = ua
 
-  const testEventCode = process.env.META_CAPI_TEST_EVENT_CODE
-  const payload = {
-    data: [
-      {
-        event_name: 'Purchase',
-        event_time: input.eventTime ?? Math.floor(Date.now() / 1000),
-        event_id: `purchase_${input.orderId}`,
-        action_source: 'website',
-        event_source_url: EVENT_SOURCE_URL,
-        user_data,
-        custom_data: { currency: 'ILS', value: input.value, order_id: input.orderId },
-      },
-    ],
-    access_token: token,
-    ...(testEventCode && { test_event_code: testEventCode }),
+  const event = {
+    event_name: 'Purchase',
+    event_time: input.eventTime ?? Math.floor(Date.now() / 1000),
+    event_id: `purchase_${input.orderId}`,
+    action_source: 'website',
+    event_source_url: EVENT_SOURCE_URL,
+    user_data,
+    custom_data: { currency: 'ILS', value: input.value, order_id: input.orderId },
   }
+
+  const form = new FormData()
+  form.set('data', JSON.stringify([event]))
+  form.set('access_token', token)
+  // Optional: makes the event visible in Events Manager → Test events. It rides
+  // the same transport as everything else, so what we verify there is the path
+  // production actually uses.
+  const testEventCode = process.env.META_CAPI_TEST_EVENT_CODE
+  if (testEventCode) form.set('test_event_code', testEventCode)
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), META_CAPI_TIMEOUT_MS)
   try {
+    // No Content-Type header: fetch must set it, because only fetch knows the
+    // multipart boundary it generated.
     const res = await fetch(`https://graph.facebook.com/${GRAPH_API_VERSION}/${PIXEL_ID}/events`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: form,
       signal: controller.signal,
     })
     if (!res.ok) {

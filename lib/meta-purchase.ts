@@ -82,18 +82,28 @@ export async function reportPurchaseOnce(ref: FirebaseFirestore.DocumentReferenc
   }
   if (!data) return
 
-  const result = await sendMetaPurchase({
-    orderId: ref.id,
-    value: paidValue(data),
-    eventTime: eventTime(data.paidAt),
-    email: data.customer?.email,
-    phone: data.customer?.phone,
-    firstName: data.customer?.firstName,
-    lastName: data.customer?.lastName,
-    fbp: data.fbp,
-    fbc: data.fbc,
-    userAgent: data.userAgent,
-  })
+  // The invariant: THE CLAIM IS RELEASED UNLESS THE SEND ACTUALLY SUCCEEDED.
+  // sendMetaPurchase promises never to reject, and this does not rely on that
+  // promise being kept — it was once broken by a non-string field on a
+  // browser-written document, and a held claim means the order is never
+  // reported and retries every CLAIM_STALE_MS forever.
+  let result: Awaited<ReturnType<typeof sendMetaPurchase>> | 'threw' = 'threw'
+  try {
+    result = await sendMetaPurchase({
+      orderId: ref.id,
+      value: paidValue(data),
+      eventTime: eventTime(data.paidAt),
+      email: data.customer?.email,
+      phone: data.customer?.phone,
+      firstName: data.customer?.firstName,
+      lastName: data.customer?.lastName,
+      fbp: data.fbp,
+      fbc: data.fbc,
+      userAgent: data.userAgent,
+    })
+  } catch (e) {
+    console.error(`[META_CAPI_FAILED] ${ref.id} sender_threw`, e)
+  }
 
   if (result === 'sent') {
     await ref
@@ -101,7 +111,8 @@ export async function reportPurchaseOnce(ref: FirebaseFirestore.DocumentReferenc
       .catch(e => console.error(`[META_CAPI_FAILED] ${ref.id} sent_but_not_stamped`, e))
     return
   }
-  // 'failed' or 'skipped': release the claim so a later confirmation path
-  // retries. sendMetaPurchase already logged the reason (status only).
+  // Anything else — 'failed', 'skipped', a throw, or an outcome we do not know —
+  // releases the claim so a later confirmation path retries. sendMetaPurchase
+  // already logged the reason (status only).
   await ref.update({ [CLAIM_FIELD]: FieldValue.delete() }).catch(() => {})
 }
