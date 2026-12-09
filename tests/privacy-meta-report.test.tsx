@@ -12,7 +12,7 @@ import PrivacyPage from '@/app/privacy/page'
 // it does not cover a server-to-server report of a paid order.
 
 const BULLET =
-  'Meta (Facebook/Instagram) — דיווח מהשרת על הזמנה ששולמה למטרת מדידת פרסום: סכום ההזמנה, מזהי העוגייה הפרסומיים של מטא, ופרטי הלקוח (אימייל, טלפון ושם) מגובבים חד-כיווני ולא בטקסט גלוי'
+  'Meta (Facebook/Instagram) — דיווח מהשרת על הזמנה ששולמה למטרת מדידת פרסום: סכום ההזמנה, מזהי העוגייה הפרסומיים של מטא, נתוני דפדפן טכניים (user agent), ופרטי הלקוח (אימייל, טלפון ושם) מגובבים חד-כיווני ולא בטקסט גלוי'
 
 describe('privacy policy — the server-side report to Meta is disclosed', () => {
   it('renders the bullet on the page', () => {
@@ -33,6 +33,15 @@ describe('privacy policy — the server-side report to Meta is disclosed', () =>
     expect(start).toBeGreaterThan(-1)
     expect(end).toBeGreaterThan(start)
     expect(src.slice(start, end)).toContain(BULLET)
+  })
+
+  // The payload has FOUR kinds of content and the bullet must name all four,
+  // or the exhaustive list is still incomplete. The user agent is the one that
+  // travels UNHASHED (Meta requires client_user_agent in the clear), so it is
+  // the least defensible thing to leave unnamed. דניאל (Reviewer) caught this.
+  it('names the user agent, which is sent unhashed', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent ?? '').toContain('נתוני דפדפן טכניים (user agent)')
   })
 
   it('leaves the existing recipients in place', () => {
