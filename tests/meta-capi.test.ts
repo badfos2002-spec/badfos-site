@@ -42,9 +42,21 @@ function okFetch(status = 200, body = '{"events_received":1}') {
   return vi.fn(async () => new Response(body, { status }))
 }
 
-/** The parsed JSON body of call #n */
-function sentBody(n = 0) {
-  return JSON.parse(fetchMock.mock.calls[n][1].body as string)
+/**
+ * The multipart body of call #n. Meta's own documented in-body transport is a
+ * FORM: `-F 'data=[...]' -F 'access_token=...'` on both the "Using the API" and
+ * the offline-events pages. A top-level access_token inside a JSON body is not
+ * documented anywhere we could read, so it is not what we send.
+ */
+function sentForm(n = 0): FormData {
+  const body = fetchMock.mock.calls[n][1].body
+  if (!(body instanceof FormData)) throw new Error(`call ${n} body is not FormData: ${typeof body}`)
+  return body
+}
+
+/** Event #0 out of the form's `data` field. */
+function sentEvent(n = 0) {
+  return JSON.parse(sentForm(n).get('data') as string)[0]
 }
 
 beforeEach(() => {
@@ -77,22 +89,25 @@ describe('sendMetaPurchase — request', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe(URL_V27)
     expect(String(url).startsWith('https://')).toBe(true)
+    expect(new URL(String(url)).search).toBe('')
     expect(init.method).toBe('POST')
-    expect(init.headers['Content-Type']).toBe('application/json')
-    expect(sentBody()).toEqual({
-      data: [
-        {
-          event_name: 'Purchase',
-          event_time: 1765200000,
-          event_id: 'purchase_abc123',
-          action_source: 'website',
-          event_source_url: 'https://badfos.co.il/payment/success',
-          user_data: { em: SHA.email, ph: SHA.phone, fn: SHA.first, ln: SHA.last },
-          custom_data: { currency: 'ILS', value: 185, order_id: 'abc123' },
-        },
-      ],
-      access_token: TOKEN,
-    })
+    // No manual Content-Type: fetch must write the multipart boundary itself.
+    expect(init.headers?.['Content-Type']).toBeUndefined()
+
+    const form = sentForm()
+    expect([...form.keys()].sort()).toEqual(['access_token', 'data'])
+    expect(form.get('access_token')).toBe(TOKEN)
+    expect(JSON.parse(form.get('data') as string)).toEqual([
+      {
+        event_name: 'Purchase',
+        event_time: 1765200000,
+        event_id: 'purchase_abc123',
+        action_source: 'website',
+        event_source_url: 'https://badfos.co.il/payment/success',
+        user_data: { em: SHA.email, ph: SHA.phone, fn: SHA.first, ln: SHA.last },
+        custom_data: { currency: 'ILS', value: 185, order_id: 'abc123' },
+      },
+    ])
   })
 
   it('carries the pinned version v27.0 in the URL path', async () => {
@@ -102,24 +117,26 @@ describe('sendMetaPurchase — request', () => {
 
   it('puts the token in the request body and never in the URL', async () => {
     await sendMetaPurchase(ORDER)
-    expect(String(fetchMock.mock.calls[0][0])).not.toContain(TOKEN)
-    expect(sentBody().access_token).toBe(TOKEN)
+    const url = String(fetchMock.mock.calls[0][0])
+    expect(url).not.toContain(TOKEN)
+    expect(new URL(url).search).toBe('')
+    expect(sentForm().get('access_token')).toBe(TOKEN)
   })
 
   it('builds event_id as purchase_<orderId>', async () => {
     await sendMetaPurchase({ ...ORDER, orderId: 'XyZ-987' })
-    expect(sentBody().data[0].event_id).toBe('purchase_XyZ-987')
+    expect(sentEvent().event_id).toBe('purchase_XyZ-987')
   })
 
   it('sends the paid sum as value, ILS as currency and the order id in custom_data', async () => {
     await sendMetaPurchase({ ...ORDER, value: 412.5 })
-    expect(sentBody().data[0].custom_data).toEqual({ currency: 'ILS', value: 412.5, order_id: 'abc123' })
+    expect(sentEvent().custom_data).toEqual({ currency: 'ILS', value: 412.5, order_id: 'abc123' })
   })
 
   it('defaults event_time to now when none is given', async () => {
     const before = Math.floor(Date.now() / 1000)
     await sendMetaPurchase({ orderId: 'o1', value: 10 })
-    const t = sentBody().data[0].event_time
+    const t = sentEvent().event_time
     expect(t).toBeGreaterThanOrEqual(before)
     expect(t).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1)
   })
@@ -128,7 +145,7 @@ describe('sendMetaPurchase — request', () => {
 describe('sendMetaPurchase — hashing', () => {
   it('hashes em, ph, fn and ln as SHA-256 of the trimmed lower-cased value', async () => {
     await sendMetaPurchase(ORDER)
-    expect(sentBody().data[0].user_data).toEqual({
+    expect(sentEvent().user_data).toEqual({
       em: SHA.email,
       ph: SHA.phone,
       fn: SHA.first,
@@ -139,13 +156,13 @@ describe('sendMetaPurchase — hashing', () => {
   it('normalises 050-1234567 and +972-50-123-4567 to the same 972501234567 hash', async () => {
     await sendMetaPurchase({ orderId: 'a', value: 1, phone: '050-1234567' })
     await sendMetaPurchase({ orderId: 'b', value: 1, phone: '+972-50-123-4567' })
-    expect(sentBody(0).data[0].user_data.ph).toBe(SHA.phone)
-    expect(sentBody(1).data[0].user_data.ph).toBe(SHA.phone)
+    expect(sentEvent(0).user_data.ph).toBe(SHA.phone)
+    expect(sentEvent(1).user_data.ph).toBe(SHA.phone)
   })
 
   it('omits user_data keys whose source value is missing or blank', async () => {
     await sendMetaPurchase({ orderId: 'a', value: 1, email: '   ', firstName: '' })
-    expect(sentBody().data[0].user_data).toEqual({})
+    expect(sentEvent().user_data).toEqual({})
   })
 })
 
@@ -159,7 +176,7 @@ describe('sendMetaPurchase — fbp / fbc / user agent', () => {
       fbc: 'fb.1.1765190000000.IwAR0abc-DEF_123',
       userAgent: UA,
     })
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.fbp).toBe('fb.1.1765190000000.1234567890')
     expect(ud.fbc).toBe('fb.1.1765190000000.IwAR0abc-DEF_123')
     expect(ud.client_user_agent).toBe(UA)
@@ -168,7 +185,7 @@ describe('sendMetaPurchase — fbp / fbc / user agent', () => {
   it('drops an fbp with a bad charset and still sends the event', async () => {
     const result = await sendMetaPurchase({ ...ORDER, fbp: 'fb.1.123.<script>', fbc: 'fb.1.123.ok' })
     expect(result).toBe('sent')
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.fbp).toBeUndefined()
     expect(ud.fbc).toBe('fb.1.123.ok')
   })
@@ -180,7 +197,7 @@ describe('sendMetaPurchase — fbp / fbc / user agent', () => {
       userAgent: `bad\u0000ua`,
     })
     expect(result).toBe('sent')
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.fbc).toBeUndefined()
     expect(ud.client_user_agent).toBeUndefined()
     expect(ud.em).toBe(SHA.email)
@@ -188,7 +205,7 @@ describe('sendMetaPurchase — fbp / fbc / user agent', () => {
 
   it('drops an over-long user agent', async () => {
     await sendMetaPurchase({ ...ORDER, userAgent: 'M'.repeat(2000) })
-    expect(sentBody().data[0].user_data.client_user_agent).toBeUndefined()
+    expect(sentEvent().user_data.client_user_agent).toBeUndefined()
   })
 })
 
@@ -205,7 +222,7 @@ describe('sendMetaPurchase — a malformed order document', () => {
       await expect(
         sendMetaPurchase({ orderId: 'abc123', value: 10, email: junk as string })
       ).resolves.toBe('sent')
-      expect(sentBody().data[0].user_data.em).toBeUndefined()
+      expect(sentEvent().user_data.em).toBeUndefined()
     }
   })
 
@@ -219,12 +236,12 @@ describe('sendMetaPurchase — a malformed order document', () => {
         lastName: [] as unknown as string,
       })
     ).resolves.toBe('sent')
-    expect(sentBody().data[0].user_data).toEqual({})
+    expect(sentEvent().user_data).toEqual({})
   })
 
   it('still reports the good fields when only one is junk', async () => {
     await sendMetaPurchase({ ...ORDER, phone: 999 as unknown as string })
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.em).toBe(SHA.email)
     expect(ud.fn).toBe(SHA.first)
     expect(ud.ph).toBeUndefined()
@@ -235,7 +252,7 @@ describe('sendMetaPurchase — fbp / fbc must have the right SHAPE', () => {
   it('drops a charset-clean but malformed fbp and fbc', async () => {
     // 'notarealfbp' passes charset and length; it is not an fbp.
     await sendMetaPurchase({ ...ORDER, fbp: 'notarealfbp', fbc: 'fb.1.abc.xyz' })
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.fbp).toBeUndefined()
     expect(ud.fbc).toBeUndefined()
   })
@@ -244,13 +261,13 @@ describe('sendMetaPurchase — fbp / fbc must have the right SHAPE', () => {
     for (const bad of ['fb.1.1765190000000', 'fb..1765190000000.x', 'xb.1.1765190000000.x', '1.1.1765190000000.x']) {
       fetchMock.mockClear()
       await sendMetaPurchase({ ...ORDER, fbp: bad })
-      expect(sentBody().data[0].user_data.fbp, bad).toBeUndefined()
+      expect(sentEvent().user_data.fbp, bad).toBeUndefined()
     }
   })
 
   it('accepts a well-shaped fbp and fbc', async () => {
     await sendMetaPurchase({ ...ORDER, fbp: 'fb.1.1765190000000.998877', fbc: 'fb.2.1765190000000.IwAR0abc' })
-    const ud = sentBody().data[0].user_data
+    const ud = sentEvent().user_data
     expect(ud.fbp).toBe('fb.1.1765190000000.998877')
     expect(ud.fbc).toBe('fb.2.1765190000000.IwAR0abc')
   })
@@ -267,11 +284,25 @@ describe('sendMetaPurchase — configuration', () => {
 
   it('sends test_event_code only when META_CAPI_TEST_EVENT_CODE is set', async () => {
     await sendMetaPurchase(ORDER)
-    expect(sentBody(0).test_event_code).toBeUndefined()
+    expect(sentForm(0).get('test_event_code')).toBeNull()
 
     process.env.META_CAPI_TEST_EVENT_CODE = 'TEST12345'
     await sendMetaPurchase(ORDER)
-    expect(sentBody(1).test_event_code).toBe('TEST12345')
+    expect(sentForm(1).get('test_event_code')).toBe('TEST12345')
+  })
+
+  it('test_event_code rides the SAME multipart transport as data and the token', async () => {
+    // This is the first-purchase safety net: the Orchestrator verifies the live
+    // event in Events Manager -> Test events. If it travelled any other way it
+    // would be verified through a path production never uses.
+    process.env.META_CAPI_TEST_EVENT_CODE = 'TEST12345'
+
+    await sendMetaPurchase(ORDER)
+
+    const form = sentForm()
+    expect([...form.keys()].sort()).toEqual(['access_token', 'data', 'test_event_code'])
+    expect(form.get('test_event_code')).toBe('TEST12345')
+    expect(new URL(String(fetchMock.mock.calls[0][0])).search).toBe('')
   })
 })
 

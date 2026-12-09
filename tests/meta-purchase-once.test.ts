@@ -45,8 +45,11 @@ let logs: string[]
 function metaCalls() {
   return fetchMock.mock.calls.filter(c => String(c[0]).includes(GRAPH))
 }
+/** Event #0 out of the multipart `data` field — Meta's documented in-body transport. */
 function metaBody(n = 0) {
-  return JSON.parse(metaCalls()[n][1].body as string).data[0]
+  const body = metaCalls()[n][1].body
+  if (!(body instanceof FormData)) throw new Error(`Meta call ${n} body is not FormData: ${typeof body}`)
+  return JSON.parse(body.get('data') as string)[0]
 }
 
 function seed(docs: Record<string, Record<string, unknown>>): FirebaseFirestore.DocumentReference {

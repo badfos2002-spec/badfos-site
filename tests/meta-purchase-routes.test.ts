@@ -126,7 +126,13 @@ async function drain() {
 function expectOnlyNewSender() {
   for (const [url, init] of metaCalls()) {
     expect(String(url)).toContain('/v27.0/')
-    expect(JSON.parse((init as { body: string }).body).data[0].event_source_url).toBe('https://badfos.co.il/payment/success')
+    expect(new URL(String(url)).search).toBe('')
+    const body = (init as { body: unknown }).body
+    // the deleted half sent a JSON string; the new one sends Meta's documented form
+    expect(body instanceof FormData, 'Meta body must be multipart FormData').toBe(true)
+    expect(JSON.parse((body as FormData).get('data') as string)[0].event_source_url).toBe(
+      'https://badfos.co.il/payment/success'
+    )
   }
 }
 
@@ -151,7 +157,7 @@ describe('a fresh paid confirmation reports exactly one Purchase', () => {
 
     expect(res.status).toBe(200)
     expect(metaCalls()).toHaveLength(1)
-    expect(JSON.parse(metaCalls()[0][1].body as string).data[0].event_id).toBe('purchase_o1')
+    expect(JSON.parse((metaCalls()[0][1].body as FormData).get('data') as string)[0].event_id).toBe('purchase_o1')
     expectOnlyNewSender()
     expect(h.fake.order('o1')!.status).toBe('paid')
     expect((h.fake.order('o1')!.metaPurchaseSentAt as { sentAt?: unknown }).sentAt).toBeDefined()
