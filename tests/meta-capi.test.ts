@@ -192,6 +192,70 @@ describe('sendMetaPurchase — fbp / fbc / user agent', () => {
   })
 })
 
+describe('sendMetaPurchase — a malformed order document', () => {
+  // The BROWSER writes the order doc and firestore.rules validates no field on
+  // it, so any of these can be a number, an object or an array. The contract is
+  // that sendMetaPurchase never rejects — a TypeError here would reject, and
+  // the caller's claim would then never be released.
+  const JUNK: unknown[] = [12345, { evil: true }, ['a'], true]
+
+  it('resolves and still sends when an identity field is not a string', async () => {
+    for (const junk of JUNK) {
+      fetchMock.mockClear()
+      await expect(
+        sendMetaPurchase({ orderId: 'abc123', value: 10, email: junk as string })
+      ).resolves.toBe('sent')
+      expect(sentBody().data[0].user_data.em).toBeUndefined()
+    }
+  })
+
+  it('resolves for a non-string phone, first name and last name', async () => {
+    await expect(
+      sendMetaPurchase({
+        orderId: 'abc123',
+        value: 10,
+        phone: 501234567 as unknown as string,
+        firstName: { a: 1 } as unknown as string,
+        lastName: [] as unknown as string,
+      })
+    ).resolves.toBe('sent')
+    expect(sentBody().data[0].user_data).toEqual({})
+  })
+
+  it('still reports the good fields when only one is junk', async () => {
+    await sendMetaPurchase({ ...ORDER, phone: 999 as unknown as string })
+    const ud = sentBody().data[0].user_data
+    expect(ud.em).toBe(SHA.email)
+    expect(ud.fn).toBe(SHA.first)
+    expect(ud.ph).toBeUndefined()
+  })
+})
+
+describe('sendMetaPurchase — fbp / fbc must have the right SHAPE', () => {
+  it('drops a charset-clean but malformed fbp and fbc', async () => {
+    // 'notarealfbp' passes charset and length; it is not an fbp.
+    await sendMetaPurchase({ ...ORDER, fbp: 'notarealfbp', fbc: 'fb.1.abc.xyz' })
+    const ud = sentBody().data[0].user_data
+    expect(ud.fbp).toBeUndefined()
+    expect(ud.fbc).toBeUndefined()
+  })
+
+  it('requires the fb.<version>.<milliseconds>. prefix', async () => {
+    for (const bad of ['fb.1.1765190000000', 'fb..1765190000000.x', 'xb.1.1765190000000.x', '1.1.1765190000000.x']) {
+      fetchMock.mockClear()
+      await sendMetaPurchase({ ...ORDER, fbp: bad })
+      expect(sentBody().data[0].user_data.fbp, bad).toBeUndefined()
+    }
+  })
+
+  it('accepts a well-shaped fbp and fbc', async () => {
+    await sendMetaPurchase({ ...ORDER, fbp: 'fb.1.1765190000000.998877', fbc: 'fb.2.1765190000000.IwAR0abc' })
+    const ud = sentBody().data[0].user_data
+    expect(ud.fbp).toBe('fb.1.1765190000000.998877')
+    expect(ud.fbc).toBe('fb.2.1765190000000.IwAR0abc')
+  })
+})
+
 describe('sendMetaPurchase — configuration', () => {
   it('never calls fetch, resolves and logs NOTHING when no token is configured', async () => {
     delete process.env.META_CAPI_ACCESS_TOKEN
@@ -219,7 +283,9 @@ describe('sendMetaPurchase — failure handling', () => {
     const result = await sendMetaPurchase(ORDER)
 
     expect(result).toBe('failed')
-    expect(logs).toContain('[META_CAPI_FAILED] abc123 400')
+    // toEqual, not toContain: one line and nothing else. toContain would let a
+    // log-then-throw variant, or an extra line carrying the body, live.
+    expect(logs).toEqual(['[META_CAPI_FAILED] abc123 400'])
   })
 
   it('resolves instead of throwing when fetch rejects', async () => {
@@ -245,6 +311,19 @@ describe('sendMetaPurchase — failure handling', () => {
     await vi.advanceTimersByTimeAsync(META_CAPI_TIMEOUT_MS + 10)
 
     await expect(pending).resolves.toBe('failed')
+    // the fixed word distinguishes a timeout from a transport error
+    expect(logs).toEqual(['[META_CAPI_FAILED] abc123 timeout'])
+  })
+
+  it('logs network_error, not timeout, when fetch rejects on its own', async () => {
+    fetchMock = vi.fn(async () => {
+      throw new Error('socket hang up')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendMetaPurchase(ORDER)
+
+    expect(logs).toEqual(['[META_CAPI_FAILED] abc123 network_error'])
   })
 
   it('never leaks the token into a logged string, a thrown message or the error body', async () => {
