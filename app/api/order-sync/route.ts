@@ -107,6 +107,25 @@ export async function POST(req: NextRequest) {
     if (rawGclid && rawGclid.length <= 200 && /^[A-Za-z0-9_-]+$/.test(rawGclid) && !data.gclid) {
       update.gclid = rawGclid
     }
+    // Meta attribution self-heal (TICKET-040), same rules and same reasoning as
+    // the gclid above: length cap + charset, first value wins, and an invalid
+    // value is DROPPED rather than rejected — this payload comes from the
+    // browser and must never be able to fail a checkout. The shape of fbp/fbc
+    // is re-checked at send time in lib/meta-capi.ts.
+    const rawFbp = typeof body?.fbp === 'string' ? body.fbp.trim() : ''
+    if (rawFbp && rawFbp.length <= 200 && /^[A-Za-z0-9._-]+$/.test(rawFbp) && !data.fbp) {
+      update.fbp = rawFbp
+    }
+    const rawFbc = typeof body?.fbc === 'string' ? body.fbc.trim() : ''
+    if (rawFbc && rawFbc.length <= 200 && /^[A-Za-z0-9._-]+$/.test(rawFbc) && !data.fbc) {
+      update.fbc = rawFbc
+    }
+    // Printable ASCII only: Meta sends client_user_agent UNHASHED, so a control
+    // character would travel verbatim into the request body.
+    const rawUa = typeof body?.userAgent === 'string' ? body.userAgent.trim() : ''
+    if (rawUa && rawUa.length <= 512 && /^[\x20-\x7e]+$/.test(rawUa) && !data.userAgent) {
+      update.userAgent = rawUa
+    }
     if (data.status === 'cart_abandoned') {
       // ACTIVE re-checkout revives the order — the 10-minute abandonment only
       // applies while the customer is NOT completing checkout. Resetting the

@@ -19,7 +19,7 @@ import { normalizeEnlarge } from '@/lib/enlarge'
 import { EXPRESS_PICKUP, CONTACT_INFO, applyPricingOverrides } from '@/lib/constants'
 import type { CustomerInfo, Shipping } from '@/lib/types'
 import { isAuthorizedRedirect } from '@/lib/url-validation'
-import { getGclid } from '@/lib/tracking'
+import { getGclid, getFbp, getFbc } from '@/lib/tracking'
 import { updateOrderStatus } from '@/lib/db'
 import { resolveCartRevisit, PENDING_ORDER_STALE_MS, CREATE_FRESH_ORDER_REASONS } from '@/lib/pending-order'
 
@@ -533,8 +533,13 @@ export default function CartPage() {
               // Keep webhook matching working if a fresh payment link was created
               paymentId: tempOrderId,
               // Attribution self-heal: fills a missing gclid on the existing
-              // order (server never overwrites an existing one)
+              // order (server never overwrites an existing one). Same for the
+              // Meta click ids and the user agent, which the server-side
+              // Purchase report needs (TICKET-040).
               ...(getGclid() && { gclid: getGclid() }),
+              ...(getFbp() && { fbp: getFbp() }),
+              ...(getFbc() && { fbc: getFbc() }),
+              userAgent: navigator.userAgent,
             })),
           })
           const sync = await syncRes.json().catch(() => null)
@@ -617,6 +622,11 @@ export default function CartPage() {
           // reused when its cache key carries this same total.
           total: orderCalc.total,
           ...(getGclid() && { gclid: getGclid() }),
+          // Meta attribution, stored on the order so the server can report the
+          // Purchase even when the consent-gated Pixel never loaded (TICKET-040)
+          ...(getFbp() && { fbp: getFbp() }),
+          ...(getFbc() && { fbc: getFbc() }),
+          userAgent: navigator.userAgent,
         })
 
         // Share link creation — non-blocking, runs in parallel

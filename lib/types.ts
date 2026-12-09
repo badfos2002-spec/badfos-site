@@ -156,6 +156,12 @@ export interface Order {
   /** Per-design 4x upscale map, keyed `${itemIndex}_${areaId}` */
   upscales?: Record<string, DesignUpscale>
   gclid?: string // Google Ads click ID — order attributed to an ads click
+  /** Meta browser id (_fbp cookie) — only ever Meta's own value, never invented */
+  fbp?: string
+  /** Meta click id (_fbc cookie, or fb.1.<ms>.<fbclid> built from the URL) */
+  fbc?: string
+  /** The browser's navigator.userAgent — Meta requires it, unhashed, for website events */
+  userAgent?: string
   /** Set by the nightly cleanup cron after the order's design files were deleted from Storage (30-day policy) */
   designsDeleted?: boolean
   designsDeletedAt?: Timestamp

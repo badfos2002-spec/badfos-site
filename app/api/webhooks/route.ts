@@ -5,6 +5,7 @@ import { findOrderByFallback, alertUnmatchedPayment, alertNotPaidWebhook } from 
 import { isPaymentSucceeded } from '@/lib/payment-matching'
 import { notifyOwnerNewOrder } from '@/lib/telegram'
 import { PAID_OR_LATER, paidRecently, sendPaidOrderEmails } from '@/lib/order-emails'
+import { reportPurchaseOnce } from '@/lib/meta-purchase'
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET
 
@@ -239,8 +240,15 @@ export async function POST(request: NextRequest) {
     if (alreadyProcessed) {
       // Paid earlier (e.g. via client-confirm, which sends no emails) — make sure
       // the customer emails went out; the once-claims make this a no-op otherwise.
+      // Same guard, same reason, for the Meta Purchase: the order was paid by
+      // another path (e.g. client-confirm) which may not have reported it. The
+      // claim makes a duplicate impossible — but WITHOUT the paidRecently gate a
+      // replayed Grow webhook would report every order ever paid, since none
+      // carries the claim field yet. That is phantom Purchases in a live ad
+      // account, so the gate is load-bearing here, not cosmetic.
       if (freshStatus && PAID_OR_LATER.includes(freshStatus) && freshRecent) {
         waitUntil(sendPaidOrderEmails(orderRef).catch(err => console.error('Failed to send paid-order emails:', err)))
+        waitUntil(reportPurchaseOnce(orderRef).catch(err => console.error('Failed to report the purchase to Meta:', err)))
       }
       return NextResponse.json({
         success: true,
@@ -263,6 +271,11 @@ export async function POST(request: NextRequest) {
 
     // Send confirmation + design mockup emails (direct call, each once per order)
     waitUntil(sendPaidOrderEmails(orderRef).catch(err => console.error('Failed to send paid-order emails:', err)))
+
+    // Report the Purchase to Meta (Conversions API), once per order. In
+    // waitUntil, never awaited: the payment confirmation must not wait for Meta
+    // and must not fail with it.
+    waitUntil(reportPurchaseOnce(orderRef).catch(err => console.error('Failed to report the purchase to Meta:', err)))
 
     return NextResponse.json({
       success: true,
