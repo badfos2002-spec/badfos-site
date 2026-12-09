@@ -1,0 +1,156 @@
+/**
+ * Server-only Purchase reporting to Meta's Conversions API (TICKET-040).
+ *
+ * Why this exists: the only Purchase signal the pixel ever produced is
+ * browser-side and consent-gated (components/common/TrackingScripts.tsx), so a
+ * customer who never accepted cookies — or never came back to /payment/success
+ * — was invisible to Meta. The dataset had received zero Purchase events.
+ * Google already gets orders independently of the browser (gclid on the order);
+ * this is Meta's equivalent.
+ *
+ * Config (server env, never committed, never logged):
+ *   META_CAPI_ACCESS_TOKEN     — Events Manager → Settings → Generate access token.
+ *                                No token  ⇒  silent no-op, no network, no log line.
+ *   META_CAPI_TEST_EVENT_CODE  — optional; when set it is sent as test_event_code
+ *                                so the event shows up in Events Manager → Test events.
+ *   NEXT_PUBLIC_META_PIXEL_ID  — same id the browser pixel inits with.
+ *
+ * The token travels in the request BODY, never in the URL: a URL ends up in
+ * logs, proxies and error bodies, which is how the previous implementation
+ * (lib/server-tracking.ts, now Meta-free) leaked it.
+ */
+
+/**
+ * Pinned Graph API version. Source: Meta's Marketing API changelog, whose
+ * header line reads "The latest Graph API version is: v27.0" (v27.0 introduced
+ * 4.11.2026). Checked 9.12.2026. Meta's versioning page still showed v26.0 at
+ * that time — the changelog is the authority. Do not bump without re-checking.
+ */
+const GRAPH_API_VERSION = 'v27.0'
+
+const PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || '877576361459806'
+
+/** Website events must carry an event_source_url (Meta: required for action_source 'website'). */
+const EVENT_SOURCE_URL = 'https://badfos.co.il/payment/success'
+
+/** A stuck Meta call must never hold a payment confirmation open. */
+export const META_CAPI_TIMEOUT_MS = 8000
+
+export interface MetaPurchaseInput {
+  orderId: string
+  /** The real paid sum, in ILS. */
+  value: number
+  /** Payment time in unix SECONDS. Defaults to now. */
+  eventTime?: number
+  email?: string
+  phone?: string
+  firstName?: string
+  lastName?: string
+  /** _fbp cookie, sent raw. */
+  fbp?: string
+  /** _fbc cookie (or one built from fbclid), sent raw. */
+  fbc?: string
+  /** The browser's own navigator.userAgent, sent UNHASHED. */
+  userAgent?: string
+}
+
+export type MetaCapiResult = 'sent' | 'skipped' | 'failed'
+
+/** SHA-256 of the trimmed, lower-cased value — Meta's normalisation for em/ph/fn/ln. */
+async function hash(value: string): Promise<string> {
+  const { createHash } = await import('crypto')
+  return createHash('sha256').update(value.trim().toLowerCase()).digest('hex')
+}
+
+/**
+ * Israeli phone → digits with the country code, no '+' (Meta's ph normalisation):
+ * 050-1234567 → 972501234567, and +972-50-123-4567 → the same.
+ */
+function normalisePhone(raw: string): string | undefined {
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return undefined
+  if (digits.startsWith('972')) return digits
+  if (digits.startsWith('0')) return '972' + digits.slice(1)
+  return '972' + digits
+}
+
+/**
+ * fbp / fbc are re-validated HERE and not only where they were stored: the
+ * browser writes the order doc, so anything could be in those fields.
+ */
+function validClickId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(value) ? value : undefined
+}
+
+/** Printable ASCII only — drops control chars and anything over the cap. */
+function validUserAgent(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[\x20-\x7e]{1,512}$/.test(value) ? value : undefined
+}
+
+/**
+ * POSTs one Purchase event. Never throws and never rejects: a Meta failure must
+ * not fail or delay a payment confirmation. Returns what actually happened so
+ * the caller can stamp the order only on a real send.
+ */
+export async function sendMetaPurchase(input: MetaPurchaseInput): Promise<MetaCapiResult> {
+  const token = process.env.META_CAPI_ACCESS_TOKEN
+  // No token (local dev, previews, tests, and production until the user sets
+  // it): no network and NO log line — the old module logged once per confirm.
+  if (!token) return 'skipped'
+
+  const user_data: Record<string, string> = {}
+  if (input.email?.trim()) user_data.em = await hash(input.email)
+  const phone = input.phone?.trim() ? normalisePhone(input.phone) : undefined
+  if (phone) user_data.ph = await hash(phone)
+  if (input.firstName?.trim()) user_data.fn = await hash(input.firstName)
+  if (input.lastName?.trim()) user_data.ln = await hash(input.lastName)
+
+  const fbp = validClickId(input.fbp)
+  if (fbp) user_data.fbp = fbp
+  const fbc = validClickId(input.fbc)
+  if (fbc) user_data.fbc = fbc
+  const ua = validUserAgent(input.userAgent)
+  if (ua) user_data.client_user_agent = ua
+
+  const testEventCode = process.env.META_CAPI_TEST_EVENT_CODE
+  const payload = {
+    data: [
+      {
+        event_name: 'Purchase',
+        event_time: input.eventTime ?? Math.floor(Date.now() / 1000),
+        event_id: `purchase_${input.orderId}`,
+        action_source: 'website',
+        event_source_url: EVENT_SOURCE_URL,
+        user_data,
+        custom_data: { currency: 'ILS', value: input.value, order_id: input.orderId },
+      },
+    ],
+    access_token: token,
+    ...(testEventCode && { test_event_code: testEventCode }),
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), META_CAPI_TIMEOUT_MS)
+  try {
+    const res = await fetch(`https://graph.facebook.com/${GRAPH_API_VERSION}/${PIXEL_ID}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      // Status only. NEVER the response body or statusText — a Meta error body
+      // echoes the token back, and this line goes to the Vercel logs.
+      console.error(`[META_CAPI_FAILED] ${input.orderId} ${res.status}`)
+      return 'failed'
+    }
+    return 'sent'
+  } catch {
+    // Fixed word, never the error message: a fetch error message carries the
+    // request (and with it anything in it).
+    console.error(`[META_CAPI_FAILED] ${input.orderId} ${controller.signal.aborted ? 'timeout' : 'network_error'}`)
+    return 'failed'
+  } finally {
+    clearTimeout(timer)
+  }
+}
