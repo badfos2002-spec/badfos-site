@@ -23,6 +23,8 @@ const h = vi.hoisted(() => {
   return {
     fake: null as unknown as ReturnType<typeof createFakeOrdersDb>,
     pending: [] as Promise<unknown>[],
+    /** one record per waitUntil registration, so a BARE promise is observable */
+    registered: [] as { settled: boolean }[],
   }
 })
 
@@ -32,9 +34,25 @@ vi.mock('@/lib/firebase-admin', () => ({
   },
   adminSdkUnavailable: () => null,
 }))
+// Vercel's semantics: waitUntil REGISTERS a task and returns immediately. It
+// never awaits, so an inline `await` in a route cannot slip through it, and a
+// bare `void promise` never reaches here at all — which is the legacy defect
+// (sendServerConversions was bare, and on Vercel a bare promise is killed when
+// the response returns).
 vi.mock('@vercel/functions', () => ({
   waitUntil: (p: Promise<unknown>) => {
-    h.pending.push(Promise.resolve(p).catch(() => undefined))
+    const record = { settled: false }
+    h.registered.push(record)
+    h.pending.push(
+      Promise.resolve(p).then(
+        () => {
+          record.settled = true
+        },
+        () => {
+          record.settled = true
+        }
+      )
+    )
   },
 }))
 vi.mock('@/lib/telegram', () => ({ notifyOwnerNewOrder: vi.fn(async () => undefined) }))
@@ -136,8 +154,46 @@ function expectOnlyNewSender() {
   }
 }
 
+/**
+ * Opens a gate on the Meta call only. Everything else the routes fetch
+ * (/api/upscale-designs, GA4) still resolves at once.
+ */
+function gateMetaCall() {
+  let release!: () => void
+  const gate = new Promise<void>(r => (release = r))
+  fetchMock.mockImplementation(async (url: unknown) => {
+    if (String(url).includes('graph.facebook.com')) await gate
+    return new Response('{}', { status: 200 })
+  })
+  return release
+}
+
+/** The route answered without waiting for the gated send. */
+async function expectRouteDidNotWait(route: () => Promise<Response>, label: string) {
+  const raced = await Promise.race([
+    route().then(r => r.status),
+    new Promise(r => setTimeout(() => r('ROUTE_WAITED_FOR_META'), 300)),
+  ])
+  expect(raced, label).toBe(200)
+}
+
+/**
+ * The gated send was handed to waitUntil, not fired bare. Every other
+ * background task settles at once, so one still-unsettled REGISTERED task can
+ * only be the gated Meta send — and a bare `void promise` registers nothing.
+ */
+async function expectSendRegisteredWithWaitUntil(label: string) {
+  await new Promise(r => setTimeout(r, 40))
+  expect(h.registered.length, `${label}: nothing registered at all`).toBeGreaterThan(0)
+  expect(
+    h.registered.some(r => !r.settled),
+    `${label}: no registered task is still in flight — the send was fired bare, not via waitUntil`
+  ).toBe(true)
+}
+
 beforeEach(() => {
   h.pending = []
+  h.registered = []
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => undefined)
   fetchMock = vi.fn(async () => new Response('{"events_received":1}', { status: 200 }))
   vi.stubGlobal('fetch', fetchMock)
@@ -269,6 +325,102 @@ describe('the alreadyProcessed branch — the replayed-webhook guard', () => {
   })
 })
 
+describe("the replay guard on CONFIRM's own door", () => {
+  // The webhook cases do NOT cover this door — ruled explicitly. The business
+  // reason: this Grow account is known to deliver duplicate callbacks (recorded
+  // as a non-fault in November) and Make retries on top of that, so a replayed
+  // confirm for an order paid months ago is a real event here, and reporting it
+  // is the phantom Purchase in a live ad account that the ticket calls its
+  // worst outcome.
+  it('payment/confirm sends NOTHING for an old order replayed three days later', async () => {
+    seed({ o1: order({ status: 'paid', paidAt: Timestamp.fromMillis(Date.now() - 3 * 24 * 60 * 60_000) }) })
+
+    await confirm()
+    await drain()
+
+    expect(metaCalls()).toHaveLength(0)
+    expect(h.fake.order('o1')!.metaPurchaseSentAt).toBeUndefined()
+  })
+
+  it('payment/confirm sends nothing for a status that is not paid-or-later', async () => {
+    seed({ o1: order({ status: 'cancelled', paidAt: Timestamp.now() }) })
+
+    await confirm()
+    await drain()
+
+    expect(metaCalls()).toHaveLength(0)
+  })
+})
+
+describe('no route waits for the send, and no route fires it bare', () => {
+  // Three doors, three locks. An awaited send would put up to
+  // META_CAPI_TIMEOUT_MS (8s) between the payment and the response on the two
+  // routes a browser actually waits on; a BARE promise is killed by Vercel when
+  // the response returns, which is the legacy sendServerConversions defect.
+  it('POST /api/webhooks', async () => {
+    seed({ o1: order() })
+    const release = gateMetaCall()
+
+    await expectRouteDidNotWait(webhook, 'webhooks')
+    await expectSendRegisteredWithWaitUntil('webhooks')
+
+    release()
+    await drain()
+    expect(metaCalls()).toHaveLength(1)
+  })
+
+  it('POST /api/payment/confirm', async () => {
+    seed({ o1: order() })
+    const release = gateMetaCall()
+
+    await expectRouteDidNotWait(confirm, 'payment/confirm')
+    await expectSendRegisteredWithWaitUntil('payment/confirm')
+
+    release()
+    await drain()
+    expect(metaCalls()).toHaveLength(1)
+  })
+
+  it('POST /api/payment/client-confirm', async () => {
+    seed({ o1: order() })
+    const release = gateMetaCall()
+
+    await expectRouteDidNotWait(() => clientConfirm(), 'payment/client-confirm')
+    await expectSendRegisteredWithWaitUntil('payment/client-confirm')
+
+    release()
+    await drain()
+    expect(metaCalls()).toHaveLength(1)
+  })
+
+  // The catch-up send in the alreadyProcessed branch is a SECOND call site per
+  // route, and my own mutation found it unlocked: awaiting it in confirm's
+  // alreadyProcessed branch survived every other case in this file.
+  it('the alreadyProcessed catch-up is registered too — /api/webhooks', async () => {
+    seed({ o1: order({ status: 'paid', paidAt: Timestamp.now() }) })
+    const release = gateMetaCall()
+
+    await expectRouteDidNotWait(webhook, 'webhooks alreadyProcessed')
+    await expectSendRegisteredWithWaitUntil('webhooks alreadyProcessed')
+
+    release()
+    await drain()
+    expect(metaCalls()).toHaveLength(1)
+  })
+
+  it('the alreadyProcessed catch-up is registered too — /api/payment/confirm', async () => {
+    seed({ o1: order({ status: 'paid', paidAt: Timestamp.now() }) })
+    const release = gateMetaCall()
+
+    await expectRouteDidNotWait(confirm, 'payment/confirm alreadyProcessed')
+    await expectSendRegisteredWithWaitUntil('payment/confirm alreadyProcessed')
+
+    release()
+    await drain()
+    expect(metaCalls()).toHaveLength(1)
+  })
+})
+
 describe('a Meta failure never touches the payment', () => {
   it('the route still succeeds, the order stays paid and the claim is released', async () => {
     seed({ o1: order() })
@@ -285,23 +437,4 @@ describe('a Meta failure never touches the payment', () => {
     expect(h.fake.order('o1')!.metaPurchaseSentAt).toBeUndefined()
   })
 
-  it('the route response does not wait for the send', async () => {
-    seed({ o1: order() })
-    let release!: () => void
-    const gate = new Promise<void>(r => (release = r))
-    fetchMock.mockImplementation(async (url: unknown) => {
-      if (String(url).includes('graph.facebook.com')) await gate
-      return new Response('{}', { status: 200 })
-    })
-
-    const raced = await Promise.race([
-      webhook().then(r => r.status),
-      new Promise(r => setTimeout(() => r('ROUTE_WAITED_FOR_META'), 300)),
-    ])
-
-    expect(raced).toBe(200)
-    release()
-    await drain()
-    expect(metaCalls()).toHaveLength(1)
-  })
 })
