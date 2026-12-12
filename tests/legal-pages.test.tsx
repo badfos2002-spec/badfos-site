@@ -17,6 +17,12 @@ import { BACKUP_RETENTION } from '@/lib/backup'
 // module body tries to initialise the Admin SDK on import. The page itself
 // must NEVER import it (a server component pulling in the Admin SDK), so the
 // page hardcodes 14 and this test binds that 14 to BACKUP_RETENTION.
+//
+// The mock below covers @/lib/firebase-admin only. lib/backup ALSO imports
+// Timestamp from 'firebase-admin/firestore' directly, which this mock does not
+// intercept — that one is harmless here: it needs no env and opens no socket,
+// so tests/setup.ts's network guard never fires. Noted so the next reader does
+// not have to re-derive it.
 vi.mock('@/lib/firebase-admin', () => ({
   adminDb: undefined,
   adminAuth: undefined,
@@ -105,8 +111,8 @@ describe('privacy policy — TICKET-042 full text pass', () => {
   })
 
   it('drops the «only these» exhaustiveness claim from the whole page', () => {
-    // The old §2 intro («אנו משתמשים במידע אך ורק למטרות הבאות») and the old §4
-    // intro both claimed an exhaustiveness the business cannot back.
+    // Both the old §2 intro (אנו משתמשים במידע אך ורק למטרות הבאות:) and the old §4 intro
+    // claimed an exhaustiveness the business cannot back.
     const { container } = render(<PrivacyPage />)
     expect(text(container)).not.toContain(ONLY)
   })
@@ -131,8 +137,8 @@ describe('privacy policy — TICKET-042 full text pass', () => {
   })
 
   it('binds the design-file retention window to CLOSED_ORDER_MIN_AGE_DAYS', () => {
-    // «30 יום» appears three times on the new page and «90 יום» more than once,
-    // so the numbers are asserted inside their own clause, never page-wide.
+    // The page repeats both of these windows in other sentences, so the numbers
+    // are asserted inside their own clause and never as a page-wide substring.
     const { container } = render(<PrivacyPage />)
     const expected = 'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו {{D30}} יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו {{D90}} יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים'
       .replace('{{D30}}', String(CLOSED_ORDER_MIN_AGE_DAYS.completed))
@@ -219,9 +225,11 @@ describe('terms — TICKET-042 full text pass', () => {
 })
 
 describe('cross-page — every section reference points at a section that exists', () => {
-  // Hebrew final forms: «סעיף» ends with U+05DF (ף) while
-  // «סעיפים» has U+05E4 (פ), so /סעיפים?/ does NOT match the
-  // singular. Both forms are matched, and «סעיפים 4 ו-5» counts as TWO references.
+  // Hebrew final forms: the singular «סעיף» ends in U+05DF, while the
+  // plural «סעיפים» carries U+05E4 in that position. They are DIFFERENT
+  // characters, so a regex written off the plural with an optional suffix never
+  // matches the singular. Both forms are listed below, and a plural reference
+  // «סעיפים 4 ו-5» counts as TWO references, not one.
   const REFS = /(?:סעיפים|סעיף) (\d+)(?: ו-(\d+))?/g
   const refsIn = (t: string) => {
     const out: number[] = []
