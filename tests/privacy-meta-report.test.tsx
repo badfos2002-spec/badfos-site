@@ -12,7 +12,7 @@ import PrivacyPage from '@/app/privacy/page'
 // it does not cover a server-to-server report of a paid order.
 
 const BULLET =
-  'Meta (Facebook/Instagram) — דיווח מהשרת על הזמנה ששולמה למטרת מדידת פרסום: סכום ההזמנה, מזהי העוגייה הפרסומיים של מטא, נתוני דפדפן טכניים (user agent), ופרטי הלקוח (אימייל, טלפון ושם) מגובבים חד-כיווני ולא בטקסט גלוי'
+  'Meta (Facebook/Instagram) — דיווח מהשרת על הזמנה ששולמה למטרת מדידת פרסום ולשיפור התאמת המודעות, בהתאם למדיניות הפרטיות של Meta: סכום ההזמנה, מזהי העוגייה הפרסומיים של מטא, נתוני דפדפן טכניים (user agent), ופרטי הלקוח (אימייל, טלפון ושם) מגובבים חד-כיווני ולא בטקסט גלוי'
 
 describe('privacy policy — the server-side report to Meta is disclosed', () => {
   it('renders the bullet on the page', () => {
@@ -50,5 +50,36 @@ describe('privacy policy — the server-side report to Meta is disclosed', () =>
     expect(text).toContain('חברת המשלוחים')
     expect(text).toContain('ספק התשלום (Grow Payment)')
     expect(text).toContain('אך ורק לספקים הבאים')
+  })
+
+  // TICKET-041. The user added «ad matching, under Meta own privacy policy» to
+  // the Meta bullet. The placement is part of the ticket: the run attaches after
+  // the purpose clause and BEFORE the colon, so the phrase is pinned with its colon.
+  it('names ad matching under Meta own privacy policy, before the colon', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent ?? '').toContain(
+      'למטרת מדידת פרסום ולשיפור התאמת המודעות, בהתאם למדיניות הפרטיות של Meta:'
+    )
+  })
+
+  // «Keep everything else in section 4 as is» — these two pin the intro and the
+  // closing sentence in the SOURCE, with their delimiters (content: / extra: and
+  // the closing quote), so appending an exception clause inside either string,
+  // or rewording it, fails here. Green before AND after the implementation.
+  const section4 = () => {
+    const src = readFileSync(join(__dirname, '..', 'app', 'privacy', 'page.tsx'), 'utf8')
+    return src.slice(src.indexOf('4. למי המידע נמסר'), src.indexOf('5. עוגיות'))
+  }
+
+  it('keeps the §4 intro sentence word for word', () => {
+    expect(section4()).toContain(
+      'content: \'אנו לא מוכרים ולא משכירים את המידע האישי שלכם לצדדים שלישיים. אנו מעבירים מידע חלקי אך ורק לספקים הבאים, לצורך מתן השירות בלבד:\','
+    )
+  })
+
+  it('keeps the §4 closing sentence word for word', () => {
+    expect(section4()).toContain(
+      'extra: \'ספקים אלו מחויבים לסודיות ואינם רשאים להשתמש במידע למטרות אחרות.\','
+    )
   })
 })
