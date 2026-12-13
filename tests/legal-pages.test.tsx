@@ -312,9 +312,8 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
     'הדפדפן שלכם — עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
     'למחוק אותם בריקון העגלה',
     'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
-    'נמחקים מהאחסון בתהליך ניקוי תקופתי',
     'נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
-    'הנטען רק לאחר אישור העוגיות',
+    'נטען רק לאחר אישור העוגיות:',
     'למשך 90 יום, לצורך דיווח המרות',
     'פיקסל Meta ו-Google AdSense נטענים רק לאחר לחיצה על "אישור".',
     'נטענים רק לאחר לחיצה על "אישור".',
@@ -331,8 +330,7 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
 
   const R1_TERMS_GONE = [
     'המחיר המחייב הוא המחיר המוצג בעגלה בעת התשלום, לרבות דמי משלוח ותוספות. סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום, ואם נמצאה אי-התאמה התשלום לא ייפתח.',
-    'סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום',
-    'ומחושבים בעגלה לפני התשלום',
+    'מבצעים וחבילות חלים כפי שהם מוצגים באתר',
     'הקבצים נמחקים מהמערכת',
   ]
 
@@ -354,5 +352,55 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
   it('drops the terms claims the code does not honour', () => {
     const { container } = render(<TermsPage />)
     for (const s of R1_TERMS_GONE) expect(text(container)).not.toContain(s)
+  })
+
+  // @r1-guard-helper-start — extracted verbatim by badfos-qa/ticket-042's mutation
+  // probe, so that probe measures the helper that actually ships here.
+  //
+  // Two pins are VERB-INITIAL, because a subject-bearing pin is escapable: אורי
+  // (Reviewer) got «הסכום נבדק מחדש בשרת…» past a pin beginning «סכום ההזמנה».
+  // Verb-initial catches every subject — but Hebrew puts the negation particle
+  // BETWEEN subject and verb, so the span is contained in its own TRUTHFUL
+  // negation, «סכום ההזמנה אינו נבדק מחדש בשרת…», which these pages plausibly
+  // would write: they already say «אינם נמחקים». A plain substring pin would
+  // false-fail on the very correction it is meant to protect.
+  //
+  // So these pins assert the CLAIM rather than the substring: an occurrence
+  // preceded by a negator is a truthful denial and does not count. ו/ש/כש glue
+  // onto negators in Hebrew («ולא», «ואינם», «שאינו»), so the preceding token is
+  // compared after those prefixes are stripped — matching whole tokens against
+  // the bare list would false-fail exactly the sentences the guard exists for.
+  //
+  // Accepted residual, אורי's note: an adverb between negator and verb («אינו
+  // בהכרח נבדק…») still reads as unnegated and would false-fail. Rare enough to
+  // leave, and in a freeze suite a false-fail forces a review while a coverage
+  // hole ships a lie.
+  const NEGATORS = ['אינו', 'אינה', 'אינם', 'אינן', 'אין', 'לא']
+  const isNegator = (tok: string) => NEGATORS.includes(tok.replace(/^(?:כש|ש|ו)+/, ''))
+  const assertsUnnegated = (hay: string, span: string) => {
+    for (let i = hay.indexOf(span); i !== -1; i = hay.indexOf(span, i + 1)) {
+      const before = hay.slice(0, i).trimEnd()
+      if (!isNegator(before.slice(before.lastIndexOf(' ') + 1))) return true
+    }
+    return false
+  }
+  // @r1-guard-helper-end
+
+  const R1_PRIVACY_GONE_UNNEGATED = [
+    'נמחקים מהאחסון בתהליך ניקוי תקופתי',
+  ]
+
+  const R1_TERMS_GONE_UNNEGATED = [
+    'נבדק מחדש בשרת לפני פתיחת התשלום',
+  ]
+
+  it('drops the verb-initial privacy claim, counting unnegated occurrences only', () => {
+    const { container } = render(<PrivacyPage />)
+    for (const s of R1_PRIVACY_GONE_UNNEGATED) expect(assertsUnnegated(text(container), s)).toBe(false)
+  })
+
+  it('drops the verb-initial terms claim, counting unnegated occurrences only', () => {
+    const { container } = render(<TermsPage />)
+    for (const s of R1_TERMS_GONE_UNNEGATED) expect(assertsUnnegated(text(container), s)).toBe(false)
   })
 })
