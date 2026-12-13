@@ -285,24 +285,41 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
   ]
 
   // The old claims, pinned ABSENT. Each was machine-checked to occur exactly
-  // once on the page before R1 and not at all after it, so none of these can
-  // pass vacuously. Every claim is pinned TWICE: the whole span R1 replaced, so
-  // a wholesale revert fails, and that span's divergent middle, so bringing the
-  // claim back under a different lead-in fails too. The second pin is the one
-  // that survives a mutation test, and three of them were missing until a
-  // follow-up: the deriver had been comparing the replaced span against the
-  // whole composed literal, whose common prefix is always empty.
+  // once on the page before R1 and not at all after it, so none can pass
+  // vacuously.
+  //
+  // Every pin is the claim's MINIMAL FAITHFUL SPAN: the shortest word-aligned
+  // span that still asserts the false claim when read alone. Both halves of that
+  // were learned from a failure here, in opposite directions. Keeping the old
+  // span's edge punctuation (a «;», a trailing comma) narrows the pin to the old
+  // wording, so a reintroduction ending in a period instead walks through a
+  // green suite — אורי (Reviewer) caught that with a mutation. Shrinking instead
+  // to the shortest string that merely still measures absent lands on «נמחקים»,
+  // «הכרטיס», «ומצורפים»: each distinguishing today, none of them the claim, and
+  // a bare «נמחקים» would false-fail the first legitimate «אינם נמחקים»
+  // sentence. So the floor is MEASURED and the span is RULED against it;
+  // badfos-qa/ticket-042/absence.mjs prints both numbers for every pin.
+  //
+  // Ten of R1's twelve corrections are pinned here. The other two are ruled to
+  // carry NO absence pin, and the asymmetry is deliberate: old terms 2.7 is TRUE
+  // and merely narrower — card details really are entered at the processor — and
+  // old §4 b8 is an OMISSION, not a false sentence. Reintroducing either asserts
+  // nothing wrong, so a pin there would be false-fail surface with no payoff.
+  // Both are covered by PRESENCE pins on the corrected text instead.
   const R1_PRIVACY_GONE = [
     'מזהי הקליק הפרסומיים של Google ושל Meta (gclid, fbclid), אם הגעתם לאתר ממודעה, נשמרים בדפדפן שלכם למשך 90 יום ומצורפים להזמנה או לפנייה;',
-    'למשך 90 יום ומצורפים להזמנה או לפנייה;',
+    'למשך 90 יום ומצורפים להזמנה או לפנייה',
     'הדפדפן שלכם — עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
-    'עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
+    'למחוק אותם בריקון העגלה',
     'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
+    'נמחקים מהאחסון בתהליך ניקוי תקופתי',
     'נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
+    'הנטען רק לאחר אישור העוגיות',
+    'למשך 90 יום, לצורך דיווח המרות',
     'פיקסל Meta ו-Google AdSense נטענים רק לאחר לחיצה על "אישור".',
     'נטענים רק לאחר לחיצה על "אישור".',
     'ניתן לנהל או למחוק עוגיות דרך הגדרות הדפדפן, וכך גם לבטל אישור שניתן.',
-    'הדפדפן, וכך גם לבטל אישור שניתן.',
+    'וכך גם לבטל אישור שניתן',
   ]
 
   const R1_TERMS: Array<[string, string]> = [
@@ -314,7 +331,9 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
 
   const R1_TERMS_GONE = [
     'המחיר המחייב הוא המחיר המוצג בעגלה בעת התשלום, לרבות דמי משלוח ותוספות. סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום, ואם נמצאה אי-התאמה התשלום לא ייפתח.',
-    'סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום,',
+    'סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום',
+    'ומחושבים בעגלה לפני התשלום',
+    'הקבצים נמחקים מהמערכת',
   ]
 
   it('carries every corrected privacy sentence', () => {
@@ -332,7 +351,7 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
     for (const [n, s] of R1_TERMS) expect(clause(container, n)).toBe(n + ' ' + s)
   })
 
-  it('drops the terms claim the code does not honour', () => {
+  it('drops the terms claims the code does not honour', () => {
     const { container } = render(<TermsPage />)
     for (const s of R1_TERMS_GONE) expect(text(container)).not.toContain(s)
   })
