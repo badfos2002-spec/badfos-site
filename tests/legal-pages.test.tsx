@@ -462,6 +462,11 @@ describe('TICKET-042 Revision 2 — terms 2.14 promises nothing about payments',
     // not on the next NUMBERED <p> — this page really does render unnumbered <p>s
     // (the header, the version line, the closing note), so «next numbered» would
     // let an unnumbered paragraph be slipped in between.
+    //
+    // Accepted residual (lead's ruling, R2 stays one clause): this covers <p>
+    // elements only. A non-<p> element inserted between the two paragraphs is
+    // unseen by it. Nothing in the page's `items` array can produce one — it
+    // would take JSX surgery on the render block — so the spec is NOT widened.
     const { container } = render(<TermsPage />)
     const ps = Array.from(container.querySelectorAll('p')).map((p) => p.textContent ?? '')
     expect(ps.filter((t) => t.startsWith('2.14 ')).length).toBe(1)
