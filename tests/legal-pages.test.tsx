@@ -265,12 +265,12 @@ describe('cross-page — every section reference points at a section that exists
 
 describe('TICKET-042 Revision 1 — the corrected statements', () => {
   // R1 rewrote twelve sentences that claimed more than the code does. The
-  // thirteenth, terms 2.14, is DEFERRED to the Orchestrator and is asserted
-  // NOWHERE in this file, in either direction. אורי (Reviewer) found why: on a
-  // CACHE HIT in CartPage the checkout path resolves the cached Grow link with
-  // zero server contact, and the pause flag lives only in /api/payment/create,
-  // so on that path it is not consulted — which leaves R1's replacement still
-  // an absolute the code does not honour.
+  // thirteenth, terms 2.14, is SUPERSEDED by Revision 2 and is asserted in the
+  // LAST describe of this file, not here. אורי (Reviewer) found why R1's own
+  // replacement could not ship either: on a CACHE HIT in CartPage the checkout
+  // path resolves the cached Grow link with zero server contact, and the pause
+  // flag lives only in /api/payment/create, so on that path it is not consulted
+  // — which left R1's replacement still an absolute the code does not honour.
   //
   // §3 b4 is absent from R1_PRIVACY on purpose: its 30/90 bind to
   // CLOSED_ORDER_MIN_AGE_DAYS, so it is pinned by the retention case above
@@ -402,5 +402,75 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
   it('drops the verb-initial terms claim, counting unnegated occurrences only', () => {
     const { container } = render(<TermsPage />)
     for (const s of R1_TERMS_GONE_UNNEGATED) expect(assertsUnnegated(text(container), s)).toBe(false)
+  })
+})
+
+describe('TICKET-042 Revision 2 — terms 2.14 promises nothing about payments', () => {
+  // R2 deletes 2.14's second sentence, and the clause keeps only its first.
+  //
+  // Why no sentence about payments during a pause can survive: on a cache hit
+  // components/cart/CartPage.tsx resolves a Grow link kept in sessionStorage as
+  // `Promise.resolve({ url: cachedPaymentUrl })` — zero server contact — while
+  // the pause flag is read only in app/api/payment/create/route.ts, which gates
+  // the creation of NEW links. A link created before a pause therefore still
+  // pays during it. What is left is a statement of what the business MAY do: it
+  // promises no behaviour at all, which is exactly why the cached link — or any
+  // other thing the code does during a pause — cannot falsify it.
+  //
+  // Both halves of the deleted promise are pinned ABSENT. Each is its claim's
+  // MINIMAL FAITHFUL SPAN — read alone it still asserts the false claim — and
+  // each was measured present exactly once on the terms page before this change
+  // and absent after it, so neither can pass vacuously. The floors beneath them
+  // are the bare words «נפתחים» (6 chars) and «מתבצעים» (7 chars): distinguishing
+  // today but not the claim, so they are NOT taken.
+  // badfos-qa/ticket-042/r2-shrink.mjs prints both numbers and every
+  // allowed-but-not-taken shrink.
+  //
+  // NO negation guard here, unlike R1's two verb-initial pins: the false claim IS
+  // the negation, so there is no truthful negated form for a plain substring to
+  // false-fail on, and the ו-glued shape «ולא מתבצעים חיובים» — how the page
+  // writes it today — contains its pin as a plain substring anyway.
+  //
+  // Pin 1 also blocks R1's own rejected narrowing of this clause —
+  //   «בזמן השהיה לא נפתחים תשלומים חדשים דרך האתר.»
+  // — which is the ruling: on the cached path that sentence is false too.
+  //
+  // Accepted residual, same class as R1: a future truthful meta-sentence that
+  // QUOTES the old promise would false-fail. In a freeze suite a red forces a
+  // review, which is the behaviour we want.
+  const R2_CLAUSE = 'העסק רשאי להשהות זמנית את קבלת ההזמנות באתר.'
+  const R2_GONE = [
+    'לא נפתחים תשלומים',
+    'לא מתבצעים חיובים',
+  ]
+
+  it('pins the new 2.14 as the whole clause', () => {
+    // clause() is the <p>'s whole textContent, so toBe forbids anything appended
+    // INSIDE the paragraph as well as any change to the sentence itself.
+    const { container } = render(<TermsPage />)
+    expect(clause(container, '2.14')).toBe('2.14 ' + R2_CLAUSE)
+  })
+
+  it('keeps 3.1 as the paragraph immediately after 2.14, so nothing can be appended', () => {
+    // This is the OTHER direction of «nothing appended»: a 15th item in section 2
+    // leaves 2.14 itself untouched, so the case above cannot see it.
+    //
+    // Two things make the assertion sound, and both were measured rather than
+    // assumed. (a) Items are numbered only when a section has more than one item
+    // (`{section.items.length > 1 && ...}`); terms section 3 has five, so «3.1 »
+    // renders. (b) The check is on the IMMEDIATELY NEXT <p> in document order,
+    // not on the next NUMBERED <p> — this page really does render unnumbered <p>s
+    // (the header, the version line, the closing note), so «next numbered» would
+    // let an unnumbered paragraph be slipped in between.
+    const { container } = render(<TermsPage />)
+    const ps = Array.from(container.querySelectorAll('p')).map((p) => p.textContent ?? '')
+    expect(ps.filter((t) => t.startsWith('2.14 ')).length).toBe(1)
+    const i = ps.findIndex((t) => t.startsWith('2.14 '))
+    expect((ps[i + 1] ?? '').slice(0, 4)).toBe('3.1 ')
+  })
+
+  it('drops both halves of the old payment promise', () => {
+    const { container } = render(<TermsPage />)
+    for (const s of R2_GONE) expect(text(container)).not.toContain(s)
   })
 })
