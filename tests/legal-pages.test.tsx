@@ -140,7 +140,7 @@ describe('privacy policy — TICKET-042 full text pass', () => {
     // The page repeats both of these windows in other sentences, so the numbers
     // are asserted inside their own clause and never as a page-wide substring.
     const { container } = render(<PrivacyPage />)
-    const expected = 'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו {{D30}} יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו {{D90}} יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים'
+    const expected = 'קובצי עיצוב — מיועדים להימחק מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו {{D30}} יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו {{D90}} יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים, וייתכן שקבצים מסוימים יישארו באחסון זמן רב יותר'
       .replace('{{D30}}', String(CLOSED_ORDER_MIN_AGE_DAYS.completed))
       .replace('{{D90}}', String(CLOSED_ORDER_MIN_AGE_DAYS.cart_abandoned))
     expect(text(container)).toContain(expected)
@@ -245,7 +245,7 @@ describe('cross-page — every section reference points at a section that exists
     // Asserting the parsed list itself, because "all refs resolve" is vacuously
     // true on a page that makes none — which is exactly today's privacy page.
     const privacy = render(<PrivacyPage />)
-    expect(refsIn(text(privacy.container))).toEqual([4, 5, 4, 4, 3])
+    expect(refsIn(text(privacy.container))).toEqual([4, 5, 4, 4, 4, 3])
     const terms = render(<TermsPage />)
     expect(refsIn(text(terms.container)).sort((a, b) => a - b)).toEqual([10, 14])
   })
@@ -260,5 +260,72 @@ describe('cross-page — every section reference points at a section that exists
     const tNums = nums(terms.container)
     expect(tNums.size).toBe(18)
     for (const n of refsIn(text(terms.container))) expect(tNums.has(n)).toBe(true)
+  })
+})
+
+describe('TICKET-042 Revision 1 — the corrected statements', () => {
+  // R1 rewrote twelve sentences that claimed more than the code does. The
+  // thirteenth, terms 2.14, is DEFERRED to the Orchestrator and is asserted
+  // NOWHERE in this file, in either direction: the cart prefetches a real Grow
+  // link and caches it in sessionStorage, so at checkout the pause flag — which
+  // lives only in /api/payment/create — is never consulted, and R1's
+  // replacement is still an absolute the code does not honour.
+  //
+  // §3 b4 is absent from R1_PRIVACY on purpose: its 30/90 bind to
+  // CLOSED_ORDER_MIN_AGE_DAYS, so it is pinned by the retention case above
+  // rather than duplicated here with raw digits.
+  const R1_PRIVACY = [
+    'בנוסף נאסף באופן אוטומטי מידע טכני: סוג הדפדפן (user agent) נשמר יחד עם ההזמנה; מזהי הקליק הפרסומיים של Google ושל Meta (gclid, fbclid), אם הגעתם לאתר ממודעה, נשמרים בדפדפן שלכם — בעוגייה למשך 90 יום ובאחסון המקומי עד למחיקת נתוני האתר. מזהה הקליק של Google מצורף להזמנה או לפנייה, ומזהה הקליק של Meta מצורף להזמנה; וכתובת ה-IP משמשת אותנו ברגע הבקשה בלבד, להגבלת עומסים ולמניעת שימוש לרעה, ואינה נשמרת במאגר שלנו. ספקי האחסון והתשתית שלנו עשויים לרשום כתובות IP ביומני המערכת שלהם. מפרטי התשלום נשמרים אצלנו רק נתוני העסקה הדרושים לניהול ההזמנה, כגון סטטוס התשלום והסכום. באתר מוצגות גם ביקורות מ-Google, עם שם הכותב ותמונת הפרופיל כפי שהם מופיעים ב-Google. באתר אין הרשמה ואין חשבון משתמש.',
+    'הדפדפן שלכם — תוכן עגלת הקניות נשמר במכשיר שלכם ללא תאריך תפוגה, וניתן למחוק אותו בריקון העגלה או במחיקת נתוני האתר בדפדפן. קובצי העיצוב עצמם מועלים לאחסון שלנו עוד לפני התשלום, וריקון העגלה אינו מוחק אותם משם',
+    'Meta (Facebook/Instagram) — פיקסל הפרסום בדפדפן: צפיות בעמודים, לחיצות על וואטסאפ ועל טלפון, ורכישות. הפיקסל נטען רק לאחר אישור העוגיות, למעט בדפדפן שבו JavaScript מושבת — שם נשלחת ל-Meta צפייה בעמוד ללא תלות באישור',
+    'Resend — שליחת הודעות האימייל: ללקוח — כתובת האימייל ותוכן ההודעה (פרטי ההזמנה, ובהודעת משלוח גם הכתובת); לבעלי העסק — התראות על הזמנות ועל פניות, הכוללות שם, טלפון ותוכן הפנייה',
+    'שמירת מזהי הקליק של Google ושל Meta (GCLID, fbclid), לצורך דיווח המרות — בעוגייה למשך 90 יום ובאחסון המקומי של הדפדפן עד למחיקת נתוני האתר. מזהים אלה נשמרים גם ללא אישור העוגיות',
+    'תגי המדידה של Google נטענים בכל ביקור, במצב שבו אחסון עוגיות הפרסום והניתוח מסומן כלא מאושר (Consent Mode); לחיצה על "אישור" בהודעת העוגיות מסמנת אותו כמאושר. פיקסל Meta ו-Google AdSense נטענים רק לאחר לחיצה על "אישור", למעט החריג לדפדפן ללא JavaScript המתואר בסעיף 4. הדיווח מהשרת ל-Meta המתואר בסעיף 4 נשלח עבור כל הזמנה ששולמה באתר, ואינו תלוי באישור העוגיות. ניתן לנהל או למחוק עוגיות דרך הגדרות הדפדפן. כדי לבטל אישור שניתן יש למחוק את נתוני האתר בדפדפן (עוגיות ואחסון מקומי). השבתת עוגיות עשויה לפגוע בחלק מפונקציות האתר.',
+  ]
+
+  // The old claims, pinned ABSENT. Each was machine-checked to occur exactly
+  // once on the page before R1 and not at all after it, so none of these can
+  // pass vacuously. Where a correction only APPENDS to the old span there is no
+  // divergent middle, so that claim gets the full-span pin only.
+  const R1_PRIVACY_GONE = [
+    'מזהי הקליק הפרסומיים של Google ושל Meta (gclid, fbclid), אם הגעתם לאתר ממודעה, נשמרים בדפדפן שלכם למשך 90 יום ומצורפים להזמנה או לפנייה;',
+    'הדפדפן שלכם — עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
+    'עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
+    'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
+    'נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
+    'פיקסל Meta ו-Google AdSense נטענים רק לאחר לחיצה על "אישור".',
+    'ניתן לנהל או למחוק עוגיות דרך הגדרות הדפדפן, וכך גם לבטל אישור שניתן.',
+  ]
+
+  const R1_TERMS: Array<[string, string]> = [
+    ['2.7', 'התשלום באתר מתבצע בכרטיס אשראי, או באמצעי תשלום אחר שמציע ספק הסליקה Grow, בעמוד תשלום מאובטח של ספק הסליקה. פרטי אמצעי התשלום מוזנים אצל ספק הסליקה בלבד, אינם עוברים דרך האתר ואינם נשמרים בו.'],
+    ['2.8', 'המחיר המחייב הוא המחיר המוצג בעגלה בעת התשלום, לרבות דמי משלוח ותוספות. לפני פתיחת התשלום האתר רשאי לבדוק מחדש את סכום ההזמנה, ואם נמצאה אי-התאמה התשלום לא ייפתח.'],
+    ['2.10', 'הנחות כמות וחבילות חלות כפי שהן מוצגות באתר במועד ההזמנה, ומחושבות בעגלה לפני התשלום. מבצע חל בתנאים שפורסמו בעמוד המבצע, ואם נקבע לו מועד סיום — עד למועד זה.'],
+    ['5.7', 'העסק אינו מתחייב לשמור את קובצי העיצוב לאחר סיום ההזמנה. הקבצים מיועדים להימחק מהמערכת בחלוף תקופה, כמפורט במדיניות הפרטיות, ולכן מומלץ לשמור עותק של הקובץ לקראת הזמנה חוזרת.'],
+  ]
+
+  const R1_TERMS_GONE = [
+    'המחיר המחייב הוא המחיר המוצג בעגלה בעת התשלום, לרבות דמי משלוח ותוספות. סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום, ואם נמצאה אי-התאמה התשלום לא ייפתח.',
+    'סכום ההזמנה נבדק מחדש בשרת לפני פתיחת התשלום,',
+  ]
+
+  it('carries every corrected privacy sentence', () => {
+    const { container } = render(<PrivacyPage />)
+    for (const s of R1_PRIVACY) expect(text(container)).toContain(s)
+  })
+
+  it('drops the privacy claims the code does not honour', () => {
+    const { container } = render(<PrivacyPage />)
+    for (const s of R1_PRIVACY_GONE) expect(text(container)).not.toContain(s)
+  })
+
+  it('carries every corrected terms clause word for word, under its number', () => {
+    const { container } = render(<TermsPage />)
+    for (const [n, s] of R1_TERMS) expect(clause(container, n)).toBe(n + ' ' + s)
+  })
+
+  it('drops the terms claim the code does not honour', () => {
+    const { container } = render(<TermsPage />)
+    for (const s of R1_TERMS_GONE) expect(text(container)).not.toContain(s)
   })
 })
