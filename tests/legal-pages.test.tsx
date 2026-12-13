@@ -266,10 +266,11 @@ describe('cross-page — every section reference points at a section that exists
 describe('TICKET-042 Revision 1 — the corrected statements', () => {
   // R1 rewrote twelve sentences that claimed more than the code does. The
   // thirteenth, terms 2.14, is DEFERRED to the Orchestrator and is asserted
-  // NOWHERE in this file, in either direction: the cart prefetches a real Grow
-  // link and caches it in sessionStorage, so at checkout the pause flag — which
-  // lives only in /api/payment/create — is never consulted, and R1's
-  // replacement is still an absolute the code does not honour.
+  // NOWHERE in this file, in either direction. אורי (Reviewer) found why: on a
+  // CACHE HIT in CartPage the checkout path resolves the cached Grow link with
+  // zero server contact, and the pause flag lives only in /api/payment/create,
+  // so on that path it is not consulted — which leaves R1's replacement still
+  // an absolute the code does not honour.
   //
   // §3 b4 is absent from R1_PRIVACY on purpose: its 30/90 bind to
   // CLOSED_ORDER_MIN_AGE_DAYS, so it is pinned by the retention case above
@@ -285,16 +286,23 @@ describe('TICKET-042 Revision 1 — the corrected statements', () => {
 
   // The old claims, pinned ABSENT. Each was machine-checked to occur exactly
   // once on the page before R1 and not at all after it, so none of these can
-  // pass vacuously. Where a correction only APPENDS to the old span there is no
-  // divergent middle, so that claim gets the full-span pin only.
+  // pass vacuously. Every claim is pinned TWICE: the whole span R1 replaced, so
+  // a wholesale revert fails, and that span's divergent middle, so bringing the
+  // claim back under a different lead-in fails too. The second pin is the one
+  // that survives a mutation test, and three of them were missing until a
+  // follow-up: the deriver had been comparing the replaced span against the
+  // whole composed literal, whose common prefix is always empty.
   const R1_PRIVACY_GONE = [
     'מזהי הקליק הפרסומיים של Google ושל Meta (gclid, fbclid), אם הגעתם לאתר ממודעה, נשמרים בדפדפן שלכם למשך 90 יום ומצורפים להזמנה או לפנייה;',
+    'למשך 90 יום ומצורפים להזמנה או לפנייה;',
     'הדפדפן שלכם — עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
     'עגלת הקניות והעיצובים שבה נשמרים במכשיר שלכם ללא תאריך תפוגה. ניתן למחוק אותם בריקון העגלה או במחיקת נתוני האתר בדפדפן',
     'קובצי עיצוב — נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
     'נמחקים מהאחסון בתהליך ניקוי תקופתי, לא לפני שחלפו 30 יום מאז שההזמנה הושלמה, נשלחה או בוטלה, ולא לפני שחלפו 90 יום כשמדובר בעגלה שלא שולמה. קבצים של הזמנה פתוחה אינם נמחקים',
     'פיקסל Meta ו-Google AdSense נטענים רק לאחר לחיצה על "אישור".',
+    'נטענים רק לאחר לחיצה על "אישור".',
     'ניתן לנהל או למחוק עוגיות דרך הגדרות הדפדפן, וכך גם לבטל אישור שניתן.',
+    'הדפדפן, וכך גם לבטל אישור שניתן.',
   ]
 
   const R1_TERMS: Array<[string, string]> = [
