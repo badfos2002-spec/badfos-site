@@ -14,6 +14,15 @@ import path from 'path'
 vi.mock('@/lib/firebase', () => ({
   auth: { currentUser: { getIdToken: async () => 'test-token' } },
 }))
+// next/link is stubbed so jsdom renders a plain <a> without the App Router
+// context Next 14 expects (same stub as tests/product-selector.test.tsx).
+vi.mock('next/link', () => ({
+  default: ({ href, children, ...props }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}))
 
 import AdminLockersPage from '@/app/admin/lockers/page'
 
@@ -25,9 +34,26 @@ const LOCKS = [
 ]
 const CODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
 
+// TICKET-045C — the holder line. The pilot's locks are all named «מנעול לוקר N», and
+// that is not a locker number (contract §2 — the number IS the lock's name), so the
+// occupancy cases get their own fixture with numeric names.
+const NUMERIC_LOCKS = [
+  { lockId: 1001, name: '1', battery: 80, mac: '11:11:11:11:11:11' },
+  { lockId: 1002, name: '2', battery: 70, mac: '22:22:22:22:22:22' },
+  { lockId: 1003, name: 'מנעול לוקר 1', battery: 60, mac: '33:33:33:33:33:33' },
+]
+const ASSIGNMENTS = [
+  { lockId: 1001, number: 1, orderId: 'o1', orderNumber: 1601, customerName: 'ישראל ישראלי' },
+]
+
 type Posted = { url: string; body: Record<string, unknown>; auth?: string }
 let posted: Posted[]
 let passcodeResponse: () => Response
+let locksResponse: () => Response
+/** TICKET-045C — GET /api/admin/ttlock/assignments (045A owns the route). */
+let assignmentsResponse: () => Response | Promise<Response>
+/** Kept out of `posted` on purpose: the pilot's posted[0]/posted[1] indexes stay as they were. */
+let assignmentsCalls: Posted[]
 
 function stubFetch() {
   vi.stubGlobal(
@@ -36,7 +62,11 @@ function stubFetch() {
       const auth = (init?.headers as Record<string, string> | undefined)?.Authorization
       if (String(url).includes('/api/admin/ttlock/locks')) {
         posted.push({ url: String(url), body: {}, auth })
-        return new Response(JSON.stringify({ locks: LOCKS }))
+        return locksResponse()
+      }
+      if (String(url).includes('/api/admin/ttlock/assignments')) {
+        assignmentsCalls.push({ url: String(url), body: {}, auth })
+        return assignmentsResponse()
       }
       if (String(url).includes('/api/admin/ttlock/passcode')) {
         posted.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), auth })
@@ -61,7 +91,10 @@ async function renderAndWait() {
 
 beforeEach(() => {
   posted = []
+  assignmentsCalls = []
   passcodeResponse = () => new Response(JSON.stringify(CODE))
+  locksResponse = () => new Response(JSON.stringify({ locks: LOCKS }))
+  assignmentsResponse = () => new Response(JSON.stringify({ assignments: [] }))
   stubFetch()
   Object.defineProperty(navigator, 'clipboard', {
     value: { writeText: vi.fn(async () => {}) },
@@ -331,7 +364,8 @@ describe('TICKET-036 — the client-side hours guard', () => {
     const err = await scope.findByRole('alert')
     expect(err).toHaveTextContent('שעות תוקף: בין 1 ל-168')
     expect(posted).toHaveLength(1)
-    expect(fetch).toHaveBeenCalledTimes(1)
+    // TICKET-045C — two requests on mount now: the lock list and the assignments.
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it.each([['1'], ['168']])('accepts the edge %s and posts it', async (value) => {
@@ -365,6 +399,128 @@ describe('TICKET-036 — the client-side hours guard', () => {
 
     await scope.findByText('0563456')
     expect(scope.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('TICKET-045C — מי יושב בכל לוקר', () => {
+  /** The occupancy cases need numeric lock names; the pilot's fixture has none. */
+  async function renderNumeric() {
+    locksResponse = () => new Response(JSON.stringify({ locks: NUMERIC_LOCKS }))
+    render(<AdminLockersPage />)
+    await waitFor(() => card(1001))
+  }
+
+  const held = () => new Response(JSON.stringify({ assignments: ASSIGNMENTS }))
+
+  it('shows the holding order and customer as a link to that order', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+
+    const link = await within(card(1001)).findByRole('link', {
+      name: 'הזמנה #1601 · ישראל ישראלי',
+    })
+    expect(link).toHaveAttribute('href', '/admin/orders?q=1601')
+  })
+
+  it('shows «פנוי» on a numeric lock that no order holds', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+
+    await waitFor(() => expect(within(card(1002)).getByText('פנוי')).toBeInTheDocument())
+    expect(within(card(1001)).queryByText('פנוי')).not.toBeInTheDocument()
+  })
+
+  it('shows «לא משויך» and never «פנוי» for a lock whose name is not a locker number', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+
+    await waitFor(() => expect(within(card(1003)).getByText('לא משויך')).toBeInTheDocument())
+    expect(within(card(1003)).queryByText('פנוי')).not.toBeInTheDocument()
+  })
+
+  it('claims no locker is free while the assignments request is still in flight', async () => {
+    let answer: (res: Response) => void = () => {}
+    assignmentsResponse = () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve
+      })
+    await renderNumeric()
+
+    // An unknown state must not read as an empty locker.
+    expect(screen.queryByText('פנוי')).not.toBeInTheDocument()
+    expect(within(card(1001)).queryByRole('link')).not.toBeInTheDocument()
+
+    answer(held())
+    await waitFor(() => expect(within(card(1002)).getByText('פנוי')).toBeInTheDocument())
+  })
+
+  it('shows the Hebrew error and still renders every card when the assignments call fails', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ error: 'admin_sdk_unavailable' }), { status: 503 })
+    await renderNumeric()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('חיבור האדמין לא זמין כרגע')
+    expect(card(1002)).toBeInTheDocument()
+    expect(card(1003)).toBeInTheDocument()
+    // Unknown is not free here either.
+    expect(screen.queryByText('פנוי')).not.toBeInTheDocument()
+  })
+
+  it('ignores an assignment naming a lockId that is not in the account', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [
+            { lockId: 999999, number: 9, orderId: 'oX', orderNumber: 1700, customerName: 'מישהו אחר' },
+            ...ASSIGNMENTS,
+          ],
+        })
+      )
+    await renderNumeric()
+
+    await waitFor(() => expect(within(card(1002)).getByText('פנוי')).toBeInTheDocument())
+    expect(within(card(1001)).getByRole('link')).toHaveAttribute('href', '/admin/orders?q=1601')
+    expect(screen.queryByText(/1700/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('leaves out the separator when the row carries no customer name', async () => {
+    // Contract §4: customerName is `firstName lastName` trimmed, possibly ''.
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [{ ...ASSIGNMENTS[0], customerName: '' }] }))
+    await renderNumeric()
+
+    const link = await within(card(1001)).findByRole('link', { name: 'הזמנה #1601' })
+    expect(link).toHaveAttribute('href', '/admin/orders?q=1601')
+  })
+
+  it('fetches the assignments exactly once, with the admin token', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+
+    await waitFor(() => expect(assignmentsCalls).toHaveLength(1))
+    expect(assignmentsCalls[0].url).toContain('/api/admin/ttlock/assignments')
+    expect(assignmentsCalls[0].auth).toBe('Bearer test-token')
+  })
+
+  it('leaves «צור קוד» exactly as it is on an occupied lock', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+    const scope = within(card(1001))
+    await scope.findByRole('link')
+
+    const button = scope.getByRole('button', { name: 'צור קוד' })
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+
+    await waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted[1].body).toEqual({ lockId: 1001, type: 'one_time', hours: 72 })
+    await scope.findByText('0563456')
+  })
+
+  it('links with the Next <Link> component', () => {
+    const page = readFileSync(path.join(process.cwd(), 'app/admin/lockers/page.tsx'), 'utf8')
+    expect(page).toMatch(/import Link from 'next\/link'/)
   })
 })
 
