@@ -219,8 +219,22 @@ describe('releaseLocker — the delete succeeds', () => {
 
 // --- 2. R7: the release must work when the delete cannot ------------------
 
+// R39 — errcode 0 is TTLock's own "succeeded", and lib/ttlock.ts throws it on
+// purpose for the failures WE detect: a timeout, an answer whose envelope is not
+// there (R21). Storing '0' on the debt would record the opposite of what
+// happened, in the one field that is our only evidence about whether
+// deleteType=2 works on this lock at all — and would make a timeout and a
+// malformed answer indistinguishable. The errmsg at those sites is already a
+// token, not prose.
 describe.each([
   ['a TTLockError', new h.TTLockError(-3003, 'lock is busy'), '-3003'],
+  ['a gateway timeout (errcode 0)', new h.TTLockError(0, 'timeout'), 'timeout'],
+  [
+    'an answer with no envelope (errcode 0)',
+    new h.TTLockError(0, 'malformed_delete_response'),
+    'malformed_delete_response',
+  ],
+  ['a missing env', new Error('ttlock_not_configured'), 'ttlock_not_configured'],
   ['a plain Error', new Error('socket hang up'), 'ttlock_delete_failed'],
   ['a thrown string', 'kaboom', 'ttlock_delete_failed'],
 ])('releaseLocker — the delete fails with %s', (_label, thrown, reason) => {
