@@ -70,10 +70,18 @@ vi.mock('@/lib/ttlock', () => ({
 // the sync did nothing at all — the empty green this ticket keeps meeting. The
 // sync is therefore mocked and its arguments asserted; what it does is measured
 // in tests/locker-sync.test.ts against the real client.
-vi.mock('@/lib/locker-sync', () => ({
-  syncLockerPickups: h.syncLockerPickups,
-  SYNC_MAX_LOCKS: 10,
-}))
+vi.mock('@/lib/locker-sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-sync')>()
+  // PARTIAL: only the sweep is stubbed and every constant comes from the real
+  // module. A full factory threw as soon as the route imported a constant it did
+  // not list — "No SWEEP_BUDGET_MS export is defined on the mock" — which the
+  // route then swallowed into syncWarning, so two 045 tests failed with a warning
+  // nobody asked for. Listing constants by hand invites that again.
+  return {
+    ...actual,
+    syncLockerPickups: h.syncLockerPickups,
+  }
+})
 
 // A PARTIAL mock: clearExpiredDebts keeps doing the real pruning — the recorder
 // WRAPS it — and only records that it ran, so the prune → check ordering is
