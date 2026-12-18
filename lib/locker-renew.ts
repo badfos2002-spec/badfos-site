@@ -147,6 +147,14 @@ export async function renewLockerCode(input: {
   let renewed: OrderLocker | null = null
   let replaced: OrderLocker | null = null
   await adminDb.runTransaction(async (t) => {
+    // R79 — **מאופסים בראש כל ניסיון.** Firestore מריצה את ה-callback הזה מחדש
+    // אחרי commit שנכשל (אותה עובדה שבגללה `createPasscode` נמצא מחוץ
+    // לטרנזקציה), ולכן סירוב שנקבע בניסיון שנקטע היה שורד אל ניסיון שהצליח
+    // ועונה `ok:false` על חידוש **שהתבצע** — הזמנה שמחזיקה את הקוד החדש, שלב 3
+    // שלא רץ, ולקוח בלי קוד. `assign` חסין רק מפני שהסירוב שלו הוא `throw`.
+    refusal = null
+    renewed = null
+    replaced = null
     const fresh = await t.get(orderRef)
     // החוב נקרא מחדש בתוך הטרנזקציה מאותה סיבה שהלוקר נקרא: שחרור במקום אחר
     // יכול לכתוב אחד בזמן ש-TTLock עונה.
