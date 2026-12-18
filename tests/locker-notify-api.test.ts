@@ -412,6 +412,7 @@ describe('POST /api/pickup-ready — an order holding a locker', () => {
   it('stamps pickupReadySentAt so a second «הושלם» click sends nothing', async () => {
     await pickupReadyReq({ orderId: 'o1' })
     expect(h.fake.order('o1')?.pickupReadySentAt).toBeDefined()
+    expect(h.fake.order('o1')?.pickupReadyChannel).toBe('locker_auto')
 
     h.sendLockerReadyWhatsApp.mockClear()
     h.sendEmail.mockClear()

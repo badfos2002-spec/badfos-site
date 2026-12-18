@@ -361,6 +361,28 @@ describe('notifyLockerCustomer — the two legs', () => {
   })
 })
 
+// --- the bracketed end time is Israel time, on a UTC server ---------------
+
+describe('locker_ready email — the exact end time in brackets', () => {
+  it.each([
+    // 2025-12-17T19:33:20Z — winter, Israel is UTC+2. A server rendering in UTC
+    // would print 19:33 and nobody would notice: Vercel runs in UTC.
+    ['winter (UTC+2)', '17/12 21:33', '17/12 19:33', 1_766_000_000_000],
+    // 2026-07-15T12:00:00Z — summer, Israel is UTC+3.
+    ['summer, DST (UTC+3)', '15/07 15:00', '15/07 12:00', Date.UTC(2026, 6, 15, 12, 0, 0)],
+  ])('%s renders «%s» from the stored end', async (_label, expected, utcRendering, end) => {
+    patchOrder('o1', { locker: { ...LOCKER, start: end - 72 * 3_600_000, end } })
+
+    await notifyLockerCustomer({ orderId: 'o1', expectedPasscodeId: PASSCODE_ID })
+
+    const html = (h.sendEmail.mock.calls[0] as [string, string, string])[2]
+    expect(html).toContain(`(עד ${expected})`)
+    expect(html).not.toContain(utcRendering)
+    // The duration still leads; the exact end only follows it.
+    expect(html.indexOf('72 שעות')).toBeLessThan(html.indexOf(expected))
+  })
+})
+
 // --- R27. a broken window stops BOTH legs, not just the WhatsApp one -------
 
 describe('notifyLockerCustomer — a broken locker window (R27)', () => {
