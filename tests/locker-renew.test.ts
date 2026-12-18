@@ -203,6 +203,27 @@ describe('renewLockerCode — the order of operations', () => {
     expect(h.notifyLockerCustomer).not.toHaveBeenCalled()
   })
 
+  it('logs the gateway errcode and NEVER the gateway text', async () => {
+    // The errcode is a number and is safe to log. `errmsg` is free text from the
+    // gateway: it can carry the code itself, which is why 047B's rule was «the
+    // class name only» — this case widens it by exactly one number and pins the
+    // rest shut. The fixture's errmsg is distinctive so the absence is provable.
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.createPasscode.mockRejectedValue(new TTLockError(-3003, 'lock-is-busy-80000001'))
+
+    const out = await renewLockerCode(INPUT)
+
+    expect(out).toStrictEqual({ ok: false, error: 'create_failed' })
+    // The count is the detector: a claim about what a log SAYS is not a claim
+    // that anything was logged at all.
+    expect(spy).toHaveBeenCalledTimes(1)
+    const line = spy.mock.calls.flat().join(' ')
+    expect(line).toContain('-3003')
+    expect(line).toContain('TTLockError')
+    expect(line).not.toContain('lock-is-busy-80000001')
+    spy.mockRestore()
+  })
+
   it('writes the locker as a WHOLE object: the new code, the original assignedAt, a fresh renewedAt and NO notify key', async () => {
     const out = await renewLockerCode(INPUT)
 
