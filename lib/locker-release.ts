@@ -69,7 +69,7 @@ export async function deleteCodeAndSettleDebt(input: {
  */
 
 /** §4 step 3 — a pure Firestore write, so it is worth retrying inside the call. */
-const CLEANUP_ATTEMPTS = 3
+export const CLEANUP_ATTEMPTS = 3
 
 /** The reason stored on the debt until an attempt has actually failed (§4 step 5). */
 export const NOT_YET_TRIED = 'delete_pending'
