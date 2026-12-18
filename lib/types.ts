@@ -167,6 +167,14 @@ export interface OrderLocker {
   start: number
   end: number
   assignedAt: number
+  /**
+   * TICKET-048 — חותמת החידוש האחרון («קוד חדש» לאותו מנעול). **אין מונה
+   * חידושים במכוון**: שדה שאיש אינו קורא הוא שדה שאיש אינו מתחזק.
+   * `assignedAt` **אינו** מתחדש איתו — הסנכרון קורא ממנו את תחילת החלון
+   * (`since` ב-locker-sync) ומדלג על רשומות שקדמו לו, כך שחותמת שיוך חדשה
+   * הייתה מסתירה כל איסוף שקרה לפני החידוש.
+   */
+  renewedAt?: number
   /** TICKET-047 — נכתב אך ורק בטרנזקציה ששומרת על passcodeId (ראו §6) */
   notify?: LockerNotify
 }
