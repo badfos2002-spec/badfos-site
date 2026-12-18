@@ -170,6 +170,15 @@ export async function releaseLocker(input: {
   pickedUpAt?: number
   /** ראיה חיובית שהקוד כבר נוצל — אז מדלגים על המחיקה (R5) */
   codeAlreadyUsed?: boolean
+  /**
+   * R48 — ברירת המחדל היא להמתין למחיקת הגייטוויי. `false` מנתק **רק את זנב
+   * הגייטוויי**: טרנזקציית השחרור עדיין נבדקת ומוחזרת (R16 מפיץ את כישלונה,
+   * וההכרעה על התפוסה תלויה בתוצאה שלה), ומה שרץ בלי המתנה הוא המחיקה
+   * וכתיבות הסימון שאחריה — כולן כבר בטוחות-מזריקה. הקורא שצריך את זה הוא
+   * `assign`: ארבע קריאות ענן טוריות בנות 15 שניות לא נכנסות בבקשה אחת.
+   * התשובה אז היא «שוחרר, לא נמחק, חוב עומד» — מצב הדברים באותו רגע.
+   */
+  awaitDelete?: boolean
 }): Promise<ReleaseOutcome> {
   const orderRef = adminDb.collection('orders').doc(input.orderId)
   const snap = await orderRef.get()
@@ -248,21 +257,41 @@ export async function releaseLocker(input: {
     }
   }
 
-  try {
-    await deletePasscode({ lockId: released.lockId, passcodeId: released.passcodeId })
-  } catch (error) {
-    const reason = failureReason(error)
-    await recordAttempt(orderRef, released.passcodeId, reason).catch(() => {})
-    return { released: true, codeDeleted: false, reason, pendingUntil: released.end }
+  // The gateway tail, unchanged, as one unit — so R48 detaches exactly this much
+  // and nothing more. Every write inside it is already swallow-guarded.
+  const finishDelete = async (): Promise<ReleaseOutcome> => {
+    try {
+      await deletePasscode({ lockId: released.lockId, passcodeId: released.passcodeId })
+    } catch (error) {
+      const reason = failureReason(error)
+      await recordAttempt(orderRef, released.passcodeId, reason).catch(() => {})
+      return { released: true, codeDeleted: false, reason, pendingUntil: released.end }
+    }
+    if (await clearDebt(orderRef, released.passcodeId)) {
+      return { released: true, codeDeleted: true }
+    }
+    // §4 step 4 — the delete really did succeed, so there is no pendingUntil: no
+    // live code opens this locker (R15). The debt that stands is marked with our
+    // own evidence, which is what lets «נסה שוב» clear it without the lock (R29).
+    await recordAttempt(orderRef, released.passcodeId, CLEANUP_FAILED).catch(() => {})
+    return { released: true, codeDeleted: true, reason: CLEANUP_FAILED }
   }
-  if (await clearDebt(orderRef, released.passcodeId)) {
-    return { released: true, codeDeleted: true }
+
+  if (input.awaitDelete === false) {
+    // Deliberately not awaited (R48). The `.catch` is a guard against an
+    // unhandled rejection inside a serverless request, not error handling: the
+    // tail's own writes are already guarded, and nothing downstream may assume
+    // it finished. The debt was written by the transaction above (R9), so the
+    // locker blocks correctly whether or not the delete ever runs.
+    void finishDelete().catch(() => {})
+    return {
+      released: true,
+      codeDeleted: false,
+      reason: NOT_YET_TRIED,
+      pendingUntil: released.end,
+    }
   }
-  // §4 step 4 — the delete really did succeed, so there is no pendingUntil: no
-  // live code opens this locker (R15). The debt that stands is marked with our
-  // own evidence, which is what lets «נסה שוב» clear it without the lock (R29).
-  await recordAttempt(orderRef, released.passcodeId, CLEANUP_FAILED).catch(() => {})
-  return { released: true, codeDeleted: true, reason: CLEANUP_FAILED }
+  return await finishDelete()
 }
 
 /**
