@@ -144,7 +144,9 @@ describe('sendLockerReadyWhatsApp — the env is not configured', () => {
 
     const result = await sendLockerReadyWhatsApp(input())
 
-    expect(result).toEqual({ sent: false, reason: 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set' })
+    // configMissing marks a configuration gap, which is what R18 lets the
+    // pickup-ready switch fall back on; an API failure must never carry it.
+    expect(result).toEqual({ sent: false, reason: 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set', configMissing: true })
     expect(server.calls).toEqual([])
   })
 
@@ -154,7 +156,7 @@ describe('sendLockerReadyWhatsApp — the env is not configured', () => {
 
     const result = await sendLockerReadyWhatsApp(input())
 
-    expect(result).toEqual({ sent: false, reason: 'missing MANYCHAT_API_TOKEN' })
+    expect(result).toEqual({ sent: false, reason: 'missing MANYCHAT_API_TOKEN', configMissing: true })
     expect(server.calls).toEqual([])
   })
 
@@ -183,6 +185,7 @@ describe('sendLockerReadyWhatsApp — an unusable phone', () => {
 
     expect(result.sent).toBe(false)
     expect(result.reason).toContain('unparseable IL phone')
+    expect(result.configMissing).toBeUndefined()
     expect(server.calls).toEqual([])
   })
 })
@@ -232,6 +235,8 @@ describe('sendLockerReadyWhatsApp — the three custom fields', () => {
 
     expect(result.sent).toBe(false)
     expect(result.reason).toContain('locker_valid_until')
+    // The field has to be created in ManyChat — a configuration gap, not an outage.
+    expect(result.configMissing).toBe(true)
     expect(server.paths()).not.toContain('/fb/sending/sendFlow')
   })
 })
@@ -265,6 +270,17 @@ describe('locker_valid_until — a duration, not a date (user decision 18.12.202
     expect(value).not.toMatch(/\d+:\d+/) // 14:30
   })
 
+  it('rounds a fractional window DOWN — never promises an hour the lock will not honour (R19)', async () => {
+    // `hours` is validated 1..168 with no integer check, so 2.5 reaches the lock.
+    // Rounding up would promise the customer 30 minutes they do not have, and
+    // they are the one standing at a dead keypad.
+    const server = fakeManychat()
+
+    await sendLockerReadyWhatsApp(input({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + 2.5 * 3_600_000 }))
+
+    expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe('2 שעות')
+  })
+
   it('is the one wording, shared with the email leg', () => {
     // Exported so the email says the same thing; «<N> שעות» exactly as dictated,
     // with N taken from the stored window and never from a caller's string.
@@ -277,8 +293,11 @@ describe('locker_valid_until — a duration, not a date (user decision 18.12.202
 // --- 4. a ManyChat failure at any step never throws ------------------------
 
 describe('sendLockerReadyWhatsApp — a ManyChat API failure', () => {
+  // The lookup steps are deliberately NOT in this list: findSubscriberByWaPhone
+  // and findSubscriberByPhone swallow their own failures as a miss, by design, so
+  // a failing lookup ends in createSubscriber and not in a reason.
   it.each([
-    ['the subscriber lookup', '/fb/subscriber/find'],
+    ['creating the subscriber', '/fb/subscriber/createSubscriber'],
     ['the custom-field list', '/fb/page/getCustomFields'],
     ['a field write', '/fb/subscriber/setCustomField'],
     ['the flow trigger', '/fb/sending/sendFlow'],
@@ -291,6 +310,9 @@ describe('sendLockerReadyWhatsApp — a ManyChat API failure', () => {
     expect(result.sent).toBe(false)
     expect(typeof result.reason).toBe('string')
     expect(result.reason).not.toBe('')
+    // R18 — an outage must not be dressed up as a configuration gap, or the
+    // pickup-ready switch would quietly send the generic message instead.
+    expect(result.configMissing).toBeUndefined()
     // A failing field write must not be followed by the flow.
     if (failOn === '/fb/subscriber/setCustomField') {
       expect(server.paths()).not.toContain('/fb/sending/sendFlow')
