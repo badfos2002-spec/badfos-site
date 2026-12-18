@@ -4,7 +4,8 @@ import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
 import { createPasscode, listLocks, TTLockError, type PasscodeType } from '@/lib/ttlock'
 import { lockerNumberFromName } from '@/lib/lockers'
 import { blockingPendingDelete, clearExpiredDebts, pendingDebtQuery, MAX_DEBTORS } from '@/lib/locker-release'
-import type { OrderLocker } from '@/lib/types'
+import { notifyLockerCustomer } from '@/lib/locker-notify'
+import type { LockerNotify, OrderLocker } from '@/lib/types'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -168,6 +169,12 @@ export async function POST(request: NextRequest) {
     // the sweep: R9 writes the debt in the same transaction as the release, so
     // what the checks below read from Firestore is already correct.
     //
+    // TICKET-047B — and an AWAITED send now follows the transaction, with no
+    // timeout of ours on either leg (mcFetch is a bare fetch; the email goes
+    // through Resend's SDK). That tail is unbounded by our code, by choice — the
+    // note on the notify call below says why. It only widens the gap this
+    // arithmetic describes; it never narrows it.
+    //
     // R28 — prune lapsed debts before reading them, so a lock with many old
     // debtors cannot fill the query's page and hide the blocking one. This is a
     // Firestore write with no gateway call in it, which is why it stays.
@@ -229,7 +236,44 @@ export async function POST(request: NextRequest) {
       t.update(orderRef, { locker })
     })
 
-    return NextResponse.json({ locker })
+    // TICKET-047B — the assignment tells the customer itself, and only after the
+    // transaction has COMMITTED: a send that ran first would, on a refusal, leave
+    // a customer holding the code for a locker their order does not hold.
+    //
+    // Awaited, and deliberately NOT detached — this is the explicit decision
+    // against R50's detached-tail sub-precedent. There the detached work was a
+    // gateway delete whose failure is recorded as a debt either way. Here a
+    // detached tail killed mid-flight by the platform means the customer never
+    // receives the code, in silence, which is the single failure this path exists
+    // to prevent. An awaited tail killed at that same instant lands as a loud 504
+    // with no false record — the owner sees it, and «שלח שוב ללקוח» exists. The
+    // tail has no upper bound derivable from our code and no timeout is added
+    // here to «close» it: cutting after ManyChat has already sent would leave a
+    // false record, and lib/manychat.ts is not this ticket's file.
+    //
+    // §6 — expectedPasscodeId is THIS allocation's id and never a re-read of the
+    // document. After a parallel re-assign a re-read carries the NEW code, and
+    // the record would then claim a send that never happened for it;
+    // notifyLockerCustomer compares the two itself and records nothing when they
+    // differ. The whole write of `notify` is its own, inside its own guarded
+    // transaction: a dotted `t.update(ref, { 'locker.notify': … })` here is what
+    // creates the zombie — an order whose `locker` holds only `notify`,
+    // order_has_locker for ever and invisible to the occupancy query.
+    let notify: LockerNotify | undefined
+    try {
+      notify = await notifyLockerCustomer({ orderId, expectedPasscodeId: passcode.id })
+    } catch (error) {
+      // By its contract it does not throw. If that contract is ever broken the
+      // price is a missing field in this response — never an assignment that was
+      // saved and then reported as a failure (047 §3). Class name only: a
+      // Firestore or ManyChat message can carry the code.
+      console.error(
+        '[TTLOCK] assign: the locker was saved but notify failed:',
+        error instanceof Error ? error.name : 'unknown error'
+      )
+    }
+
+    return NextResponse.json({ locker, ...(notify ? { notify } : {}) })
   } catch (error) {
     if (error instanceof Refusal) {
       return NextResponse.json(error.body, { status: error.status })
