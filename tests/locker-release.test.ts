@@ -523,6 +523,29 @@ describe('retryPendingDelete', () => {
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
   })
 
+  // R23 — one order can owe the SAME lock twice: released from it, the delete
+  // failed, the debt's `end` passed so §3.2 stopped blocking, the locker was
+  // re-let to that order and released again. Clearing by lockId would take the
+  // wrong entry or both, and FieldValue.arrayRemove(lockId) would strip the id
+  // while a live debt still owes it — re-letting a locker whose code opens.
+  it('clears one of two debts on the same lock by passcodeId, leaving the other blocking', async () => {
+    const expired = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: 1_764_010_000_000 }
+    const live = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: 1_764_030_000_000 }
+    patchOrder('o1', { lockerPendingDeletes: [expired, live], lockerPendingLockIds: [LOCK_A, LOCK_A] })
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: true })
+    expect(h.deletePasscode).toHaveBeenCalledTimes(1)
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 701 })
+    // The survivor is still there, and the id list is DERIVED from it — one 5,
+    // not zero and not two.
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([live])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+    // And the lock stays blocked, because the survivor's code still opens it.
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, 1_764_020_000_000)?.pending.passcodeId).toBe(777)
+  })
+
   it('does not touch the lock when the order owes nothing on it', async () => {
     patchOrder('o1', { lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
 
