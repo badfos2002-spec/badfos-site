@@ -10,7 +10,7 @@ export const maxDuration = 60
 
 /** R33 — the owner is loading a page here, so a thorough sweep is worth the wait.
  *  `assign`, where the owner is standing at the locker, passes its own budget. */
-const SWEEP_BUDGET_MS = 20_000
+export const SWEEP_BUDGET_MS = 20_000
 
 export async function GET(request: NextRequest) {
   try {
@@ -53,13 +53,17 @@ export async function GET(request: NextRequest) {
     // ticket (R35), so nothing here invents text.
     let syncWarning: string | undefined
     try {
-      const swept = await syncLockerPickups({ budgetMs: SWEEP_BUDGET_MS })
+      const swept = await syncLockerPickups({ budgetMs: SWEEP_BUDGET_MS, awaitDelete: false })
       // R54/R30 — truncation on its own is the ordinary busy day and says nothing.
       // A read that came back with ZERO pages is the other animal: after a budget
       // timeout reads as truncation, a total TTLock outage looks exactly like
       // "nothing to report". Safe for the release — unknown is never "did not
       // collect" — but it must not be silent on the screen.
       if (swept.unreadable > 0) syncWarning = 'sync_failed'
+      // R56 — a history that could not be read to the end, with no pickup found,
+      // is UNKNOWN and says so. An outage outranks it: two warnings on one answer
+      // would make the owner choose which to believe.
+      else if (swept.partial > 0) syncWarning = 'sync_partial'
     } catch (error) {
       // Only the error's name — a TTLock or Firestore message can carry data.
       console.error(

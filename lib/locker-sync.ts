@@ -15,14 +15,17 @@ import type { LockerPendingDelete, OrderLocker } from '@/lib/types'
 /** §5 — לכל היותר עשר הזמנות בריצה אחת. */
 export const SYNC_MAX_LOCKS = 10
 
-/** §5 — תקציב ברירת המחדל; הקוראים דורסים אותו לפי R33/R47. */
-export const SYNC_BUDGET_MS = 8_000
-
 export type SyncOutcome = {
   checked: number
   released: number
   failed: number
   truncated: boolean
+  /**
+   * R56 — כמה לוקרים שההיסטוריה שלהם **לא נקראה עד הסוף** ולא נמצא בהם איסוף.
+   * זה «לא ידוע», לא «לא אסף» — ובלי מילה לזה לוקר עמוס לא משתחרר לנצח בשקט,
+   * וזה R30 בדיוק במקום שבו השתיקה עולה את כל הפיצ'ר. הראוט ממפה ל-`sync_partial`.
+   */
+  partial: number
   /**
    * R54 — כמה קריאות חזרו **בלי אף עמוד**. אחרי ש-timeout שנגרם מהתקציב מומר
    * לקטיעה, השבתה מלאה אצל TTLock נראית בדיוק כמו «לא ידוע»: לשחרור זה בטוח,
@@ -98,20 +101,26 @@ function earliestPickup(
   return best
 }
 
-export async function syncLockerPickups(input?: {
-  budgetMs?: number
+export async function syncLockerPickups(input: {
+  /**
+   * R56 — חובה, ובלי ברירת מחדל. ברירת המחדל הקודמת (8 שניות) הייתה קטנה
+   * מ-`REQUEST_TIMEOUT_MS`, ולכן השער «האם בקשה שלמה עוד נכנסת» החזיר תמיד לא
+   * והסריקה קראה **עמוד אחד בלבד, לעולם** — בשקט. קורא חדש יבחר במודע.
+   */
+  budgetMs: number
   /** R47 — ב-`assign` מסונכרן המחזיק של הלוקר המבוקש בלבד. */
   onlyLockId?: number
   /** R48 — שחרור שנובע מ-`assign` לא ממתין למחיקת הגייטוויי. */
   awaitDelete?: boolean
 }): Promise<SyncOutcome> {
-  const budgetMs = input?.budgetMs ?? SYNC_BUDGET_MS
+  const budgetMs = input.budgetMs
   const startedAt = Date.now()
   const out: SyncOutcome = {
     checked: 0,
     released: 0,
     failed: 0,
     truncated: false,
+    partial: 0,
     unreadable: 0,
   }
 
@@ -120,7 +129,7 @@ export async function syncLockerPickups(input?: {
     .map((doc) => ({ id: doc.id, data: (doc.data() ?? {}) as HolderData }))
     .filter((o) => {
       if (!o.data.locker || typeof o.data.locker.lockId !== 'number') return false
-      return input?.onlyLockId === undefined || o.data.locker.lockId === input.onlyLockId
+      return input.onlyLockId === undefined || o.data.locker.lockId === input.onlyLockId
     })
     // R25 — הוותיקות ביותר ראשונות, וחותמת חסרה ממוינת כוותיקה ביותר. המיון
     // נעשה כאן ולא ב-Firestore בכוונה: `orderBy('lockerSyncCheckedAt')` משמיט
@@ -156,7 +165,11 @@ export async function syncLockerPickups(input?: {
       // «אין התאמה + קטוע» = **לא ידוע**, לעולם לא «הלקוח לא אסף»: הרשומות שנקראו
       // הן תת-קבוצה שרירותית (R2 קיים כי אין סדר מיון מתועד). הלוקר נשאר מוחזק,
       // החותמת כבר נכתבה, והריצה הבאה תמצא אותו ראשון.
-      if (!pickup) continue
+      if (!pickup) {
+        // קריאה חלקית שלא מצאה כלום אינה עובדה אלא ספק, והיא מסומנת ככזאת.
+        if (read.truncated && read.pagesRead > 0) out.partial += 1
+        continue
+      }
       await releaseLocker({
         orderId: order.id,
         by: 'pickup',
@@ -165,7 +178,7 @@ export async function syncLockerPickups(input?: {
         // (R37) משאירה את הקוד הנוכחי חי, ולכן הוא חייב להימחק או להירשם כחוב
         // כרגיל; `true` כאן היה משחרר לוקר שקוד חי עדיין פותח.
         codeAlreadyUsed: pickup.usedCurrentCode,
-        awaitDelete: input?.awaitDelete,
+        awaitDelete: input.awaitDelete,
       })
       out.released += 1
     } catch (error) {
