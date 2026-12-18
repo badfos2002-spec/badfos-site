@@ -37,6 +37,54 @@ type LockerAssignment = {
   customerName: string
 }
 
+/**
+ * TICKET-046D — one delete debt on one lock, from GET assignments (R62). `orderId`
+ * is what «נסה שוב למחוק» sends: the retry route checks `orderId` AND `lockId` and
+ * answers 400 without both. It is the same field the assignment rows already carry,
+ * and like them it carries no code and no passcodeId (§4).
+ */
+type PendingDelete = {
+  lockId: number
+  end: number
+  reason: string
+  orderId: string
+}
+
+/**
+ * TICKET-046D — settled in the contract (R56/R60) so that no UI commit invents a
+ * sentence the owner reads. R35 bans the token itself from the screen: whatever
+ * the route grows next reads as «תקלת סנכרון» and never as English debug text.
+ */
+const SYNC_WARNINGS: Record<string, string> = {
+  sync_failed: 'לא הצלחנו לבדוק מול המנעולים כרגע — הרשימה עשויה להיות לא מעודכנת',
+  sync_partial: 'לא הצלחנו לקרוא את כל ההיסטוריה של הלוקר — שחררו ידנית',
+}
+const UNKNOWN_SYNC_WARNING = 'תקלת סנכרון'
+/** R62 — our own record that the delete succeeded and only the cleanup write failed. */
+const CLEANUP_FAILED = 'cleanup_failed'
+
+/**
+ * R71 — the words follow the ACTION, not the record. On a live row the press
+ * deletes a code at the lock; on a settled row it clears our own bookkeeping.
+ * «הרישום לא נוקה» on a live row would hide the only thing the owner must know:
+ * that the code may still open the locker.
+ */
+const RETRY_WORDS = {
+  live: { busy: 'מוחק…', act: 'נסה שוב למחוק', failed: 'המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח' },
+  settled: { busy: 'מנקה…', act: 'נקה את הרישום', failed: 'לא הצלחנו לנקות את הרישום — נסו שוב' },
+} as const
+
+const wordsFor = (isLive: boolean) => (isLive ? RETRY_WORDS.live : RETRY_WORDS.settled)
+
+function syncWarningText(token: unknown): string | null {
+  if (typeof token !== 'string' || token.trim() === '') return null
+  // Own keys only, exactly as errorText guards below: a token like 'toString' would
+  // otherwise return an inherited function, which React renders as an empty box.
+  return Object.prototype.hasOwnProperty.call(SYNC_WARNINGS, token)
+    ? SYNC_WARNINGS[token]
+    : UNKNOWN_SYNC_WARNING
+}
+
 /** TICKET-036 — the client's own failure tokens, which carry no TTLock errcode. */
 const CLIENT_FAILURES: Record<string, string> = {
   non_json_response: 'TTLock החזיר תשובה לא תקינה',
@@ -112,42 +160,130 @@ function HolderLine({
   )
 }
 
+/**
+ * TICKET-046D — the stale-code line, for a locker that owes a delete.
+ *
+ * A locker owing a code is by definition FREE: `releaseLocker` deletes the whole
+ * `locker` field in the same patch that records the debt. So this sits BESIDE
+ * «פנוי» and not instead of it — free to let, and still openable by an old code,
+ * is the pair the owner is deciding on when they reassign.
+ *
+ * Two rows, two actions, two names (R66). A `cleanup_failed` debt is our own record
+ * that the delete succeeded and only the bookkeeping write failed, so its `end` is
+ * in the future while NO live code opens the locker: it must not claim validity,
+ * and its button cleans our record rather than retrying a delete that has nothing
+ * left to delete (R29.2 clears it locally, with no gateway call).
+ */
+function StaleCodeLine({
+  debts,
+  busy,
+  error,
+  onAct,
+}: {
+  debts: PendingDelete[]
+  busy: boolean
+  error?: string
+  onAct: (debt: PendingDelete) => void
+}) {
+  // R12/R15 — `end` is the truth about validity, and a lapsed code opens nothing,
+  // so a lapsed debt says nothing here. The next assign prunes it (R28).
+  const live = debts.filter((d) => d.end > Date.now() && d.reason !== CLEANUP_FAILED)
+  const settled = debts.filter((d) => d.end > Date.now() && d.reason === CLEANUP_FAILED)
+  const shown = live.length > 0 ? live : settled
+  if (shown.length === 0) return null
+  // The furthest end is the one that matters, the same definition the server uses
+  // for "which debt matters" (R29.3).
+  const debt = shown.reduce((a, b) => (b.end > a.end ? b : a), shown[0])
+  const isLive = live.length > 0
+  return (
+    <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+      <p className="break-words font-medium">
+        {isLive
+          ? `קוד ישן עדיין תקף עד ${formatWindowEnd(debt.end)}`
+          : 'הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה'}
+      </p>
+      <button
+        type="button"
+        onClick={() => onAct(debt)}
+        disabled={busy}
+        className="h-11 w-full rounded-lg border border-amber-300 bg-white px-4 text-sm font-semibold text-amber-900 disabled:opacity-60 sm:w-auto"
+      >
+        {busy ? wordsFor(isLive).busy : wordsFor(isLive).act}
+      </button>
+      {error && (
+        <p role="alert" className="break-words text-sm font-medium text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function AdminLockersPage() {
   const [locks, setLocks] = useState<LockSummary[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [assignments, setAssignments] = useState<Map<number, LockerAssignment> | null>(null)
   const [assignmentsError, setAssignmentsError] = useState<string | null>(null)
+  const [syncWarning, setSyncWarning] = useState<string | null>(null)
+  const [pendingDeletes, setPendingDeletes] = useState<PendingDelete[]>([])
+  const [debtState, setDebtState] = useState<Record<number, { busy?: boolean; error?: string }>>({})
   const [state, setState] = useState<Record<number, LockState>>({})
 
   useEffect(() => {
     let alive = true
-    ;(async () => {
+    // Resolves with the lockIds the page is showing — [] when the list could not be
+    // read, and then there are no cards to hang occupancy or a debt on.
+    const locksLoaded: Promise<number[]> = (async () => {
       try {
         const res = await adminFetch('/api/admin/ttlock/locks')
         const body = await res.json().catch(() => ({}))
-        if (!alive) return
+        if (!alive) return []
         if (!res.ok) {
           setLoadError(errorText(res.status, body))
           setLocks([])
-          return
+          return []
         }
-        setLocks(Array.isArray(body.locks) ? body.locks : [])
+        const loaded: LockSummary[] = Array.isArray(body.locks) ? body.locks : []
+        setLocks(loaded)
+        return loaded.map((lock) => lock.lockId)
       } catch {
         if (alive) {
           setLoadError('לא הצלחנו לטעון את רשימת המנעולים')
           setLocks([])
         }
+        return []
       }
     })()
-    ;(async () => {
+    ;(async (): Promise<void> => {
+      // TICKET-046D — the two requests were independent until now. The debt query
+      // is `array-contains-any` over the lockIds, and Firestore rejects an empty
+      // list, so the ids have to be known before this call goes out. The page is
+      // the right source for them and the sweep is not: R55 lets the sweep be
+      // SKIPPED entirely when the budget is short, and the debts would then stop
+      // being shown exactly when the page is busiest.
+      // The first paint does not change: the cards are built from `locks` alone and
+      // occupancy was always a layer that arrives after them.
+      const ids = await locksLoaded
+      if (!alive) return
+      // The call itself is NOT conditional on having locks: when the lock list
+      // fails this request still goes out and its alert is suppressed in favour of
+      // the list's — behaviour a reviewer pinned, so it cannot grow. What is
+      // conditional is only the parameter: Firestore rejects an empty
+      // `array-contains-any`, so with no locks to ask about the route is asked
+      // nothing about debts and answers without `pendingDeletes`.
+      const query = ids.length > 0 ? `?lockIds=${ids.join(',')}` : ''
       try {
-        const res = await adminFetch('/api/admin/ttlock/assignments')
+        const res = await adminFetch(`/api/admin/ttlock/assignments${query}`)
         const body = await res.json().catch(() => ({}))
         if (!alive) return
         if (!res.ok) {
           setAssignmentsError(errorText(res.status, body))
           return
         }
+        // A warning is advisory and never blocks the list: §5 — the owner still
+        // gets what is stored. An unknown token still says something in Hebrew.
+        setSyncWarning(syncWarningText(body.syncWarning))
+        setPendingDeletes(Array.isArray(body.pendingDeletes) ? body.pendingDeletes : [])
         // A 200 whose body carries no assignments array says nothing about occupancy.
         // Reading it as an empty list would mark every locker «פנוי» — the one mistake
         // here that costs a customer's parcel — so it stays unknown, like a failure.
@@ -169,6 +305,53 @@ export default function AdminLockersPage() {
   const stateFor = (lockId: number): LockState => state[lockId] ?? EMPTY
   const patch = (lockId: number, next: Partial<LockState>) =>
     setState((prev) => ({ ...prev, [lockId]: { ...(prev[lockId] ?? EMPTY), ...next } }))
+
+  /**
+   * The same route for both labels: R29 gives it three jobs and it picks by the
+   * debt's own state — a lapsed or `cleanup_failed` debt is cleared locally, and
+   * only a live one spends a gateway call. The label says which of those the owner
+   * is about to get; the decision itself stays on the server, in one place.
+   */
+  async function actOnDebt(debt: PendingDelete) {
+    setDebtState((prev) => ({ ...prev, [debt.lockId]: { busy: true } }))
+    try {
+      const res = await adminFetch('/api/admin/ttlock/locker-delete-retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: debt.orderId, lockId: debt.lockId }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setDebtState((prev) => ({
+          ...prev,
+          [debt.lockId]: { error: errorText(res.status, body) },
+        }))
+        return
+      }
+      // Only what the server says it cleared: an answer that did not clear leaves
+      // the line standing, because the code may still open the locker.
+      if (body?.cleared === true) {
+        // F3 — (lockId AND orderId). The retry clears ONE order's record for this
+        // lock, so dropping every row on the lock would take another order's row
+        // off the screen while the server still holds it: a row discarded on the
+        // screen's own authority, back on the next reload.
+        setPendingDeletes((prev) =>
+          prev.filter((d) => d.lockId !== debt.lockId || d.orderId !== debt.orderId)
+        )
+        setDebtState((prev) => ({ ...prev, [debt.lockId]: {} }))
+        return
+      }
+      setDebtState((prev) => ({
+        ...prev,
+        [debt.lockId]: { error: wordsFor(debt.reason !== CLEANUP_FAILED).failed },
+      }))
+    } catch {
+      setDebtState((prev) => ({
+        ...prev,
+        [debt.lockId]: { error: wordsFor(debt.reason !== CLEANUP_FAILED).failed },
+      }))
+    }
+  }
 
   async function generate(lock: LockSummary) {
     const current = stateFor(lock.lockId)
@@ -229,6 +412,15 @@ export default function AdminLockersPage() {
         </p>
       )}
 
+      {syncWarning && (
+        <p
+          role="status"
+          className="break-words rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900"
+        >
+          {syncWarning}
+        </p>
+      )}
+
       {locks === null && <p className="text-sm text-gray-500">טוען מנעולים…</p>}
 
       {locks !== null && locks.length === 0 && !loadError && (
@@ -252,6 +444,13 @@ export default function AdminLockersPage() {
                 </p>
                 <HolderLine lock={lock} assignments={assignments} />
               </div>
+
+              <StaleCodeLine
+                debts={pendingDeletes.filter((d) => d.lockId === lock.lockId)}
+                busy={debtState[lock.lockId]?.busy === true}
+                error={debtState[lock.lockId]?.error}
+                onAct={actOnDebt}
+              />
 
               <div className="space-y-3">
                 <div className="space-y-1">

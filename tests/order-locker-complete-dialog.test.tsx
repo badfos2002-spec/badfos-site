@@ -142,7 +142,10 @@ beforeEach(() => {
   h.adminFetch.mockReset()
   updateStatusMock.mockClear()
   updateStatusMock.mockResolvedValue(undefined as never)
-  routes({ release: res(200, { released: true }) })
+  // TICKET-046D — the route answers releaseLocker's whole outcome; a successful
+  // release whose delete also succeeded is {released, codeDeleted}. `{released: true}`
+  // alone is a shape it cannot produce.
+  routes({ release: res(200, { released: true, codeDeleted: true }) })
   vi.spyOn(window, 'alert').mockImplementation(() => {})
 })
 

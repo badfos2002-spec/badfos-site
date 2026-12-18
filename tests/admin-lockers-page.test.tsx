@@ -54,6 +54,9 @@ let locksResponse: () => Response
 let assignmentsResponse: () => Response | Promise<Response>
 /** Kept out of `posted` on purpose: the pilot's posted[0]/posted[1] indexes stay as they were. */
 let assignmentsCalls: Posted[]
+/** TICKET-046D — POST /api/admin/ttlock/locker-delete-retry, also out of `posted`. */
+let retryCalls: Posted[]
+let retryResponse: () => Response
 
 function stubFetch() {
   vi.stubGlobal(
@@ -67,6 +70,10 @@ function stubFetch() {
       if (String(url).includes('/api/admin/ttlock/assignments')) {
         assignmentsCalls.push({ url: String(url), body: {}, auth })
         return assignmentsResponse()
+      }
+      if (String(url).includes('/api/admin/ttlock/locker-delete-retry')) {
+        retryCalls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), auth })
+        return retryResponse()
       }
       if (String(url).includes('/api/admin/ttlock/passcode')) {
         posted.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), auth })
@@ -92,6 +99,8 @@ async function renderAndWait() {
 beforeEach(() => {
   posted = []
   assignmentsCalls = []
+  retryCalls = []
+  retryResponse = () => new Response(JSON.stringify({ cleared: true }))
   passcodeResponse = () => new Response(JSON.stringify(CODE))
   locksResponse = () => new Response(JSON.stringify({ locks: LOCKS }))
   assignmentsResponse = () => new Response(JSON.stringify({ assignments: [] }))
@@ -597,5 +606,395 @@ describe('the admin nav', () => {
     const end = layout.indexOf("from 'lucide-react'")
     expect(end).toBeGreaterThan(0)
     expect(layout.slice(0, end)).toMatch(/^\s*Lock,$/m)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-046D — the screen finally reads what the route already writes.
+// Two sync tokens (§7/R56/R60) and the amber «live code» line (R15/R62).
+// Fixtures are relative to Date.now() on purpose (R38): a fixed epoch `end`
+// is already in the past, and every assertion here turns on end > now.
+// ---------------------------------------------------------------------------
+
+const SYNC_FAILED_TEXT = 'לא הצלחנו לבדוק מול המנעולים כרגע — הרשימה עשויה להיות לא מעודכנת'
+const SYNC_PARTIAL_TEXT = 'לא הצלחנו לקרוא את כל ההיסטוריה של הלוקר — שחררו ידנית'
+
+/** A debt the owner must act on: the code was never deleted and still opens. */
+function liveDebt(lockId: number) {
+  return { lockId, end: Date.now() + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' }
+}
+
+/** A settled record on the same lock, owed by a DIFFERENT order. */
+function settledDebtOf(lockId: number, orderId: string, end = Date.now() + 3_600_000) {
+  return { lockId, end, reason: 'cleanup_failed', orderId }
+}
+
+/** The same formatter the screens use — the assertion is on what the owner reads. */
+function fmtEnd(end: number): string {
+  return new Date(end).toLocaleString('he-IL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+describe('/admin/lockers — the two sync warnings (TICKET-046D)', () => {
+  it('maps sync_failed to its settled Hebrew', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_failed' }))
+    await renderAndWait()
+
+    expect(await screen.findByText(SYNC_FAILED_TEXT)).toBeInTheDocument()
+  })
+
+  it('maps sync_partial to its settled Hebrew, which is a different sentence', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_partial' }))
+    await renderAndWait()
+
+    expect(await screen.findByText(SYNC_PARTIAL_TEXT)).toBeInTheDocument()
+    // Not the other one: two tokens that rendered the same sentence would make
+    // «history unreadable» and «locks unreachable» indistinguishable to the owner.
+    expect(screen.queryByText(SYNC_FAILED_TEXT)).toBeNull()
+  })
+
+  it('an unknown token renders «תקלת סנכרון» and never the token itself (R35)', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_something_new' }))
+    await renderAndWait()
+
+    expect(await screen.findByText('תקלת סנכרון')).toBeInTheDocument()
+    // The raw token is English debug text in a Hebrew admin screen, and R35 bans
+    // it outright: whatever the route grows next, the owner never reads a token.
+    expect(screen.queryByText(/sync_something_new/)).toBeNull()
+    expect(document.body.textContent).not.toContain('sync_something_new')
+  })
+
+  it('no syncWarning key at all means no warning — absence, not a falsy value', async () => {
+    assignmentsResponse = () => new Response(JSON.stringify({ assignments: [] }))
+    await renderAndWait()
+
+    expect(screen.queryByText(SYNC_FAILED_TEXT)).toBeNull()
+    expect(screen.queryByText(SYNC_PARTIAL_TEXT)).toBeNull()
+    expect(screen.queryByText('תקלת סנכרון')).toBeNull()
+  })
+})
+
+describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => {
+  it('shows «קוד ישן עדיין תקף עד» on the card of a lock that owes a live code', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    expect(await within(card(532_323)).findByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
+  })
+
+  it('shows it on a FREE locker — a locker owing a code is by definition unoccupied', async () => {
+    // NUMERIC_LOCKS, not LOCKS: «פנוי» is only ever rendered for a lock whose name
+    // IS a locker number (contract §2). With the pilot's «מנעול לוקר 1» names the
+    // line reads «לא משויך» instead, and this case would have gone red for a
+    // reason that has nothing to do with the debt.
+    locksResponse = () => new Response(JSON.stringify({ locks: NUMERIC_LOCKS }))
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(1001)] }))
+    render(<AdminLockersPage />)
+    await waitFor(() => card(1001))
+
+    const one = within(card(1001))
+    // Both at once: the locker is free to let AND a stale code still opens it.
+    // That pair is the whole decision the owner is making on this card.
+    expect(await one.findByText('פנוי')).toBeInTheDocument()
+    expect(one.getByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
+  })
+
+  it('a cleanup_failed debt never claims validity, because that code WAS deleted (R62)', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            {
+              lockId: 532_323,
+              end: Date.now() + 3_600_000,
+              reason: 'cleanup_failed',
+              orderId: 'o1',
+            },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    const one = within(card(532_323))
+    // The delete really did succeed there (locker-release.ts:274-277) and only our
+    // own cleanup write failed, so the end is in the future while NO live code
+    // opens the locker. Saying «עדיין תקף» here is a false claim on screen.
+    expect(one.queryByText(/עדיין תקף/)).toBeNull()
+    expect(
+      await one.findByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
+    // R66 — and the action is «נקה את הרישום», not «נסה שוב למחוק». R29 clears a
+    // cleanup_failed debt LOCALLY, with no gateway call at all, because we hold our
+    // own positive record that the delete succeeded. A button offering to retry a
+    // delete, on a row that says the code is already gone, contradicts itself in
+    // front of the owner — and there is nothing left on the lock to delete.
+    expect(await one.findByRole('button', { name: 'נקה את הרישום' })).toBeInTheDocument()
+    expect(one.queryByRole('button', { name: 'נסה שוב למחוק' })).toBeNull()
+  })
+
+  it('a live debt keeps «נסה שוב למחוק», because there a gateway call really is sent (R66)', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    const one = within(card(532_323))
+    // Two rows, two actions, two names: the same principle as R60's per-leg default.
+    // One label over both states would be a false sentence on one of them.
+    expect(await one.findByRole('button', { name: 'נסה שוב למחוק' })).toBeInTheDocument()
+    expect(one.queryByRole('button', { name: 'נקה את הרישום' })).toBeNull()
+  })
+
+  it('a lapsed debt shows nothing: end <= now opens no door', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            {
+              lockId: 532_323,
+              end: Date.now() - 1,
+              reason: 'ttlock_delete_failed',
+              orderId: 'o1',
+            },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    expect(within(card(532_323)).queryByText(/עדיין תקף/)).toBeNull()
+  })
+
+  it('the debt lands on its own lock only', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    expect(within(card(991_100)).queryByText(/עדיין תקף/)).toBeNull()
+    expect(within(card(773_300)).queryByText(/עדיין תקף/)).toBeNull()
+  })
+
+  it('asks the route only about the locks it is showing (array-contains-any needs them)', async () => {
+    await renderAndWait()
+
+    await waitFor(() => expect(assignmentsCalls.length).toBeGreaterThan(0))
+    const asked = new URL(assignmentsCalls[0].url, 'https://badfos.co.il')
+    const ids = (asked.searchParams.get('lockIds') ?? '').split(',').filter(Boolean)
+    expect(ids.sort()).toEqual(['532323', '773300', '991100'])
+  })
+})
+
+describe('/admin/lockers — live wins the ROW and the TIME (TICKET-046D)', () => {
+  it('shows the LIVE debt\'s end, not the longer-running settled record\'s', async () => {
+    // The sentence alone was pinned, the timestamp was not — and a hybrid that
+    // takes both kinds while leaving `isLive` on `live.length > 0` kept the live
+    // WORDING with the settled record's TIME, and stayed green. The owner would
+    // read a window that belongs to a code that is already gone.
+    const liveEnd = Date.now() + 3_600_000
+    const settledEnd = Date.now() + 7_200_000
+    // Guard: a fixture whose two ends format alike would make this vacuous.
+    expect(fmtEnd(liveEnd)).not.toBe(fmtEnd(settledEnd))
+
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { lockId: 532_323, end: liveEnd, reason: 'ttlock_delete_failed', orderId: 'o2' },
+            settledDebtOf(532_323, 'o1', settledEnd),
+          ],
+        })
+      )
+    await renderAndWait()
+
+    expect(
+      await within(card(532_323)).findByText(`קוד ישן עדיין תקף עד ${fmtEnd(liveEnd)}`)
+    ).toBeInTheDocument()
+    expect(within(card(532_323)).queryByText(new RegExp(fmtEnd(settledEnd)))).toBeNull()
+  })
+})
+
+describe('/admin/lockers — the words match the ACTION, not the record (R71)', () => {
+  /** A retry that never answers, so the in-flight wording can be read. */
+  const pending = () => new Promise(() => {}) as unknown as Response
+
+  it('says «מוחק…» while deleting a live code at the lock', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = pending
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    expect(await within(card(532_323)).findByText('מוחק…')).toBeInTheDocument()
+  })
+
+  it('says «מנקה…» while clearing a settled record', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({ assignments: [], pendingDeletes: [settledDebtOf(532_323, 'o1')] })
+      )
+    retryResponse = pending
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    expect(await within(card(532_323)).findByText('מנקה…')).toBeInTheDocument()
+  })
+
+  it('a failed DELETE says the code may still open — not that a record went uncleaned', async () => {
+    // The whole point of R71: on a live row the action is deleting a code at the
+    // lock, and «הרישום לא נוקה» hides the one thing the owner has to know.
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = () => new Response(JSON.stringify({ cleared: false, reason: 'ttlock_delete_failed' }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    expect(
+      await within(card(532_323)).findByText('המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח')
+    ).toBeInTheDocument()
+  })
+
+  it('a failed CLEAR says the record is still there', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({ assignments: [], pendingDeletes: [settledDebtOf(532_323, 'o1')] })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: false }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    expect(
+      await within(card(532_323)).findByText('לא הצלחנו לנקות את הרישום — נסו שוב')
+    ).toBeInTheDocument()
+  })
+})
+
+describe('/admin/lockers — one order\'s clear must not erase another\'s (TICKET-046D, F3)', () => {
+  it('leaves the other order\'s record standing after clearing this one', async () => {
+    // Reachable today: a `cleanup_failed` row does NOT block assignment
+    // (locker-release counts it settled), so one lock can carry order o2's LIVE
+    // debt beside order o1's settled record. Keyed on lockId alone, clearing the
+    // live one wipes BOTH from the screen — and o1's row comes back on reload,
+    // because the server never cleared it. The screen would be discarding a row
+    // on its own authority.
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { ...liveDebt(532_323), orderId: 'o2' },
+            settledDebtOf(532_323, 'o1'),
+          ],
+        })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: true }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+
+    // o1's record survives, and the row now speaks for IT.
+    expect(
+      await within(card(532_323)).findByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
+  })
+
+  it('clears only the row it acted on when both belong to the same order', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [liveDebt(532_323), settledDebtOf(991_100, 'o1')],
+        })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: true }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+
+    await waitFor(() =>
+      expect(within(card(532_323)).queryByText(/עדיין תקף/)).toBeNull()
+    )
+    expect(
+      within(card(991_100)).getByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
+  })
+})
+
+describe('/admin/lockers — the stale-code row actually acts (TICKET-046D)', () => {
+  it('«נסה שוב למחוק» posts orderId and lockId, which is all the retry route accepts', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    // The route checks both and answers 400 without them, so a button that posted
+    // anything else would be a control that cannot do what its label says.
+    expect(retryCalls[0].body).toEqual({ orderId: 'o1', lockId: 532_323 })
+  })
+
+  it('«נקה את הרישום» posts the same two fields — one route, three jobs (R29)', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            {
+              lockId: 532_323,
+              end: Date.now() + 3_600_000,
+              reason: 'cleanup_failed',
+              orderId: 'o7',
+            },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    expect(retryCalls[0].body).toEqual({ orderId: 'o7', lockId: 532_323 })
+  })
+
+  it('the row goes away only on cleared: true', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() =>
+      expect(within(card(532_323)).queryByText(/קוד ישן עדיין תקף עד/)).toBeNull()
+    )
+  })
+
+  it('an answer that did NOT clear leaves the warning standing — the code may still open', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = () => new Response(JSON.stringify({ cleared: false, reason: 'ttlock_error' }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    // Removing the line on a failed clear would tell the owner the locker is clean
+    // while a live code still opens it — the one mistake that costs a parcel.
+    expect(within(card(532_323)).getByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
   })
 })
