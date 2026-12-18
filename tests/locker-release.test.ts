@@ -1,0 +1,543 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { QueryDocumentSnapshot } from 'firebase-admin/firestore'
+import { createFakeOrdersDb } from './helpers/fake-orders-db'
+
+// TICKET-046 — lib/locker-release.ts. What these cases exist to stop:
+//  * A locker that reads as free in the admin while the previous customer's code
+//    still opens it. R9: the debt is written IN THE SAME transaction as the
+//    release and cleared only after a delete that succeeded — never the other way
+//    round, because a function that "never throws" and writes the debt afterwards
+//    is fail-open at exactly the point that must be fail-safe.
+//  * A release that fails because a gateway is offline (R7 — we do not yet know
+//    that deleteType=2 works on this lock at all): every case below is also run
+//    with a delete that always throws.
+//  * The code leaking: it reaches the pending entry, which the admin reads, and
+//    never a log line.
+//  * deletePasscode being called INSIDE a transaction — a 15s gateway call would
+//    hold document locks and the library retries a contended body.
+
+const h = vi.hoisted(() => {
+  class TTLockError extends Error {
+    errcode: number
+    errmsg: string
+    constructor(errcode: number, errmsg: string) {
+      super(`TTLock error ${errcode}: ${errmsg}`)
+      this.name = 'TTLockError'
+      this.errcode = errcode
+      this.errmsg = errmsg
+    }
+  }
+  return {
+    fake: null as unknown as ReturnType<typeof createFakeOrdersDb>,
+    deletePasscode: vi.fn(),
+    TTLockError,
+  }
+})
+
+vi.mock('@/lib/firebase-admin', () => ({
+  adminAuth: { verifyIdToken: vi.fn() },
+  adminSdkUnavailable: vi.fn(() => null),
+  get adminDb() {
+    return h.fake.db
+  },
+}))
+
+vi.mock('@/lib/ttlock', () => ({
+  deletePasscode: h.deletePasscode,
+  TTLockError: h.TTLockError,
+}))
+
+import {
+  releaseLocker,
+  retryPendingDelete,
+  pendingDebtQuery,
+  blockingPendingDelete,
+} from '@/lib/locker-release'
+
+const LOCK_A = 532323
+const LOCK_B = 532324
+
+/** The locker o1 holds in most cases. `end` is deliberately far in the future:
+ *  a stale code that still opens is the whole subject of this ticket. */
+const HELD = {
+  lockId: LOCK_A,
+  number: 1,
+  code: '0563456',
+  passcodeId: 777,
+  type: 'period' as const,
+  start: 1_764_000_000_000,
+  end: 1_764_021_600_000,
+  assignedAt: 1_764_000_000_000,
+}
+
+const HELD_B = { ...HELD, lockId: LOCK_B, number: 2, code: '9876543', passcodeId: 778 }
+
+/** A debt already on the order, for the OTHER locker — R3's "an order can owe two". */
+const OLD_DEBT = {
+  lockId: LOCK_B,
+  number: 2,
+  code: '1112223',
+  passcodeId: 701,
+  end: 1_764_030_000_000,
+  lastTriedAt: 1_764_000_000_000,
+  reason: 'delete_pending',
+}
+
+function seed() {
+  return {
+    orders: {
+      o1: {
+        orderNumber: 1001,
+        status: 'paid',
+        customer: { firstName: 'דני', lastName: 'כהן', email: 'd@example.com', phone: '0500000001' },
+        shipping: { method: 'pickup', cost: 0 },
+      },
+      o2: {
+        orderNumber: 1002,
+        status: 'paid',
+        customer: { firstName: 'רות', lastName: 'לוי', email: 'r@example.com', phone: '0500000002' },
+        shipping: { method: 'pickup', cost: 0 },
+      },
+    },
+  }
+}
+
+/** Patch a seeded order WITHOUT going through update(), so the change does not
+ *  show up in `writes` and "the function wrote nothing" stays a real assertion. */
+function patchOrder(id: string, patch: Record<string, unknown>) {
+  h.fake.orders().set(id, { ...(h.fake.order(id) ?? {}), ...patch })
+}
+
+type TxFn = (t: unknown) => Promise<unknown>
+
+/** Replaces runTransaction, keeping the real one reachable. */
+function wrapTransactions(impl: (real: (fn: TxFn) => Promise<unknown>, fn: TxFn) => Promise<unknown>) {
+  const real = h.fake.db.runTransaction as unknown as (fn: TxFn) => Promise<unknown>
+  vi.spyOn(h.fake.db as unknown as { runTransaction: unknown }, 'runTransaction').mockImplementation(
+    ((fn: TxFn) => impl(real, fn)) as never
+  )
+}
+
+function docOf(id: string) {
+  return {
+    id,
+    data: () => h.fake.order(id),
+  } as unknown as QueryDocumentSnapshot
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  h.fake = createFakeOrdersDb(seed())
+  h.deletePasscode.mockReset()
+  h.deletePasscode.mockResolvedValue(undefined)
+})
+
+// --- 1. the happy path: released, deleted, and no debt left behind ---------
+
+describe('releaseLocker — the delete succeeds', () => {
+  it('frees the locker and leaves no debt behind', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: true })
+    const order = h.fake.order('o1')
+    expect(order?.locker).toBeUndefined()
+    expect(order?.lockerReleasedAt).toEqual(expect.any(Number))
+    expect(order?.releasedBy).toBe('admin')
+    expect(order?.lockerPendingDeletes).toEqual([])
+    expect(order?.lockerPendingLockIds).toEqual([])
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
+  })
+
+  // R9 — the invariant. The debt is not "never written"; it is written in the
+  // release transaction and cleared afterwards. If the process dies here, the
+  // document already says the locker owes a live code.
+  it('has already written the debt before the delete is attempted', async () => {
+    patchOrder('o1', { locker: HELD })
+    let atDeleteTime: Record<string, unknown> | undefined
+    h.deletePasscode.mockImplementation(async () => {
+      atDeleteTime = h.fake.order('o1')
+    })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(atDeleteTime?.locker).toBeUndefined()
+    expect(atDeleteTime?.lockerPendingDeletes).toEqual([
+      {
+        lockId: LOCK_A,
+        number: 1,
+        code: '0563456',
+        passcodeId: 777,
+        end: HELD.end,
+        lastTriedAt: expect.any(Number),
+        reason: 'delete_pending',
+      },
+    ])
+    expect(atDeleteTime?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
+  it('calls the lock outside the transaction, never inside one', async () => {
+    patchOrder('o1', { locker: HELD })
+    let txDepth = 0
+    let calledInsideATransaction = false
+    wrapTransactions(async (real, fn) => {
+      txDepth++
+      try {
+        return await real(fn)
+      } finally {
+        txDepth--
+      }
+    })
+    h.deletePasscode.mockImplementation(async () => {
+      if (txDepth > 0) calledInsideATransaction = true
+    })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(calledInsideATransaction).toBe(false)
+  })
+})
+
+// --- 2. R7: the release must work when the delete cannot ------------------
+
+describe.each([
+  ['a TTLockError', new h.TTLockError(-3003, 'lock is busy'), '-3003'],
+  ['a plain Error', new Error('socket hang up'), 'ttlock_delete_failed'],
+  ['a thrown string', 'kaboom', 'ttlock_delete_failed'],
+])('releaseLocker — the delete fails with %s', (_label, thrown, reason) => {
+  beforeEach(() => {
+    h.deletePasscode.mockRejectedValue(thrown)
+  })
+
+  it('still releases the locker', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({
+      released: true,
+      codeDeleted: false,
+      reason,
+      pendingUntil: HELD.end,
+    })
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+    expect(h.fake.order('o1')?.lockerReleasedAt).toEqual(expect.any(Number))
+  })
+
+  // §4 step 5 — the debt is already stored; the failure only overwrites the
+  // placeholder reason with the real one. That errcode is the evidence that
+  // decides whether deleteType=2 works on this lock at all (R7).
+  it('keeps the debt and records the real reason on it', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    const order = h.fake.order('o1')
+    expect(order?.lockerPendingDeletes).toEqual([
+      {
+        lockId: LOCK_A,
+        number: 1,
+        code: '0563456',
+        passcodeId: 777,
+        end: HELD.end,
+        lastTriedAt: expect.any(Number),
+        reason,
+      },
+    ])
+    expect(order?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
+  // Best-effort: the debt's EXISTENCE does not depend on this write (R9), so a
+  // failure here costs the diagnosis and nothing else.
+  it('still owes the debt when recording the reason fails', async () => {
+    patchOrder('o1', { locker: HELD })
+    let calls = 0
+    wrapTransactions(async (real, fn) => {
+      calls++
+      if (calls === 1) return real(fn)
+      throw new Error('firestore unavailable')
+    })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: false, reason, pendingUntil: HELD.end })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ lockId: LOCK_A, passcodeId: 777, reason: 'delete_pending' }),
+    ])
+  })
+})
+
+// --- 3. R5: the one exception to the debt ---------------------------------
+
+describe('releaseLocker — codeAlreadyUsed', () => {
+  it('a spent one-time code owes nothing and is not deleted', async () => {
+    patchOrder('o1', { locker: { ...HELD, type: 'one_time' } })
+
+    const outcome = await releaseLocker({
+      orderId: 'o1',
+      by: 'pickup',
+      pickedUpAt: 1_764_010_000_000,
+      codeAlreadyUsed: true,
+    })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: false, reason: 'code_already_used' })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    const order = h.fake.order('o1')
+    expect(order?.locker).toBeUndefined()
+    expect(order?.lockerPendingDeletes ?? []).toEqual([])
+    expect(order?.lockerPendingLockIds ?? []).toEqual([])
+  })
+
+  // A used PERIOD code still opens the lock until `end` — "it was used" is only
+  // evidence for a one-time code, which is spent by being used (R5).
+  it('a used period code still owes a debt and is still deleted', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'pickup', codeAlreadyUsed: true })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: true })
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
+  })
+})
+
+// --- 4. what a pickup release stamps, and what it must not touch ----------
+
+describe('releaseLocker — a pickup', () => {
+  it('stamps pickedUpAt and releasedBy, and does not touch status', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    await releaseLocker({ orderId: 'o1', by: 'pickup', pickedUpAt: 1_764_010_000_000 })
+
+    const order = h.fake.order('o1')
+    expect(order?.pickedUpAt).toBe(1_764_010_000_000)
+    expect(order?.releasedBy).toBe('pickup')
+    // TICKET-046 §4 — the owner moves the order to «הושלם» himself.
+    expect(order?.status).toBe('paid')
+    expect(h.fake.writes.every((w) => !('status' in w.patch))).toBe(true)
+  })
+
+  it('an admin release stamps no pickedUpAt', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin', pickedUpAt: 1_764_010_000_000 })
+
+    expect(h.fake.order('o1')?.pickedUpAt).toBeUndefined()
+  })
+})
+
+// --- 5. nothing to release, and the passcode guard ------------------------
+
+describe('releaseLocker — nothing is written', () => {
+  it('an order that holds no locker writes nothing and is not an error', async () => {
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: false, codeDeleted: false })
+    expect(h.fake.writes).toEqual([])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+  })
+
+  it('an unknown order writes nothing and is not an error', async () => {
+    const outcome = await releaseLocker({ orderId: 'nope', by: 'admin' })
+
+    expect(outcome).toEqual({ released: false, codeDeleted: false })
+    expect(h.fake.writes).toEqual([])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+  })
+
+  // The locker was released and re-assigned while this call was in flight: the
+  // passcode we were about to delete is a DIFFERENT customer's live code.
+  it('aborts when the locker changed between the read and the transaction', async () => {
+    patchOrder('o1', { locker: HELD })
+    wrapTransactions(async (real, fn) => {
+      patchOrder('o1', { locker: { ...HELD, passcodeId: 999, code: '0000000' } })
+      return real(fn)
+    })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: false, codeDeleted: false })
+    expect(h.fake.writes).toEqual([])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.order('o1')?.locker).toEqual({ ...HELD, passcodeId: 999, code: '0000000' })
+  })
+})
+
+// --- 6. R3: a second debt appends, it does not overwrite -------------------
+
+describe('releaseLocker — a second debt', () => {
+  it('appends to the debt the order already owes on another locker', async () => {
+    patchOrder('o1', { locker: HELD, lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    const order = h.fake.order('o1')
+    expect(order?.lockerPendingDeletes).toEqual([
+      OLD_DEBT,
+      expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
+    ])
+    expect(order?.lockerPendingLockIds).toEqual([LOCK_B, LOCK_A])
+  })
+
+  it('clears only its own entry when the delete succeeds', async () => {
+    patchOrder('o1', { locker: HELD, lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([OLD_DEBT])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_B])
+  })
+})
+
+// --- 7. the accepted cost of R9: a cleanup that fails ---------------------
+
+describe('releaseLocker — the cleanup fails after a successful delete', () => {
+  it('retries the cleanup three times, then keeps the debt and still reports the delete', async () => {
+    patchOrder('o1', { locker: HELD })
+    let calls = 0
+    wrapTransactions(async (real, fn) => {
+      calls++
+      if (calls === 1) return real(fn)
+      throw new Error('firestore unavailable')
+    })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    // The delete really did succeed — the answer does not lie about it.
+    expect(outcome).toEqual({ released: true, codeDeleted: true })
+    expect(calls).toBe(4)
+    expect(h.deletePasscode).toHaveBeenCalledTimes(1)
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
+    ])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
+  it('a cleanup that succeeds on the second attempt leaves no debt', async () => {
+    patchOrder('o1', { locker: HELD })
+    let calls = 0
+    wrapTransactions(async (real, fn) => {
+      calls++
+      if (calls === 2) throw new Error('contention')
+      return real(fn)
+    })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: true })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([])
+  })
+})
+
+// --- 8. blockingPendingDelete — one decision, used in two places -----------
+
+describe('blockingPendingDelete', () => {
+  const NOW = 1_764_020_000_000
+
+  it('blocks while the stale code still opens the lock', () => {
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: NOW + 1 }] })
+
+    const blocking = blockingPendingDelete([docOf('o1')], LOCK_A, NOW)
+
+    expect(blocking?.pending.lockId).toBe(LOCK_A)
+    expect(blocking?.orderNumber).toBe(1001)
+  })
+
+  // The block lifts by itself: past `end` the code no longer opens the lock.
+  it('returns null once end has passed', () => {
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: NOW }] })
+
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+  })
+
+  it('ignores an entry for another lock', () => {
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_B, end: NOW + 1 }] })
+
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+  })
+
+  it('picks the entry that blocks longest when an order owes the lock twice', () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: NOW + 1 },
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 702, end: NOW + 5_000 },
+      ],
+    })
+
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)?.pending.passcodeId).toBe(702)
+  })
+
+  it('no documents and no entries mean no block', () => {
+    expect(blockingPendingDelete([], LOCK_A, NOW)).toBeNull()
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+  })
+})
+
+// --- 9. pendingDebtQuery — array-contains, because R3 ----------------------
+
+describe('pendingDebtQuery', () => {
+  it('finds exactly the orders that owe a code on that lock', async () => {
+    patchOrder('o1', { lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
+    patchOrder('o2', { lockerPendingLockIds: [LOCK_A, LOCK_B] })
+
+    const forA = await pendingDebtQuery(LOCK_A).get()
+    const forB = await pendingDebtQuery(LOCK_B).get()
+
+    expect(forA.docs.map((d) => d.id)).toEqual(['o2'])
+    expect(forB.docs.map((d) => d.id).sort()).toEqual(['o1', 'o2'])
+  })
+})
+
+// --- 10. retryPendingDelete — «נסה שוב למחוק» -----------------------------
+
+describe('retryPendingDelete', () => {
+  it('clears the entry and its id when the delete succeeds, leaving the other alone', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [OLD_DEBT, { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, code: '0563456' }],
+      lockerPendingLockIds: [LOCK_B, LOCK_A],
+    })
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: true })
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([OLD_DEBT])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_B])
+  })
+
+  it('leaves the debt and returns a reason when the delete fails', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777 }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: '-3003' })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
+    ])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
+  it('does not touch the lock when the order owes nothing on it', async () => {
+    patchOrder('o1', { lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: 'no_pending_delete' })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('an unknown order is not an error', async () => {
+    const result = await retryPendingDelete({ orderId: 'nope', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: 'no_pending_delete' })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  })
+})
