@@ -545,3 +545,95 @@ describe('listUnlockRecords', () => {
     expect(String(err?.message)).not.toContain(RECORD.keyboardPwd)
   })
 })
+
+/**
+ * R21 — a delete that reads as a success wipes a real debt, which is the exact
+ * fail-open R9 exists to prevent, reached through another door. `unwrap` treats a
+ * JSON body with no `errcode` as success (`Number(body?.errcode ?? 0)`), so an
+ * intermediary's page or a truncated answer with HTTP 200 would answer "deleted"
+ * while the customer's code still opens the locker. The check lives inside
+ * deletePasscode and `unwrap` is left alone, so the pilot's 61 tests are untouched.
+ * The precedent is createPasscode, which already refuses an errcode-0 answer that
+ * carries no usable code (malformed_passcode_response).
+ */
+describe('deletePasscode — R21: the documented success envelope must actually be there', () => {
+  const LOCK_ID = 532323
+  const PASSCODE_ID = 10236
+
+  it.each([
+    ['the body is an empty object', {}],
+    ['the body carries other keys but no errcode', { x: 1 }],
+    ['the body is a truncated answer with only errmsg', { errmsg: 'none' }],
+    // Number(null ?? 0) is 0, so unwrap waves this through as a success.
+    ['errcode is null', { errcode: null }],
+  ])('throws malformed_delete_response when %s', async (_label, payload) => {
+    mockFetch([LOGIN_OK, payload])
+    const { deletePasscode, TTLockError } = await load()
+
+    const err = await deletePasscode({ lockId: LOCK_ID, passcodeId: PASSCODE_ID }).then(
+      () => null,
+      (e) => e
+    )
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(0)
+    expect(err.errmsg).toBe('malformed_delete_response')
+  })
+
+  /**
+   * A non-numeric errcode never reaches the R21 check: the pilot's `unwrap`
+   * already refuses it, because Number('ok') is NaN and NaN !== 0. Asserted here
+   * so the two guards are not confused for one — what matters either way is that
+   * the call does not resolve.
+   */
+  it('a non-numeric errcode is already refused by the pilot — it throws, it does not resolve', async () => {
+    mockFetch([LOGIN_OK, { errcode: 'ok', errmsg: 'none' }])
+    const { deletePasscode, TTLockError } = await load()
+
+    const err = await deletePasscode({ lockId: LOCK_ID, passcodeId: PASSCODE_ID }).then(
+      () => null,
+      (e) => e
+    )
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBeNaN()
+  })
+
+  /**
+   * Decision, stated because R21 asks for it: a numeric STRING "0" counts as the
+   * envelope. R21 requires the documented envelope to be present, not to arrive in
+   * a particular JSON type — and this is the pilot's own rule, not a new one:
+   * finiteNumber is documented "A number or a numeric string", and createPasscode
+   * already accepts a numeric-string keyboardPwdId. Rejecting "0" would turn a
+   * delete that really happened into a false pending debt, blocking that locker
+   * until the code's `end` (R6's accepted cost) for nothing but a quoted zero.
+   */
+  it('accepts a numeric-string errcode "0" — R21 is about presence, not JSON type', async () => {
+    mockFetch([LOGIN_OK, { errcode: '0', errmsg: 'none' }])
+    const { deletePasscode } = await load()
+
+    await expect(
+      deletePasscode({ lockId: LOCK_ID, passcodeId: PASSCODE_ID })
+    ).resolves.toBeUndefined()
+  })
+
+  it('a real errcode still wins — the R21 check never masks a reported failure', async () => {
+    mockFetch([LOGIN_OK, { errcode: -3, errmsg: 'Invalid Parameter' }])
+    const { deletePasscode, TTLockError } = await load()
+
+    const err = await deletePasscode({ lockId: LOCK_ID, passcodeId: PASSCODE_ID }).then(
+      () => null,
+      (e) => e
+    )
+    expect(err).toBeInstanceOf(TTLockError)
+    expect(err.errcode).toBe(-3)
+    expect(err.errmsg).toBe('Invalid Parameter')
+  })
+
+  it('listUnlockRecords is not affected — its answer carries list, not an errcode', async () => {
+    // The lockRecord/list example in the doc has no errcode at all (CONTRACT §0),
+    // so requiring one there would break every real read.
+    mockFetch([LOGIN_OK, { list: [], pages: 1 }])
+    const { listUnlockRecords } = await load()
+
+    await expect(listUnlockRecords({ lockId: LOCK_ID, since: 1 })).resolves.toEqual([])
+  })
+})
