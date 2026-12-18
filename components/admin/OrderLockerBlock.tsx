@@ -27,6 +27,28 @@ const CLIENT_FAILURES: Record<string, string> = {
 
 const HOURS_RANGE_ERROR = 'שעות תוקף: בין 1 ל-168'
 
+/**
+ * TICKET-048B — the window «קוד חדש» offers by default, and the value a one-time
+ * renewal always carries. One constant, because the two must never drift: the route
+ * validates `hours` for a one-time code and then ignores it, so the dialog sends
+ * something always-valid instead of explaining a 400 the owner cannot act on.
+ */
+const DEFAULT_RENEW_HOURS = 72
+
+/**
+ * TICKET-048B — **past tense, and that is the point.** Two earlier wordings were
+ * withdrawn because reality overtook them, both of the same class:
+ *  - «שורת המחיקה תופיע אחרי רענון» promised the future, and the orders page carries
+ *    a LIVE snapshot (`lib/db.ts:298` → `setOrders(updatedOrders)`), so the amber row
+ *    arrives by itself — beside a sentence saying it had not.
+ *  - «הקוד הישן עדיין לא נמחק» claimed the present, and expires inside this very
+ *    card: «נסה שוב למחוק» succeeds, the row clears, and the sentence still says
+ *    «עדיין לא».
+ * Reported as evidence about THIS call, it cannot go stale, and the row below it
+ * stays the document's claim (R62). Do not "freshen" this into the present tense.
+ */
+const RENEW_PENDING_NOTICE = 'מחיקת הקוד הישן לא הצליחה במהלך החידוש'
+
 type ErrorBody = { error?: string; errcode?: number; errmsg?: string; orderNumber?: number }
 
 /**
@@ -53,6 +75,18 @@ export function lockerErrorText(status: number, body: ErrorBody): string {
   if (body?.error === 'unknown_lock') return 'המנעול לא נמצא בחשבון'
   if (body?.error === 'lock_not_numeric') return 'שם המנעול ב-TTLock אינו מספר — אי אפשר לשייך אותו להזמנה'
   if (body?.error === 'order_not_found') return 'ההזמנה לא נמצאה'
+  // TICKET-048B — «קוד חדש» (F3). Into THIS map and not a renew-private one: one
+  // token, one sentence, across the whole card. `bad_params` and `order_not_found`
+  // above already serve renew unchanged — a shared string that shipped is not
+  // reworded for a nicer phrasing.
+  // `order_has_no_locker` is NOT the existing `order_has_locker`: that one refuses
+  // an assign because a locker is held, this one refuses a renew because none is.
+  if (body?.error === 'order_has_no_locker') return 'ההזמנה כבר לא מחזיקה לוקר — רענן את הדף'
+  if (body?.error === 'passcode_mismatch') return 'הקוד שעל המסך כבר לא העדכני — רענן את הדף ונסה שוב'
+  if (body?.error === 'locker_code_pending') return 'יש קוד שממתין למחיקה על המנעול הזה — נסה שוב בעוד רגע'
+  if (body?.error === 'locker_code_pending_unverified')
+    return 'מחיקת הקוד הקודם עדיין לא אומתה — נסה שוב בעוד רגע'
+  if (body?.error === 'create_failed') return 'המנעול לא ענה — נסה שוב'
   return `השרת החזיר שגיאה (${status})`
 }
 
@@ -187,6 +221,18 @@ function DebtLine({ order }: { order: Order }) {
   const debt = shown.reduce((a, b) => (b.end > a.end ? b : a), shown[0])
   const isLive = live.length > 0
   const words = isLive ? RETRY_WORDS.live : RETRY_WORDS.settled
+  /**
+   * TICKET-048B / F4 — **about THIS debt, not about this order.** Until 048A a debt
+   * row could only exist on a RELEASED order, so «הלוקר שוחרר» was always true.
+   * `renewLockerCode` now appends a live debt for the old code to the very order
+   * that KEEPS the locker, and the released wording became a false claim there.
+   *
+   * Per-debt, because one card can owe on both: the row renders a single debt (the
+   * furthest `end`), so asking «does this order owe anything on the lock it holds?»
+   * would print this sentence over the other debt. And it needs no «is there a
+   * locker» guard — with no `locker`, the comparison is already false (R70).
+   */
+  const onHeldLock = debt.lockId === order.locker?.lockId
 
   async function clearDebt() {
     setBusy(true)
@@ -218,7 +264,9 @@ function DebtLine({ order }: { order: Order }) {
     <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
       <p className="text-sm font-medium text-amber-900">
         {isLive
-          ? `הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד ${formatWindowEnd(debt.end)}`
+          ? onHeldLock
+            ? `הקוד הקודם לא נמחק מהמנעול ועדיין תקף עד ${formatWindowEnd(debt.end)}`
+            : `הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד ${formatWindowEnd(debt.end)}`
           : 'הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה'}
       </p>
       <button
@@ -253,6 +301,19 @@ export default function OrderLockerBlock({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmingRelease, setConfirmingRelease] = useState(false)
+  // TICKET-048B — «קוד חדש». `renewFor` is the passcodeId CAPTURED when the dialog
+  // opened, and it is the whole point of R75: the server compares it and refuses if
+  // the card is stale. Re-reading `locker.passcodeId` at confirm time would send
+  // whatever the card holds by then and the staleness check would protect nothing.
+  const [confirmingRenew, setConfirmingRenew] = useState(false)
+  const [renewFor, setRenewFor] = useState<number | null>(null)
+  const [renewType, setRenewType] = useState<PasscodeType>('period')
+  const [renewHours, setRenewHours] = useState(DEFAULT_RENEW_HOURS)
+  // F6 — the notice is pinned to the passcodeId it was reported for. It describes one
+  // renewal, so it must not survive the card moving on to another code: «release,
+  // then assign» would otherwise put it beside a brand-new assignment. Identity only
+  // — the tense already takes care of time.
+  const [renewNoticeFor, setRenewNoticeFor] = useState<number | null>(null)
 
   // הטעינה מתבקשת רק כשהכרטיס הזה באמת צריך רשימה. העמוד אחראי לכך שתהיה
   // קריאה אחת בלבד (ref guard), גם כשכמה כרטיסים פתוחים.
@@ -309,6 +370,77 @@ export default function OrderLockerBlock({
     }
   }
 
+  function openRenew(current: number) {
+    setRenewFor(current)
+    setRenewType('period')
+    setRenewHours(DEFAULT_RENEW_HOURS)
+    setError(null)
+    setRenewNoticeFor(null)
+    setConfirmingRenew(true)
+  }
+
+  async function renew() {
+    if (renewFor === null) return
+    // F7 — a one-time code's window is fixed by the document, so the field's value is
+    // irrelevant to it and the request carries the default. That removes the 400
+    // instead of explaining it: a value typed while «לתקופה» was selected would
+    // otherwise ride along into a one-time renewal and be refused by the route, on a
+    // field the dialog has disabled. «לתקופה» still sends and still validates.
+    const hours = renewType === 'one_time' ? DEFAULT_RENEW_HOURS : renewHours
+    if (!(hours >= 1 && hours <= 168)) {
+      setError(HOURS_RANGE_ERROR)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    setRenewNoticeFor(null)
+    try {
+      const res = await adminFetch('/api/admin/ttlock/renew', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: order.id,
+          expectedPasscodeId: renewFor,
+          type: renewType,
+          hours,
+        }),
+      })
+      const body = await res.json().catch(() => ({}))
+      setBusy(false)
+      if (!res.ok) {
+        setError(lockerErrorText(res.status, body))
+        return
+      }
+      // Same guard as `assign`: a 200 without a usable code must never look like a
+      // code that works — that is what made a failed call look fine in the pilot.
+      const renewed = body?.locker as OrderLocker | undefined
+      if (
+        !renewed ||
+        typeof renewed.code !== 'string' ||
+        renewed.code.trim() === '' ||
+        typeof renewed.number !== 'number'
+      ) {
+        setError(CLIENT_FAILURES.malformed_passcode_response)
+        return
+      }
+      setConfirmingRenew(false)
+      // B2 — `onLockerChange` carries the locker alone, so this card's
+      // `lockerPendingDeletes` is NOT refreshed by this call and the amber row for
+      // the code we just failed to delete appears only after a reload. The gap is
+      // SAID rather than closed by reading `oldCode` into the row: a response is
+      // evidence about this call, never a durable state (R62). The cost is a delay
+      // in «נסה שוב למחוק», not in safety — the sync settles the debt without the
+      // screen.
+      if (body?.oldCode === 'pending') {
+        setRenewNoticeFor(renewed.passcodeId)
+      }
+      onLockerChange(order.id, renewed)
+    } catch {
+      setBusy(false)
+      setError('לא הצלחנו ליצור קוד חדש')
+    }
+  }
+
   async function release() {
     setBusy(true)
     setError(null)
@@ -338,14 +470,33 @@ export default function OrderLockerBlock({
               </span>
               <CopyFieldButton value={locker.code} field="קוד לוקר" />
             </div>
-            <p className="text-sm text-gray-600">
-              {/* R3 (חוזה §8) — הכרטיס נקרא גם יומיים אחרי השיוך, ולכן הוא נוקב
-                  ב-end השמור. «בתוך 6 שעות מעכשיו» של עמוד הלוקרים נכון שם, כי
-                  הקוד נוצר מול העיניים, ושקר כאן. */}
-              {locker.type === 'one_time'
-                ? `קוד חד-פעמי — לשימוש אחד, עד ${formatWindowEnd(locker.end)}`
-                : `תקף עד ${formatWindowEnd(locker.end)}`}
-            </p>
+            {locker.end <= Date.now() ? (
+              /* TICKET-048B — «הקוד פג» is NOT «אין קוד»: the parcel is still inside
+                 and the order still holds the locker, so nothing here may read as
+                 free. The validity paragraph below is not mounted at all — «תקף עד
+                 <עבר>» claims validity for a code that opens nothing, which is the
+                 same wording serving two states (R66). Nothing actionable is lost by
+                 omitting it: after a lapse the next step is «קוד חדש» whether the
+                 code was one-time or periodic, so no new Hebrew is invented (R35). */
+              <p className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                {`הקוד פג ב-${formatWindowEnd(locker.end)} — ההזמנה עדיין בלוקר ${locker.number}`}
+              </p>
+            ) : (
+              <p className="text-sm text-gray-600">
+                {/* R3 (חוזה §8) — הכרטיס נקרא גם יומיים אחרי השיוך, ולכן הוא נוקב
+                    ב-end השמור. «בתוך 6 שעות מעכשיו» של עמוד הלוקרים נכון שם, כי
+                    הקוד נוצר מול העיניים, ושקר כאן. */}
+                {locker.type === 'one_time'
+                  ? `קוד חד-פעמי — לשימוש אחד, עד ${formatWindowEnd(locker.end)}`
+                  : `תקף עד ${formatWindowEnd(locker.end)}`}
+              </p>
+            )}
+
+            {/* TICKET-048B / B2 — a momentary confirmation beside the new code, never
+                a durable row: the amber row is the document's claim (R62). */}
+            {renewNoticeFor === locker.passcodeId && (
+              <p className="break-words text-sm font-medium text-amber-900">{RENEW_PENDING_NOTICE}</p>
+            )}
 
             {/* TICKET-046D — §7/R43: the WhatsApp leg may claim ONLY that the template
                 went out. The template carries no code; the customer gets it after they
@@ -394,14 +545,81 @@ export default function OrderLockerBlock({
                   </button>
                 </div>
               </div>
+            ) : confirmingRenew ? (
+              <div className="space-y-2 rounded-lg border border-gray-300 bg-gray-50 p-3">
+                <p className="break-words text-sm font-medium">
+                  {`קוד חדש ללוקר ${locker.number}? ההזמנה נשארת באותו לוקר.`}
+                </p>
+                <div className="space-y-1">
+                  <label htmlFor={`renew-type-${order.id}`} className="block text-sm font-medium">
+                    סוג קוד
+                  </label>
+                  <select
+                    id={`renew-type-${order.id}`}
+                    value={renewType}
+                    onChange={(e) => setRenewType(e.target.value as PasscodeType)}
+                    className={FIELD}
+                  >
+                    <option value="one_time">חד-פעמי</option>
+                    <option value="period">לתקופה</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`renew-hours-${order.id}`} className="block text-sm font-medium">
+                    שעות תוקף
+                  </label>
+                  <input
+                    id={`renew-hours-${order.id}`}
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={renewHours}
+                    disabled={renewType === 'one_time'}
+                    onChange={(e) => setRenewHours(Number(e.target.value))}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-base disabled:bg-gray-100 disabled:text-gray-400"
+                  />
+                  {renewType === 'one_time' && (
+                    <p className="text-xs text-gray-500">בקוד חד-פעמי התוקף קבוע ולא תלוי בשדה הזה.</p>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={renew}
+                    disabled={busy}
+                    className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60 sm:flex-1"
+                  >
+                    {busy ? 'יוצר קוד…' : 'צור קוד חדש ושלח ללקוח'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingRenew(false)}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+                  >
+                    ביטול
+                  </button>
+                </div>
+              </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmingRelease(true)}
-                className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium"
-              >
-                שחרר לוקר
-              </button>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                {/* «קוד חדש» is the way OUT of a lapsed code, so it sits beside
+                    «שחרר לוקר» and not instead of it: releasing is still available,
+                    and nothing is released automatically on expiry. */}
+                <button
+                  type="button"
+                  onClick={() => openRenew(locker.passcodeId)}
+                  className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+                >
+                  קוד חדש
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingRelease(true)}
+                  className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+                >
+                  שחרר לוקר
+                </button>
+              </div>
             )}
           </>
         ) : (
