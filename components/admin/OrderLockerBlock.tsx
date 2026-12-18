@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { adminFetch } from '@/lib/admin-fetch'
 import { lockerNumberFromName } from '@/lib/lockers'
 import CopyFieldButton from '@/components/admin/CopyFieldButton'
-import type { Order, OrderLocker } from '@/lib/types'
+import type { LockerNotify, Order, OrderLocker } from '@/lib/types'
 import type { LockSummary, PasscodeType } from '@/lib/ttlock'
 
 // TICKET-045B — בלוק «לוקר» בכרטיס ההזמנה המורחב. כל הבלוק יושב כאן, והעמוד
@@ -48,6 +48,30 @@ const DEFAULT_RENEW_HOURS = 72
  * stays the document's claim (R62). Do not "freshen" this into the present tense.
  */
 const RENEW_PENDING_NOTICE = 'מחיקת הקוד הישן לא הצליחה במהלך החידוש'
+
+/**
+ * TICKET-049A — «שלח שוב ללקוח». **«ניסינו» and not «נשלח», and that is the whole
+ * of it:** the sentence reports the CALL, never what the customer received.
+ *
+ * `notifyLockerCustomer` never throws, so the route answers 200 `{ notify }` even
+ * when BOTH legs failed — and on the live path today the WhatsApp leg fails on every
+ * single click, because `MANYCHAT_PICKUP_LOCKER_FLOW_NS` does not exist in production
+ * (`lib/manychat.ts:491-496`, which says so in its own comment). «ההודעה נשלחה שוב»
+ * keyed on `res.ok` would therefore have been a false sentence on every press, not in
+ * some edge case — the exact class of the ✓ that R43 struck out.
+ *
+ * R43 binds the success sentence too, even when both legs are `true`: the WhatsApp
+ * leg going out means the TEMPLATE went out, never that the code reached anyone.
+ * Hence no «נשלח ללקוח» in any of the three.
+ *
+ * And none of them quotes §7's row strings. That is not style: if this notice
+ * printed «וואטסאפ: התבנית יצאה» out of the response, no test could tell a legal
+ * momentary notice from a display wired to the response — which is this ticket's
+ * central detector.
+ */
+const RESEND_SOME = 'ניסינו לשלוח שוב — הפירוט בשורות למטה'
+const RESEND_NONE = 'ניסינו לשלוח שוב, ואף הודעה לא יצאה'
+const RESEND_FAILED = 'לא הצלחנו לשלוח שוב'
 
 type ErrorBody = { error?: string; errcode?: number; errmsg?: string; orderNumber?: number }
 
@@ -314,6 +338,11 @@ export default function OrderLockerBlock({
   // then assign» would otherwise put it beside a brand-new assignment. Identity only
   // — the tense already takes care of time.
   const [renewNoticeFor, setRenewNoticeFor] = useState<number | null>(null)
+  // TICKET-049A — pinned to the passcodeId it was reported for, exactly as F6 pins
+  // the renewal notice: it describes ONE resend, of ONE code, so «release, then
+  // assign» must not leave it standing beside a brand-new assignment. Identity only
+  // — the past tense already takes care of time.
+  const [resendNotice, setResendNotice] = useState<{ passcodeId: number; text: string } | null>(null)
 
   // הטעינה מתבקשת רק כשהכרטיס הזה באמת צריך רשימה. העמוד אחראי לכך שתהיה
   // קריאה אחת בלבד (ref guard), גם כשכמה כרטיסים פתוחים.
@@ -441,6 +470,52 @@ export default function OrderLockerBlock({
     }
   }
 
+  /**
+   * TICKET-049A — «שלח שוב ללקוח»: the first and only caller of a route that has
+   * shipped since 047A with nobody calling it.
+   *
+   * `passcodeId` is CAPTURED at the click, not read at write time, so the notice can
+   * never be pinned to a code the card moved on to while the request was in flight.
+   */
+  async function resendToCustomer(passcodeId: number) {
+    setBusy(true)
+    setError(null)
+    setResendNotice(null)
+    try {
+      const res = await adminFetch('/api/admin/ttlock/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // `orderId` alone — and the absent `expectedPasscodeId` is NOT a gap beside
+        // `renew`, so do not "fix" it into consistency: that would turn a resend into
+        // an action that fails on a card a minute old. **The guard already exists,
+        // one layer down, where it is the only place it says anything:**
+        // `notify/route.ts:43` reads the passcodeId off the DOCUMENT and pins it, and
+        // `lib/locker-notify.ts:136` + `:156` refuse to send and refuse to record if
+        // the code changed mid-flight. A copy of it in this body would duplicate an
+        // existing guard at the wrong level, and §8.1 bars the route from taking
+        // locker identity from the browser in any case.
+        body: JSON.stringify({ orderId: order.id }),
+      })
+      const body = await res.json().catch(() => ({}))
+      setBusy(false)
+      if (!res.ok) {
+        setError(lockerErrorText(res.status, body))
+        return
+      }
+      // A 200 is NOT «sent»: both legs can be false. `sent === true` and nothing
+      // looser, because `undefined` from a malformed body must read as «did not go
+      // out», never as success. The response's `reason` is deliberately never shown
+      // — the WhatsApp leg puts raw exception text in it (`lib/manychat.ts:526`),
+      // which can carry a phone number or the code itself (R35).
+      const notify = body?.notify as LockerNotify | undefined
+      const anySent = notify?.whatsapp?.sent === true || notify?.email?.sent === true
+      setResendNotice({ passcodeId, text: anySent ? RESEND_SOME : RESEND_NONE })
+    } catch {
+      setBusy(false)
+      setError(RESEND_FAILED)
+    }
+  }
+
   async function release() {
     setBusy(true)
     setError(null)
@@ -504,18 +579,45 @@ export default function OrderLockerBlock({
             <DebtLine order={order} />
 
             {order.locker?.notify && (
-              <div className="space-y-1 text-sm text-gray-600">
-                <p>
-                  {order.locker.notify.whatsapp.sent
-                    ? 'וואטסאפ: התבנית יצאה'
-                    : `וואטסאפ לא נשלח (${notifyReasonText('whatsapp', order.locker.notify.whatsapp.reason)})`}
-                </p>
-                <p>
-                  {order.locker.notify.email.sent
-                    ? 'מייל: הקוד נשלח'
-                    : `מייל לא נשלח (${notifyReasonText('email', order.locker.notify.email.reason)})`}
-                </p>
-              </div>
+              <>
+                <div className="space-y-1 text-sm text-gray-600">
+                  <p>
+                    {order.locker.notify.whatsapp.sent
+                      ? 'וואטסאפ: התבנית יצאה'
+                      : `וואטסאפ לא נשלח (${notifyReasonText('whatsapp', order.locker.notify.whatsapp.reason)})`}
+                  </p>
+                  <p>
+                    {order.locker.notify.email.sent
+                      ? 'מייל: הקוד נשלח'
+                      : `מייל לא נשלח (${notifyReasonText('email', order.locker.notify.email.reason)})`}
+                  </p>
+                </div>
+
+                {/* TICKET-049A — the two rows above stay the DOCUMENT's claim and are
+                    never rewritten from the response: `onOrdersSnapshot` is a live
+                    listener (`lib/db.ts:298` → `setOrders`), so a resend's real result
+                    arrives on its own. This notice is the only thing the click itself
+                    may assert, and it is evidence about THIS call. */}
+                {resendNotice?.passcodeId === order.locker.passcodeId && (
+                  <p className="break-words text-sm font-medium text-gray-900">{resendNotice.text}</p>
+                )}
+
+                {/* The button is mounted only where there IS a `notify`: a locker with
+                    no record — orders from before 047, and 047A's race — keeps no
+                    button, knowingly (049 candidate no. 7), though the route would
+                    accept the call. «שלח שוב» with no first send is a different
+                    feature. `min-h-[44px] py-2` and not `h-11`, for 048B's reason: the
+                    label can wrap, and a FIXED 44px box then overflows while reporting
+                    a tidy 44. The floor stays; the box grows. */}
+                <button
+                  type="button"
+                  onClick={() => resendToCustomer(locker.passcodeId)}
+                  disabled={busy}
+                  className="min-h-[44px] w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-base font-medium disabled:opacity-60 sm:w-auto"
+                >
+                  {busy ? 'שולח שוב…' : 'שלח שוב ללקוח'}
+                </button>
+              </>
             )}
 
             {error && (
