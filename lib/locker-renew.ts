@@ -1,6 +1,6 @@
 import type { DocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore'
 import { adminDb } from '@/lib/firebase-admin'
-import { createPasscode, type PasscodeType, type Passcode } from '@/lib/ttlock'
+import { createPasscode, TTLockError, type PasscodeType, type Passcode } from '@/lib/ttlock'
 import {
   blockingPendingDelete,
   clearExpiredDebts,
@@ -132,11 +132,13 @@ export async function renewLockerCode(input: {
       name: `#${orderNumber}`,
     })
   } catch (error) {
-    // רק שם המחלקה: הודעה של TTLock יכולה לשאת את הקוד עצמו.
-    console.error(
-      '[TTLOCK] renew: createPasscode failed, nothing was written:',
-      error instanceof Error ? error.name : 'unknown error'
-    )
+    // שם המחלקה, ועוד ה-`errcode` בלבד — **מספר**. הכרעת הליד: לשדות האלה אין
+    // צרכן בתשובה (048B אינו קורא אותם), ולכן האבחון חי בלוג ולא במשטח.
+    // **`errmsg` לעולם לא נכנס:** הוא טקסט חופשי מהגייטוויי ויכול לשאת את הקוד
+    // עצמו (R34). זאת אסימטריה מודעת מול `assign`, שמחזיר `errmsg` ב-502.
+    const name = error instanceof Error ? error.name : 'unknown error'
+    const errcode = error instanceof TTLockError ? ` (errcode ${error.errcode})` : ''
+    console.error(`[TTLOCK] renew: createPasscode failed, nothing was written: ${name}${errcode}`)
     return { ok: false, error: 'create_failed' }
   }
 
