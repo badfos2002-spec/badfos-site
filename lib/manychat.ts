@@ -377,7 +377,28 @@ export function lockerValidUntilText(input: {
   end: number
 }): string {
   if (input.type === 'one_time') return `${ONE_TIME_HOURS} שעות (לשימוש אחד)`
-  return `${Math.floor((input.end - input.start) / HOUR_MS)} שעות`
+  const hours = Math.floor((input.end - input.start) / HOUR_MS)
+  // R26 — הערך עומד לבדו בתוך משפט התבנית, ולכן הוא חייב להיות תקין דקדוקית:
+  // «1 שעות» ו«2 שעות» היו מגיעים ככה ללקוח.
+  if (hours === 1) return 'שעה אחת'
+  if (hours === 2) return 'שעתיים'
+  return `${hours} שעות`
+}
+
+/**
+ * R27 — האם אפשר בכלל לנסח משך מהחלון השמור. חלון אפס, הפוך, לא סופי או קצר
+ * משעה מסרב לשליחה: «NaN שעות» או «0 שעות» בתוך תבנית מאושרת גרוע מאי-שליחה,
+ * וסירוב שקט משאיר את השחיתות שמתחת גלויה. קוד חד-פעמי תמיד שמיש — שש השעות שלו
+ * קבועות בדוק ואינן נגזרות ממסמך ההזמנה.
+ */
+export function isUsableLockerWindow(window: {
+  type: 'one_time' | 'period'
+  start: number
+  end: number
+}): boolean {
+  if (window.type === 'one_time') return true
+  if (!Number.isFinite(window.start) || !Number.isFinite(window.end)) return false
+  return Math.floor((window.end - window.start) / HOUR_MS) >= 1
 }
 
 /**
@@ -473,6 +494,10 @@ export async function sendLockerReadyWhatsApp(
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
       return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+    }
+    // R27 — לפני כל קריאת API: מה שאין ממנו משך לא נשלח בכלל.
+    if (!isUsableLockerWindow(input)) {
+      return { sent: false, reason: 'bad_locker_window' }
     }
 
     const subscriberId = await findOrCreateSubscriber(

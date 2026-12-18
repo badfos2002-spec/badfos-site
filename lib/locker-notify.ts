@@ -3,7 +3,7 @@
  * על ההזמנה. לא זורק לעולם: כישלון שליחה אינו מבטל שיוך שכבר נשמר.
  */
 import { adminDb } from '@/lib/firebase-admin'
-import { lockerValidUntilText, sendLockerReadyWhatsApp } from '@/lib/manychat'
+import { isUsableLockerWindow, lockerValidUntilText, sendLockerReadyWhatsApp } from '@/lib/manychat'
 import { isSingleEmail, resendConfigured, sendEmail } from '@/lib/order-emails'
 import { LockerReadyEmail } from '@/lib/email-templates/locker-ready'
 import { isManualOrder } from '@/lib/manual-order'
@@ -80,6 +80,43 @@ async function sendLockerReadyEmail(input: {
   }
 }
 
+/**
+ * שתי הרגליים במקביל ובלתי תלויות: כישלון של אחת לא מונע את השנייה, וגם זריקה לא
+ * מפילה את התהליך — היום רגל הוואטסאפ היא זאת שמדולגת, והמייל נושא את הפיצ'ר.
+ */
+async function sendBothLegs(input: {
+  orderNumber: number
+  customer: Customer
+  locker: OrderLocker
+  data: FirebaseFirestore.DocumentData | undefined
+}): Promise<LockerNotify> {
+  const { orderNumber, customer, locker } = input
+  const [whatsapp, email] = await Promise.all([
+    sendLockerReadyWhatsApp({
+      phone: customer.phone ?? '',
+      firstName: customer.firstName ?? '',
+      lastName: customer.lastName ?? '',
+      lockerNumber: locker.number,
+      code: locker.code,
+      type: locker.type,
+      start: locker.start,
+      end: locker.end,
+      ...(isManualOrder(input.data) ? { consentPhrase: MANUAL_CONSENT_PHRASE } : {}),
+    })
+      .then((r) => leg(r.sent, r.reason))
+      .catch((e) => {
+        // השולח עצמו לא זורק; זריקה כאן היא באג או תקלה בתשתית, ולכן טוקן קבוע.
+        console.error(
+          `[LOCKER] locker-ready WhatsApp threw for order #${orderNumber}:`,
+          e instanceof Error ? e.name : 'unknown error'
+        )
+        return leg(false, 'whatsapp_failed')
+      }),
+    sendLockerReadyEmail({ orderNumber, customer, locker }),
+  ])
+  return { whatsapp, email }
+}
+
 export async function notifyLockerCustomer(input: {
   orderId: string
   /** §6 — הרישום נכתב רק אם ההזמנה עדיין מחזיקה את אותו קוד */
@@ -99,33 +136,12 @@ export async function notifyLockerCustomer(input: {
   const customer = (data?.customer ?? {}) as Customer
   const orderNumber = Number(data?.orderNumber)
 
-  // שתי הרגליים במקביל ובלתי תלויות: כישלון של אחת לא מונע את השנייה, וגם זריקה
-  // לא מפילה את התהליך — היום רגל הוואטסאפ היא זאת שמדולגת, והמייל נושא את הפיצ'ר.
-  const [whatsapp, email] = await Promise.all([
-    sendLockerReadyWhatsApp({
-      phone: customer.phone ?? '',
-      firstName: customer.firstName ?? '',
-      lastName: customer.lastName ?? '',
-      lockerNumber: locker.number,
-      code: locker.code,
-      type: locker.type,
-      start: locker.start,
-      end: locker.end,
-      ...(isManualOrder(data) ? { consentPhrase: MANUAL_CONSENT_PHRASE } : {}),
-    })
-      .then((r) => leg(r.sent, r.reason))
-      .catch((e) => {
-        // השולח עצמו לא זורק; זריקה כאן היא באג או תקלה בתשתית, ולכן טוקן קבוע.
-        console.error(
-          `[LOCKER] locker-ready WhatsApp threw for order #${orderNumber}:`,
-          e instanceof Error ? e.name : 'unknown error'
-        )
-        return leg(false, 'whatsapp_failed')
-      }),
-    sendLockerReadyEmail({ orderNumber, customer, locker }),
-  ])
-
-  const notify: LockerNotify = { whatsapp, email }
+  // R27 — שתי הרגליים אומרות את אותו משפט משך, ולכן חלון שבור עוצר את שתיהן:
+  // בלי השער הזה המייל היה מדפיס «NaN שעות» ללקוח. הרישום כן נכתב, בניגוד
+  // לשחרור — ההזמנה מחזיקה את הלוקר, והכרטיס הוא המקום היחיד להסביר את השתיקה.
+  const notify: LockerNotify = isUsableLockerWindow(locker)
+    ? await sendBothLegs({ orderNumber, customer, locker, data })
+    : { whatsapp: leg(false, 'bad_locker_window'), email: leg(false, 'bad_locker_window') }
 
   // §6 — לעולם לא כתיבה מנוקדת מחוץ לטרנזקציה: `t.update(ref, {'locker.notify'})`
   // על הזמנה ששוחררה בינתיים מחיה את locker כשבתוכו רק notify, וההזמנה נשארת עם
