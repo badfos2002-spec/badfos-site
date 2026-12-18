@@ -612,7 +612,7 @@ const SYNC_PARTIAL_TEXT = 'לא הצלחנו לקרוא את כל ההיסטור
 
 /** A debt the owner must act on: the code was never deleted and still opens. */
 function liveDebt(lockId: number) {
-  return { lockId, end: Date.now() + 3_600_000, reason: 'ttlock_delete_failed' }
+  return { lockId, end: Date.now() + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' }
 }
 
 describe('/admin/lockers — the two sync warnings (TICKET-046D)', () => {
@@ -690,7 +690,12 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
         JSON.stringify({
           assignments: [],
           pendingDeletes: [
-            { lockId: 532_323, end: Date.now() + 3_600_000, reason: 'cleanup_failed' },
+            {
+              lockId: 532_323,
+              end: Date.now() + 3_600_000,
+              reason: 'cleanup_failed',
+              orderId: 'o1',
+            },
           ],
         })
       )
@@ -701,8 +706,28 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
     // own cleanup write failed, so the end is in the future while NO live code
     // opens the locker. Saying «עדיין תקף» here is a false claim on screen.
     expect(one.queryByText(/עדיין תקף/)).toBeNull()
-    // R29 still needs its retry: the debt is real bookkeeping, just not a live code.
+    expect(
+      await one.findByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
+    // R66 — and the action is «נקה את הרישום», not «נסה שוב למחוק». R29 clears a
+    // cleanup_failed debt LOCALLY, with no gateway call at all, because we hold our
+    // own positive record that the delete succeeded. A button offering to retry a
+    // delete, on a row that says the code is already gone, contradicts itself in
+    // front of the owner — and there is nothing left on the lock to delete.
+    expect(await one.findByRole('button', { name: 'נקה את הרישום' })).toBeInTheDocument()
+    expect(one.queryByRole('button', { name: 'נסה שוב למחוק' })).toBeNull()
+  })
+
+  it('a live debt keeps «נסה שוב למחוק», because there a gateway call really is sent (R66)', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    const one = within(card(532_323))
+    // Two rows, two actions, two names: the same principle as R60's per-leg default.
+    // One label over both states would be a false sentence on one of them.
     expect(await one.findByRole('button', { name: 'נסה שוב למחוק' })).toBeInTheDocument()
+    expect(one.queryByRole('button', { name: 'נקה את הרישום' })).toBeNull()
   })
 
   it('a lapsed debt shows nothing: end <= now opens no door', async () => {
@@ -711,7 +736,12 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
         JSON.stringify({
           assignments: [],
           pendingDeletes: [
-            { lockId: 532_323, end: Date.now() - 1, reason: 'ttlock_delete_failed' },
+            {
+              lockId: 532_323,
+              end: Date.now() - 1,
+              reason: 'ttlock_delete_failed',
+              orderId: 'o1',
+            },
           ],
         })
       )
