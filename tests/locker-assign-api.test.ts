@@ -306,16 +306,12 @@ describe('POST assign — no sweep here at all (R55)', () => {
   // already correct without any gateway call. A skipped sweep costs freshness,
   // never correctness — and that is why skipping is safe.
   it('still blocks correctly with no sweep: the stored state is enough', async () => {
-    fake.orders().set('held', {
-      orderNumber: 777,
-      locker: { lockId: LOCK_A, code: '14418730', passcodeId: 1, type: 'one_time', end: NOW + HOUR },
-    })
+    patchOrder('o2', { locker: HELD })
 
     const res = await assignReq(VALID)
-    const payload = await res.json()
 
     expect(res.status).toBe(409)
-    expect(payload.error).toBe('locker_taken')
+    expect(await res.json()).toEqual({ error: 'locker_taken', orderNumber: 1002 })
     expect(h.syncLockerPickups).not.toHaveBeenCalled()
     expect(h.createPasscode).not.toHaveBeenCalled()
   })
