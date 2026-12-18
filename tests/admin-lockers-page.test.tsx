@@ -518,6 +518,49 @@ describe('TICKET-045C — מי יושב בכל לוקר', () => {
     await scope.findByText('0563456')
   })
 
+  it('treats a 200 without an assignments array as a failure, not as «all free»', async () => {
+    // The TICKET-036 lesson on this page: a 200 whose body is unusable must never
+    // render as a working answer. An empty Map here would mark every locker free.
+    assignmentsResponse = () => new Response(JSON.stringify({ ok: true }))
+    await renderNumeric()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('לא הצלחנו לטעון את השיוכים ללוקרים')
+    expect(screen.queryByText('פנוי')).not.toBeInTheDocument()
+    expect(card(1002)).toBeInTheDocument()
+  })
+
+  it('shows the Hebrew text and no «פנוי» when the assignments request throws', async () => {
+    assignmentsResponse = () => Promise.reject(new Error('network down'))
+    await renderNumeric()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('לא הצלחנו לטעון את השיוכים ללוקרים')
+    expect(screen.queryByText('פנוי')).not.toBeInTheDocument()
+    expect(card(1003)).toBeInTheDocument()
+  })
+
+  it('shows one alert — the lock list error — when BOTH calls fail', async () => {
+    // דניאל (Reviewer): pin the suppression the lead approved, so it cannot grow.
+    locksResponse = () =>
+      new Response(JSON.stringify({ error: 'ttlock_not_configured' }), { status: 503 })
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ error: 'admin_sdk_unavailable' }), { status: 503 })
+    render(<AdminLockersPage />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('משתני הסביבה של TTLock חסרים בשרת')
+    await waitFor(() => expect(assignmentsCalls).toHaveLength(1))
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(screen.queryByText('פנוי')).not.toBeInTheDocument()
+  })
+
+  it('gives the holder link a touch target of at least 44px', async () => {
+    assignmentsResponse = held
+    await renderNumeric()
+
+    const link = await within(card(1001)).findByRole('link')
+    expect(link.className).toMatch(/min-h-\[44px\]/)
+  })
+
   it('links with the Next <Link> component', () => {
     const page = readFileSync(path.join(process.cwd(), 'app/admin/lockers/page.tsx'), 'utf8')
     expect(page).toMatch(/import Link from 'next\/link'/)
