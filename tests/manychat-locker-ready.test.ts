@@ -274,12 +274,16 @@ describe('locker_valid_until — a duration, not a date (user decision 18.12.202
   it('rounds a fractional window DOWN — never promises an hour the lock will not honour (R19)', async () => {
     // `hours` is validated 1..168 with no integer check, so 2.5 reaches the lock.
     // Rounding up would promise the customer 30 minutes they do not have, and
-    // they are the one standing at a dead keypad.
+    // they are the one standing at a dead keypad. Two hours is «שעתיים» (R26).
     const server = fakeManychat()
 
     await sendLockerReadyWhatsApp(input({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + 2.5 * 3_600_000 }))
 
-    expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe('2 שעות')
+    expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe('שעתיים')
+
+    await sendLockerReadyWhatsApp(input({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + 3.9 * 3_600_000 }))
+
+    expect(server.fieldWrites().at(-1)?.field_value).toBe('3 שעות')
   })
 
   it.each([
