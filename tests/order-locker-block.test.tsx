@@ -528,6 +528,16 @@ describe('שטחי לחיצה במובייל', () => {
 // app/admin and components/admin, so every claim below is new on screen.
 // ───────────────────────────────────────────────────────────────────────────
 
+/** The same formatter the card uses — the assertion is on what the owner reads. */
+function fmtEnd(end: number): string {
+  return new Date(end).toLocaleString('he-IL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 /** A leg as lib/locker-notify.ts writes it. */
 function leg(sent: boolean, reason?: string) {
   return reason === undefined ? { sent, at: stamp } : { sent, reason, at: stamp }
@@ -694,6 +704,15 @@ describe('order card — a code we could not delete (§7, R62)', () => {
 
     expect(within(block()).getByText(/ועדיין תקף עד/)).toBeTruthy()
     expect(within(block()).queryByText(/נשאר רישום אצלנו שלא נוקה/)).toBeNull()
+
+    // ...and the TIME is the live debt's. Asserting only the sentence let a hybrid
+    // through that kept the live wording while showing the settled record's longer
+    // window — a window belonging to a code that is already gone from the lock.
+    const liveEnd = Date.now() + 3_600_000
+    const settledEnd = Date.now() + 7_200_000
+    expect(fmtEnd(liveEnd)).not.toBe(fmtEnd(settledEnd))
+    expect(within(block()).getByText(new RegExp(fmtEnd(liveEnd)))).toBeTruthy()
+    expect(within(block()).queryByText(new RegExp(fmtEnd(settledEnd)))).toBeNull()
   })
 
   it('drops every record this order owed on that lock, because the server cleared them all', async () => {

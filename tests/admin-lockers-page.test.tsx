@@ -625,8 +625,18 @@ function liveDebt(lockId: number) {
 }
 
 /** A settled record on the same lock, owed by a DIFFERENT order. */
-function settledDebtOf(lockId: number, orderId: string) {
-  return { lockId, end: Date.now() + 3_600_000, reason: 'cleanup_failed', orderId }
+function settledDebtOf(lockId: number, orderId: string, end = Date.now() + 3_600_000) {
+  return { lockId, end, reason: 'cleanup_failed', orderId }
+}
+
+/** The same formatter the screens use — the assertion is on what the owner reads. */
+function fmtEnd(end: number): string {
+  return new Date(end).toLocaleString('he-IL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 describe('/admin/lockers — the two sync warnings (TICKET-046D)', () => {
@@ -780,6 +790,36 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
     const asked = new URL(assignmentsCalls[0].url, 'https://badfos.co.il')
     const ids = (asked.searchParams.get('lockIds') ?? '').split(',').filter(Boolean)
     expect(ids.sort()).toEqual(['532323', '773300', '991100'])
+  })
+})
+
+describe('/admin/lockers — live wins the ROW and the TIME (TICKET-046D)', () => {
+  it('shows the LIVE debt\'s end, not the longer-running settled record\'s', async () => {
+    // The sentence alone was pinned, the timestamp was not — and a hybrid that
+    // takes both kinds while leaving `isLive` on `live.length > 0` kept the live
+    // WORDING with the settled record's TIME, and stayed green. The owner would
+    // read a window that belongs to a code that is already gone.
+    const liveEnd = Date.now() + 3_600_000
+    const settledEnd = Date.now() + 7_200_000
+    // Guard: a fixture whose two ends format alike would make this vacuous.
+    expect(fmtEnd(liveEnd)).not.toBe(fmtEnd(settledEnd))
+
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { lockId: 532_323, end: liveEnd, reason: 'ttlock_delete_failed', orderId: 'o2' },
+            settledDebtOf(532_323, 'o1', settledEnd),
+          ],
+        })
+      )
+    await renderAndWait()
+
+    expect(
+      await within(card(532_323)).findByText(`קוד ישן עדיין תקף עד ${fmtEnd(liveEnd)}`)
+    ).toBeInTheDocument()
+    expect(within(card(532_323)).queryByText(new RegExp(fmtEnd(settledEnd)))).toBeNull()
   })
 })
 
