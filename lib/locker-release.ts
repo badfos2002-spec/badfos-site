@@ -276,11 +276,18 @@ export async function retryPendingDelete(input: {
   }
 
   // Re-read: the sweep above rewrote the array, and the block must be decided on
-  // what is actually stored now.
+  // what is actually stored now. The choice goes through blockingPendingDelete
+  // itself and is never re-derived here (R41): R29 promised ONE definition of
+  // "which debt matters", and two definitions that agree today are not that.
   const fresh = await orderRef.get()
-  const blocking = debtsOf(fresh.data())
-    .filter((d) => d.lockId === input.lockId && d.end > now)
-    .reduce<LockerPendingDelete | null>((far, d) => (!far || d.end > far.end ? d : far), null)
+  const blocking = blockingPendingDelete(
+    // A DocumentSnapshot of a document that exists carries everything the pure
+    // function reads; it differs from a QueryDocumentSnapshot only in that
+    // data() is declared optional.
+    [fresh as FirebaseFirestore.QueryDocumentSnapshot],
+    input.lockId,
+    now
+  )?.pending
   // Nothing blocks any more — somebody else got there first, or everything on
   // this lock was settled above. The card refreshes as free, which is the truth.
   if (!blocking) {
@@ -290,10 +297,20 @@ export async function retryPendingDelete(input: {
   try {
     await deletePasscode({ lockId: blocking.lockId, passcodeId: blocking.passcodeId })
   } catch (error) {
-    return { cleared: false, reason: failureReason(error) }
+    const reason = failureReason(error)
+    // R39 + R41 — the errcode is the evidence about deleteType=2, and this is the
+    // path whose whole job is to try again. Best-effort: the debt already exists.
+    await recordAttempt(orderRef, blocking.passcodeId, reason).catch(() => {})
+    return { cleared: false, reason }
   }
-  await clearDebt(orderRef, blocking.passcodeId)
-  return { cleared: true }
+  if (await clearDebt(orderRef, blocking.passcodeId)) {
+    return { cleared: true }
+  }
+  // The code IS gone from the lock and only the bookkeeping failed. Marking it
+  // says so, which is what lets the next press clear the debt without spending a
+  // gateway call on a code that no longer exists (R29 case 2, R41).
+  await recordAttempt(orderRef, blocking.passcodeId, CLEANUP_FAILED).catch(() => {})
+  return { cleared: false, reason: CLEANUP_FAILED }
 }
 
 /**
