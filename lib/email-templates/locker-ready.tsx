@@ -97,6 +97,7 @@ export function LockerReadyEmail({
       font-size: 34px;
       font-weight: bold;
       letter-spacing: 6px;
+      /* בידוד מכוון של רצף ספרות ארוך בתוך פסקה עברית — לא תיקון להיפוך שנצפה. */
       direction: ltr;
       unicode-bidi: isolate;
     }
