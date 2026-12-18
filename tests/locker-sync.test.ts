@@ -165,7 +165,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
   // order's own lockerPendingDeletes, which doubles as "codes that can still open
   // this locker for this customer".
   it('releases when a renewed-away code from its own debts opened the lock', async () => {
-    fake.store.orders.set(
+    fake.orders().set(
       'o1',
       holder({
         lockerPendingDeletes: [
@@ -194,7 +194,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
   // string equality then never matches and auto-release silently never fires, for
   // one code in ten, with every string fixture green.
   it('releases when a leading-zero code came back from the API as a number', async () => {
-    fake.store.orders.set('o1', holder({ locker: { ...holder().locker, code: CODE_ZERO } }))
+    fake.orders().set('o1', holder({ locker: { ...holder().locker, code: CODE_ZERO } }))
     mockFetch([LOGIN_OK, page([record({ keyboardPwd: 4_418_730 })])])
     const { syncLockerPickups } = await load()
 
@@ -274,7 +274,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
   // then a pickup record is read: the release must still happen, with no debt and
   // no pendingUntil. A caller shaped as "either deleted or owing" misses this.
   it('a pickup on a locker whose code already lapsed still releases, and owes nothing', async () => {
-    fake.store.orders.set('o1', holder({ locker: { ...holder().locker, end: LAPSED_END } }))
+    fake.orders().set('o1', holder({ locker: { ...holder().locker, end: LAPSED_END } }))
     mockFetch([LOGIN_OK, page([record()])])
     const { syncLockerPickups } = await load()
 
@@ -288,7 +288,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
   })
 
   it('the order status is never changed — the owner moves it to «הושלם» themself', async () => {
-    fake.store.orders.set('o1', holder({ status: 'paid' }))
+    fake.orders().set('o1', holder({ status: 'paid' }))
     mockFetch([LOGIN_OK, page([record()])])
     const { syncLockerPickups } = await load()
 
@@ -343,7 +343,9 @@ describe('syncLockerPickups — bounds and fairness', () => {
       },
     })
     h.db = fake.db
-    mockFetch([LOGIN_OK, { reject: new Error('network down') }, page([record()])])
+    // Two more empty pages for the second run below; the access token is cached
+    // in the module, so no second login.
+    mockFetch([LOGIN_OK, { reject: new Error('network down') }, page([record()]), page([]), page([])])
     const { syncLockerPickups } = await load()
 
     const out = await syncLockerPickups()
