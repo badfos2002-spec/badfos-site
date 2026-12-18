@@ -46,6 +46,13 @@ const h = vi.hoisted(() => {
     ) => Promise<{ cleared: number }>,
     /** The order in which assign's stages ran, for the ordering rule. */
     stages: [] as string[],
+    // TICKET-047B — assign now tells the customer. Mocked here, by R73: this
+    // suite's job is 045's invariants, and the real notifyLockerCustomer runs a
+    // transaction of its own, which would turn the exact-equality counters below
+    // (txStarts, writes, the stored key list) into observations instead of
+    // detectors — `txStarts === 1` stops detecting a locker written with a plain
+    // update() the moment a second transaction is allowed into the number.
+    notifyLockerCustomer: vi.fn(),
     TTLockError,
   }
 })
@@ -98,6 +105,21 @@ vi.mock('@/lib/locker-release', async (importOriginal) => {
   }
 })
 
+// PARTIAL, for the same reason as the two mocks above: a full factory throws the
+// moment the route reads a constant it did not enumerate, and assign swallows the
+// throw. What the send DOES is measured against the fake Firestore in
+// tests/locker-notify.test.ts and tests/locker-notify-api.test.ts; what the assign
+// route passes it is pinned in tests/locker-assign-notify.test.ts. Both sides of
+// the seam are therefore held (R73) — a mock with no pinning opposite it is an
+// untested seam, which is the case that rule forbids.
+vi.mock('@/lib/locker-notify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-notify')>()
+  return {
+    ...actual,
+    notifyLockerCustomer: h.notifyLockerCustomer,
+  }
+})
+
 import { POST as assign, maxDuration as assignMaxDuration } from '@/app/api/admin/ttlock/assign/route'
 import { POST as release, maxDuration as releaseMaxDuration } from '@/app/api/admin/ttlock/release/route'
 import { GET as assignments } from '@/app/api/admin/ttlock/assignments/route'
@@ -116,6 +138,14 @@ const LOCKS = [
 ]
 
 const PASSCODE = { id: 10236, code: '1234567', start: 1_764_000_000_000, end: 1_764_021_600_000 }
+
+/** TICKET-047B — what the mocked send reports back, so the response assertion
+ *  below pins an exact shape without depending on whether MANYCHAT_API_TOKEN
+ *  happens to be set in the environment running the suite. */
+const NOTIFY = {
+  whatsapp: { sent: true, at: 1_764_000_000_001 },
+  email: { sent: true, at: 1_764_000_000_001 },
+}
 
 function seed() {
   return {
@@ -247,6 +277,8 @@ beforeEach(() => {
     h.stages.push('sync')
     return { checked: 1, released: 0, failed: 0, truncated: false }
   })
+  h.notifyLockerCustomer.mockReset()
+  h.notifyLockerCustomer.mockResolvedValue(NOTIFY)
   h.clearExpiredDebts.mockReset()
   h.clearExpiredDebts.mockImplementation(async (lockId: number) => {
     h.stages.push('prune')
@@ -530,6 +562,9 @@ describe('POST /api/admin/ttlock/assign — the happy path', () => {
     const res = await assignReq(VALID)
 
     expect(res.status).toBe(200)
+    // TICKET-047B — the assignment now tells the customer, so the response
+    // carries the send's outcome beside the locker. Still an exact match: a
+    // regression that dropped a locker field has to stay caught.
     expect(await res.json()).toEqual({
       locker: {
         lockId: LOCK_A,
@@ -541,6 +576,7 @@ describe('POST /api/admin/ttlock/assign — the happy path', () => {
         end: PASSCODE.end,
         assignedAt: expect.any(Number),
       },
+      notify: NOTIFY,
     })
     expect(h.fake.order('o1')?.locker).toEqual({
       lockId: LOCK_A,
