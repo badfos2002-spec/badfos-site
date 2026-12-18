@@ -582,19 +582,27 @@ export default function OrderLockerBlock({
                     <p className="text-xs text-gray-500">בקוד חד-פעמי התוקף קבוע ולא תלוי בשדה הזה.</p>
                   )}
                 </div>
+                {/* TICKET-048B — `min-h-[44px] py-2` and NOT `h-11`, measured at 1280:
+                    «צור קוד חדש ושלח ללקוח» is the longest label in this block and
+                    wraps to two lines in a `sm:flex-1` half (202px), which overflowed
+                    a FIXED 44px box by 4px while the element's own height still
+                    reported a tidy 44. The floor stays 44 for the touch target; the
+                    box grows instead of the text spilling out of it. «ביטול» gets the
+                    same so the row does not come out ragged — `h-11` on it would
+                    block the flex stretch and leave 44 beside 64. */}
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <button
                     type="button"
                     onClick={renew}
                     disabled={busy}
-                    className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60 sm:flex-1"
+                    className="min-h-[44px] w-full rounded-lg bg-gray-900 px-4 py-2 text-base font-semibold text-white disabled:opacity-60 sm:flex-1"
                   >
                     {busy ? 'יוצר קוד…' : 'צור קוד חדש ושלח ללקוח'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmingRenew(false)}
-                    className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+                    className="min-h-[44px] w-full rounded-lg border border-gray-300 px-4 py-2 text-base font-medium sm:flex-1"
                   >
                     ביטול
                   </button>
