@@ -251,6 +251,11 @@ describe.each([
     new h.TTLockError(0, 'malformed_delete_response'),
     'malformed_delete_response',
   ],
+  // R43 — `unwrap` puts the HTTP STATUS in the errcode slot here, and this throw
+  // is not conditioned on the status: ליאור's comment is "a CDN challenge page or
+  // an empty 200". A dead API answering 200 with HTML would be stored as '200',
+  // which a future reader takes for a healthy request. Same family as '0'.
+  ['a challenge page with a 200', new h.TTLockError(200, 'non_json_response'), 'non_json_response'],
   ['a missing env', new Error('ttlock_not_configured'), 'ttlock_not_configured'],
   ['a plain Error', new Error('socket hang up'), 'ttlock_delete_failed'],
   ['a thrown string', 'kaboom', 'ttlock_delete_failed'],
