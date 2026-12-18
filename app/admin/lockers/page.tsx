@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { adminFetch } from '@/lib/admin-fetch'
 import { copyToClipboard } from '@/lib/clipboard'
+import { lockerNumberFromName } from '@/lib/lockers'
 import type { LockSummary, Passcode, PasscodeType } from '@/lib/ttlock'
 
 // TICKET-035 — the TTLock pilot screen. One padlock, no gateway, no order linkage:
@@ -26,6 +28,15 @@ type LockState = {
 
 const EMPTY: LockState = { type: 'one_time', hours: 72 }
 
+/** TICKET-045C — a row of GET /api/admin/ttlock/assignments (contract §4: no code, no passcodeId). */
+type LockerAssignment = {
+  lockId: number
+  number: number
+  orderId: string
+  orderNumber: number
+  customerName: string
+}
+
 /** TICKET-036 — the client's own failure tokens, which carry no TTLock errcode. */
 const CLIENT_FAILURES: Record<string, string> = {
   non_json_response: 'TTLock החזיר תשובה לא תקינה',
@@ -34,6 +45,8 @@ const CLIENT_FAILURES: Record<string, string> = {
 }
 
 const HOURS_RANGE_ERROR = 'שעות תוקף: בין 1 ל-168'
+/** TICKET-045C — the assignments request could not be read: occupancy stays unknown. */
+const ASSIGNMENTS_LOAD_ERROR = 'לא הצלחנו לטעון את השיוכים ללוקרים'
 
 function errorText(status: number, body: { error?: string; errcode?: number; errmsg?: string }): string {
   if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
@@ -60,9 +73,50 @@ function formatWindowEnd(end: number): string {
   })
 }
 
+/**
+ * TICKET-045C — the one line of information per lock card. `assignments === null`
+ * means unknown (in flight, or the request failed): the line is then absent, because
+ * an unknown state must not read as an empty locker.
+ */
+function HolderLine({
+  lock,
+  assignments,
+}: {
+  lock: LockSummary
+  assignments: Map<number, LockerAssignment> | null
+}) {
+  // A lock whose name is not a locker number can never hold an order (contract §2),
+  // so it is neither «פנוי» nor occupied.
+  if (lockerNumberFromName(lock.name) === null) {
+    return <p className="text-sm text-gray-500">לא משויך</p>
+  }
+  if (assignments === null) return null
+  const holder = assignments.get(lock.lockId)
+  if (!holder) return <p className="text-sm text-gray-500">פנוי</p>
+  return (
+    <Link
+      href={`/admin/orders?q=${holder.orderNumber}`}
+      className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline sm:min-h-0 sm:py-0"
+    >
+      {'הזמנה '}
+      {/* Measured, not assumed: «#1601» renders in that order in this RTL line both
+          with and without this isolation. «#» is bidi class ET, and UAX#9 rule W5
+          folds an ET next to digits into the number, so it never resolves as a
+          neutral that the surrounding Hebrew pulls to RTL. The bdi stays as a belt
+          for text that may change around it — it is not the fix for a reversal that
+          anyone saw. (An earlier commit body of mine claimed the opposite; it was my
+          own wrong reasoning, corrected here after measuring per character.) */}
+      <bdi dir="ltr">#{holder.orderNumber}</bdi>
+      {holder.customerName ? ` · ${holder.customerName}` : ''}
+    </Link>
+  )
+}
+
 export default function AdminLockersPage() {
   const [locks, setLocks] = useState<LockSummary[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [assignments, setAssignments] = useState<Map<number, LockerAssignment> | null>(null)
+  const [assignmentsError, setAssignmentsError] = useState<string | null>(null)
   const [state, setState] = useState<Record<number, LockState>>({})
 
   useEffect(() => {
@@ -83,6 +137,28 @@ export default function AdminLockersPage() {
           setLoadError('לא הצלחנו לטעון את רשימת המנעולים')
           setLocks([])
         }
+      }
+    })()
+    ;(async () => {
+      try {
+        const res = await adminFetch('/api/admin/ttlock/assignments')
+        const body = await res.json().catch(() => ({}))
+        if (!alive) return
+        if (!res.ok) {
+          setAssignmentsError(errorText(res.status, body))
+          return
+        }
+        // A 200 whose body carries no assignments array says nothing about occupancy.
+        // Reading it as an empty list would mark every locker «פנוי» — the one mistake
+        // here that costs a customer's parcel — so it stays unknown, like a failure.
+        if (!Array.isArray(body.assignments)) {
+          setAssignmentsError(ASSIGNMENTS_LOAD_ERROR)
+          return
+        }
+        const rows: LockerAssignment[] = body.assignments
+        setAssignments(new Map(rows.map((row) => [row.lockId, row])))
+      } catch {
+        if (alive) setAssignmentsError(ASSIGNMENTS_LOAD_ERROR)
       }
     })()
     return () => {
@@ -147,6 +223,12 @@ export default function AdminLockersPage() {
         </p>
       )}
 
+      {!loadError && assignmentsError && (
+        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+          {assignmentsError}
+        </p>
+      )}
+
       {locks === null && <p className="text-sm text-gray-500">טוען מנעולים…</p>}
 
       {locks !== null && locks.length === 0 && !loadError && (
@@ -168,6 +250,7 @@ export default function AdminLockersPage() {
                 <p className="text-sm text-gray-500">
                   סוללה: {lock.battery === null ? 'לא ידוע' : `${lock.battery}%`} · מזהה: {lock.lockId}
                 </p>
+                <HolderLine lock={lock} assignments={assignments} />
               </div>
 
               <div className="space-y-3">
