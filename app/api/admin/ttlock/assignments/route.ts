@@ -108,11 +108,18 @@ export async function GET(request: NextRequest) {
     // R67 — with no lockIds there is no query at all: `array-contains-any` rejects
     // an empty list, and a placeholder like [0] would be a question about a lock
     // that does not exist, dressed up as defensive code.
-    const asked = (request.nextUrl.searchParams.get('lockIds') ?? '')
+    const askedRaw = (request.nextUrl.searchParams.get('lockIds') ?? '')
       .split(',')
       .map((raw) => Number(raw))
       .filter((lockId) => Number.isFinite(lockId) && lockId > 0)
-      .slice(0, MAX_LOCKS_PER_DEBT_QUERY)
+    // R69/R69(d) — measured on the RAW list, BEFORE the slice: after slicing the
+    // length is always 30 and this could never fire. Both things have to hold at
+    // once — the answer is honest about being partial, and the request stays legal
+    // (Firestore rejects more than 30). A silent slice would instead arrange for
+    // the wall R63 built in the fake never to be reached from production: a guard
+    // that disables the very case it exists to catch.
+    if (askedRaw.length > MAX_LOCKS_PER_DEBT_QUERY) syncWarning = 'sync_failed'
+    const asked = askedRaw.slice(0, MAX_LOCKS_PER_DEBT_QUERY)
     const now = Date.now()
     const pendingDeletes: { lockId: number; end: number; reason: string; orderId: string }[] = []
     if (asked.length > 0) {
@@ -122,6 +129,12 @@ export async function GET(request: NextRequest) {
         // R62b — the page's own cap, not the single-lock blocking one.
         .limit(MAX_DEBT_ROWS)
         .get()
+      // The READ hit its ceiling, so debts past it were never read. Keyed on the
+      // documents and NOT on `pendingDeletes.length`: `end > now` and `asked` cut
+      // the rows down afterwards, so the row count reports "all well" precisely
+      // when debtors went unread. It outranks the sweep's `sync_partial` — a debt
+      // list we could not read whole beats a history we could not read whole.
+      if (debtors.docs.length === MAX_DEBT_ROWS) syncWarning = 'sync_failed'
       for (const doc of debtors.docs) {
         const debts = (doc.data() as { lockerPendingDeletes?: LockerPendingDelete[] })
           .lockerPendingDeletes
