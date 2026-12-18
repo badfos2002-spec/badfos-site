@@ -31,16 +31,20 @@ vi.mock('@/lib/firebase-admin', () => ({
   },
 }))
 
-vi.mock('@/lib/locker-sync', () => ({
-  syncLockerPickups: h.syncLockerPickups,
-  SYNC_MAX_LOCKS: 10,
-}))
+// A PARTIAL mock: only the sweep itself is stubbed, and every constant comes from
+// the real module. Hand-typing them here would have let the route read one value
+// while the assertions imported another — and R58 moved SWEEP_BUDGET_MS into this
+// module, so the route now reads it through this very mock.
+vi.mock('@/lib/locker-sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-sync')>()
+  return {
+    ...actual,
+    syncLockerPickups: h.syncLockerPickups,
+  }
+})
 
-import {
-  GET as assignments,
-  maxDuration,
-  SWEEP_BUDGET_MS,
-} from '@/app/api/admin/ttlock/assignments/route'
+import { GET as assignments, maxDuration } from '@/app/api/admin/ttlock/assignments/route'
+import { SWEEP_BUDGET_MS } from '@/lib/locker-sync'
 
 const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 const LOCK_A = 532_323
@@ -305,6 +309,10 @@ describe('GET assignments — the request budget (R48)', () => {
     const { REQUEST_TIMEOUT_MS, MAX_AUTH_CHAIN_FETCHES } = await vi.importActual<
       typeof import('@/lib/ttlock')
     >('@/lib/ttlock')
+    // R58 — the sweep budget lives in lib/locker-sync, not in the route: Next
+    // rejects an unknown export from a route file, and `next build` is the only
+    // gate that sees it. The partial mock above passes the real value through, so
+    // the route and this assertion read the same constant.
     // R53c — the chain's own name, not the bare 5 and not MAX_RECORD_PAGES: the
     // two are equal only by coincidence, and this budget follows the auth chain.
     const ONE_CALL_MS = REQUEST_TIMEOUT_MS * MAX_AUTH_CHAIN_FETCHES

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
-import { syncLockerPickups } from '@/lib/locker-sync'
+import { syncLockerPickups, SWEEP_BUDGET_MS } from '@/lib/locker-sync'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -10,7 +10,6 @@ export const maxDuration = 60
 
 /** R33 — the owner is loading a page here, so a thorough sweep is worth the wait.
  *  `assign`, where the owner is standing at the locker, passes its own budget. */
-export const SWEEP_BUDGET_MS = 20_000
 
 export async function GET(request: NextRequest) {
   try {

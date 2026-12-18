@@ -15,6 +15,15 @@ import type { LockerPendingDelete, OrderLocker } from '@/lib/types'
 /** §5 — לכל היותר עשר הזמנות בריצה אחת. */
 export const SYNC_MAX_LOCKS = 10
 
+/**
+ * R57/R58 — התקציב שהסריקה של `GET assignments` מקבלת. הוא יושב כאן ולא בראוט
+ * כי Next פוסל אקספורט לא-מוכר מקובץ ראוט (`next build` נופל, ו-tsc ו-vitest
+ * אינם רואים את זה) — וגם כי זה הבית הנכון מבחינת משמעות: התקציב הוא של
+ * הסריקה, והקובץ הזה הוא הבעלים שלה. הראוט והבדיקה מייבאים אותו מכאן, ולכן
+ * «מיובא ולא מוקלד מחדש» נשמר (R52).
+ */
+export const SWEEP_BUDGET_MS = 20_000
+
 export type SyncOutcome = {
   checked: number
   released: number
