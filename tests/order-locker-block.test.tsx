@@ -620,6 +620,34 @@ function debtorOrder(reason = 'ttlock_delete_failed', endOffset = 3_600_000) {
   })
 }
 
+describe('order card — a debt on a lock the order no longer holds (R70)', () => {
+  it('warns about the live code on lock A while the order holds lock B', async () => {
+    // R70 — assignment is blocked only by debts on the REQUESTED lock, so an order
+    // released from A with a failed delete can be given B and hold it while A's
+    // code is still live. Rendering the row only in the no-locker branch rested on
+    // a universal that is true at the moment of release and not afterwards.
+    const order = holderOrder({
+      lockerPendingDeletes: [
+        { lockId: 991_100, number: 5, passcodeId: 9, code: '26630011', end: Date.now() + 3_600_000, lastTriedAt: stamp, reason: 'ttlock_delete_failed' },
+      ],
+      lockerPendingLockIds: [991_100],
+    })
+    await renderExpanded([order], 1601)
+
+    expect(
+      within(block()).getByText(/הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד/)
+    ).toBeTruthy()
+    // and it still shows the locker it DOES hold
+    expect(within(block()).getByText('לוקר 3')).toBeTruthy()
+  })
+
+  it('stays quiet on a card holding a locker with nothing owed', async () => {
+    await renderExpanded([holderOrder()], 1601)
+
+    expect(within(block()).queryByText(/לא נמחק מהמנעול/)).toBeNull()
+  })
+})
+
 describe('order card — a code we could not delete (§7, R62)', () => {
   it('says the released code is still valid, and offers to delete it again', async () => {
     await renderExpanded([debtorOrder()], 1592)
@@ -647,6 +675,49 @@ describe('order card — a code we could not delete (§7, R62)', () => {
     await renderExpanded([debtorOrder()], 1592)
 
     expect(block().textContent ?? '').not.toContain('14418730')
+  })
+
+  it('speaks for the LIVE debt when a settled record sits on the same lock', async () => {
+    // Found by the sibling below. Picking the furthest `end` alone makes a
+    // settled record out-rank a live one whenever its window runs longer, and the
+    // card then says «הקוד כבר נמחק מהמנעול» about a lock whose code still opens.
+    // That is the exact false all-clear R62 exists to prevent, so «live wins» has
+    // to be the rule here as it already is on the lockers page.
+    const order = pickupOrder({
+      lockerPendingDeletes: [
+        { lockId: 532323, number: 3, passcodeId: 7, code: '14418730', end: Date.now() + 3_600_000, lastTriedAt: stamp, reason: 'ttlock_delete_failed' },
+        { lockId: 532323, number: 3, passcodeId: 8, code: '26630011', end: Date.now() + 7_200_000, lastTriedAt: stamp, reason: 'cleanup_failed' },
+      ],
+      lockerPendingLockIds: [532323],
+    })
+    await renderExpanded([order], 1592)
+
+    expect(within(block()).getByText(/ועדיין תקף עד/)).toBeTruthy()
+    expect(within(block()).queryByText(/נשאר רישום אצלנו שלא נוקה/)).toBeNull()
+  })
+
+  it('drops every record this order owed on that lock, because the server cleared them all', async () => {
+    // F3, card half — deliberately keyed on lockId, NOT on the single row acted on.
+    // `retryPendingDelete` is scoped to one order and clears EVERY settled record
+    // of that order on that lock before handling the blocking one, so one
+    // `cleared: true` really does mean all of this order's rows there are gone.
+    // (The lockers page is the opposite case: it holds OTHER orders' rows, which
+    // the server did not touch — hence (lockId AND orderId) there.)
+    const order = pickupOrder({
+      lockerPendingDeletes: [
+        { lockId: 532323, number: 3, passcodeId: 7, code: '14418730', end: Date.now() + 3_600_000, lastTriedAt: stamp, reason: 'ttlock_delete_failed' },
+        { lockId: 532323, number: 3, passcodeId: 8, code: '26630011', end: Date.now() + 7_200_000, lastTriedAt: stamp, reason: 'cleanup_failed' },
+      ],
+      lockerPendingLockIds: [532323],
+    })
+    routes({ locks: res(200, { locks: LOCKS }), retry: res(200, { cleared: true }) })
+    await renderExpanded([order], 1592)
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'נסה שוב למחוק' }))
+    await act(async () => {})
+
+    expect(within(block()).queryByText(/עדיין תקף עד/)).toBeNull()
+    expect(within(block()).queryByText(/נשאר רישום אצלנו שלא נוקה/)).toBeNull()
   })
 
   it('sends the retry with the order and the lock it belongs to', async () => {
