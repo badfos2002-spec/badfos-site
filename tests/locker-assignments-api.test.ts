@@ -311,8 +311,13 @@ describe('GET assignments — the request budget (R48)', () => {
     const WORST_CASE_MS = SWEEP_BUDGET_MS + ONE_CALL_MS
 
     expect(WORST_CASE_MS).toBeGreaterThan(maxDuration * 1_000)
-    // The page gate is the looser bound here and must not be mistaken for the
-    // binding one: its last admitted start is budget − one request.
+    // The bound is the MAXIMUM of two paths, and this pins which one wins:
+    //   admission path:  SWEEP_BUDGET_MS + ONE_CALL_MS                     ← binds
+    //   page-gate path:  SWEEP_BUDGET_MS − REQUEST_TIMEOUT_MS + ONE_CALL_MS
+    // The second is the smaller number, so on its own it is an UNDER-estimate of
+    // this route's worst case — it bounds only a walk that reached its second
+    // page, never an order admitted at the last millisecond whose first page is
+    // exempt from the gate by R54's first semantic.
     expect(SWEEP_BUDGET_MS - REQUEST_TIMEOUT_MS + ONE_CALL_MS).toBeLessThan(WORST_CASE_MS)
   })
 
