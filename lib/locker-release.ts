@@ -173,11 +173,18 @@ export async function releaseLocker(input: {
     return { released: false, codeDeleted: false }
   }
 
+  const now = Date.now()
   // R14 — the caller's claim is checked against the STORED type, never trusted.
   // A period code that was used goes on opening the lock until `end`; only a
   // one-time code is spent by being used.
   const spent = input.codeAlreadyUsed === true && held.type === 'one_time'
-  const now = Date.now()
+  // R40 — `end` is the source of truth (R12). A code whose window has passed
+  // opens nothing: no debt to record, nothing to delete, and no pendingUntil to
+  // show. The boundary is `<=`, exactly where blockingPendingDelete stops
+  // blocking, so the two can never disagree about the same debt. Checked before
+  // `spent` because the clock does not depend on what the caller claims.
+  const expired = held.end <= now
+  const settled = expired || spent
 
   // R16 — a Firestore failure HERE propagates and the route answers 500. Saying
   // `released: false` would tell the owner the order never held a locker, which
@@ -201,7 +208,7 @@ export async function releaseLocker(input: {
       patch.pickedUpAt = input.pickedUpAt
     }
     // The order's status is never touched (§4) — the owner moves it to «הושלם».
-    if (!spent) {
+    if (!settled) {
       Object.assign(
         patch,
         debtPatch([
@@ -225,11 +232,15 @@ export async function releaseLocker(input: {
   if (!released) {
     return { released: false, codeDeleted: false }
   }
-  // R5 + R15 — a spent one-time code opens nothing, so there is no debt, no
-  // delete and NO pendingUntil: that field, not `codeDeleted`, is what tells the
-  // UI a live code still opens this locker.
-  if (spent) {
-    return { released: true, codeDeleted: false, reason: 'code_already_used' }
+  // R5 + R15 + R40 — a code that is spent or lapsed opens nothing, so there is no
+  // debt, no delete and NO pendingUntil: that field, not `codeDeleted`, is what
+  // tells the UI a live code still opens this locker.
+  if (settled) {
+    return {
+      released: true,
+      codeDeleted: false,
+      reason: expired ? 'code_expired' : 'code_already_used',
+    }
   }
 
   try {
