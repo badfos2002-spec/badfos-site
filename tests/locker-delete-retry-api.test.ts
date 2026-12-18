@@ -296,6 +296,27 @@ describe('POST /api/admin/ttlock/locker-delete-retry', () => {
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
   })
 
+  // R28 — the pruning is event-driven, and this button is one of its two events
+  // (assign is the other). It sweeps the whole lock, not just this order: the
+  // query's cap is what the accumulation would otherwise defeat, and lapsed
+  // debtors on OTHER orders are exactly what fills it.
+  it('prunes lapsed debts of every other order owing that lock', async () => {
+    h.fake.orders().set('o2', {
+      orderNumber: 1002,
+      lockerPendingDeletes: [{ ...DEBT, passcodeId: 701, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+
+    const res = await retryReq(VALID)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ cleared: true })
+    // o1's live code was deleted at the lock; o2's lapsed debt went without one.
+    expect(h.deletePasscode).toHaveBeenCalledTimes(1)
+    expect(h.fake.order('o2')?.lockerPendingDeletes).toEqual([])
+    expect(h.fake.order('o2')?.lockerPendingLockIds).toEqual([])
+  })
+
   it('never puts the passcode in the answer or in a log line', async () => {
     const spies = spyOnConsole()
     h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
