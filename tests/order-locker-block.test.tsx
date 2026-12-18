@@ -1663,6 +1663,11 @@ describe('TICKET-049A — הטוקנים והכשלים (TDD 4/5, R68)', () => {
     await resend(res(500, { error: 'server_error' }))
 
     const scope = within(block())
+    // R74 — **נמדד, לא נקרא.** מול סטאב שמחזיר 200 קבוע, הגרסה הראשונה של ה-`it`
+    // הזה עברה: היא טענה על **תוכן** השורות בלי לקבוע שהכישלון בכלל קרה, וזאת בדיוק
+    // המשפחה של «הלוג אינו נושא את הקוד» שעבר בלי שיהיה לוג. השורה הזאת היא מה
+    // שהופך את ה-`it` לטענה על תרחיש כישלון.
+    expect(scope.getByRole('alert').textContent).toBe('השרת החזיר שגיאה (500)')
     expect(scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')).toBeTruthy()
     expect(scope.getByText('מייל: הקוד נשלח')).toBeTruthy()
   })
