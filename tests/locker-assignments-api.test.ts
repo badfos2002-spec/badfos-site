@@ -165,6 +165,46 @@ describe('GET assignments — the sync', () => {
     expect(payload.syncWarning).toBeUndefined()
   })
 
+  // R54/R30 — the one case where silence would hide an outage: after a budget
+  // timeout reads as truncation, a total TTLock failure comes back looking exactly
+  // like "nothing to report" — truncated, nothing released, no exception thrown.
+  // A read that returned zero pages is what tells them apart, and it is mapped
+  // onto the warning token that already exists rather than a new surface.
+  it('warns when a read came back with no pages at all', async () => {
+    h.syncLockerPickups.mockResolvedValue({
+      checked: 3,
+      released: 0,
+      failed: 0,
+      truncated: true,
+      unreadable: 2,
+    })
+
+    const res = await assignments(req())
+    const payload = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(payload.syncWarning).toBe('sync_failed')
+    // Still answers from what is stored: a blind read is not a reason to show the
+    // owner nothing.
+    expect(payload.assignments).toHaveLength(1)
+  })
+
+  // Truncation on its own is the ordinary busy day, and it already has its test;
+  // what must not happen is truncation alone raising the alarm.
+  it('does not warn when pages were read but the sweep was cut short', async () => {
+    h.syncLockerPickups.mockResolvedValue({
+      checked: 10,
+      released: 1,
+      failed: 0,
+      truncated: true,
+      unreadable: 0,
+    })
+
+    const payload = await (await assignments(req())).json()
+
+    expect(payload.syncWarning).toBeUndefined()
+  })
+
   it('carries no syncWarning when the sync worked', async () => {
     const payload = await (await assignments(req())).json()
     expect(payload.syncWarning).toBeUndefined()
