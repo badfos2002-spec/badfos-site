@@ -383,6 +383,24 @@ export type UnlockRecord = {
 /** R52 — exported for the same reason: a budget must move when this does. */
 export const MAX_RECORD_PAGES = 5
 
+/**
+ * R53c — how many requests ONE `callV3` can issue in the worst case, each capped
+ * separately by `REQUEST_TIMEOUT_MS` and none of them cancellable:
+ *
+ *   refresh → login → send → login → send
+ *
+ * `accessTokenFor` tries the refresh token and its catch drops the cache and falls
+ * through to a full login; `callV3` then logs in once more and resends when the
+ * answer carries an auth errcode. A caller sizing a request budget multiplies THIS
+ * by the timeout.
+ *
+ * **It is not MAX_RECORD_PAGES.** The two are equal today by coincidence; this one
+ * is the shape of the auth code above, that one is the page ceiling of a single
+ * records walk. Collapsing them would make every budget follow the wrong number
+ * with nothing going red.
+ */
+export const MAX_AUTH_CHAIN_FETCHES = 5
+
 /** One record, with the doc's field names normalised. [] means "drop it". */
 function normaliseRecord(raw: Record<string, unknown>): UnlockRecord[] {
   const recordId = finiteNumber(raw.recordId)
