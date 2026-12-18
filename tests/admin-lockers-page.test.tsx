@@ -128,6 +128,11 @@ describe('/admin/lockers — the lock list', () => {
   })
 
   it('says so when the account has no locks yet', async () => {
+    // TICKET-045C: this stub answers EVERY url with {locks: []}, so the assignments
+    // call gets a body with no assignments array too and the page now also shows its
+    // Hebrew error here. That is the fixture, not the site — a real empty account
+    // returns an empty array and no error — and the behaviour on a malformed body is
+    // the one we want. Left as it is on purpose (יואב, 18.12.2026).
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ locks: [] }))))
     render(<AdminLockersPage />)
 
@@ -559,6 +564,20 @@ describe('TICKET-045C — מי יושב בכל לוקר', () => {
 
     const link = await within(card(1001)).findByRole('link')
     expect(link.className).toMatch(/min-h-\[44px\]/)
+  })
+
+  it('drops that floor from the sm breakpoint up, so the line matches «פנוי» on desktop', async () => {
+    // Measured at 1280 before this: the 44px link pushed the occupied card's form
+    // rows 24px below its neighbours' (select top 318 vs 294). The repo's pattern for
+    // a touch floor that must not reach desktop is min-h-[44px] sm:min-h-0
+    // (app/admin/leads/page.tsx); the vertical padding has to come off with it, or the
+    // line is still 36px against the 20px «פנוי» paragraph.
+    assignmentsResponse = held
+    await renderNumeric()
+
+    const link = await within(card(1001)).findByRole('link')
+    expect(link.className).toMatch(/sm:min-h-0/)
+    expect(link.className).toMatch(/sm:py-0/)
   })
 
   it('links with the Next <Link> component', () => {
