@@ -85,6 +85,40 @@ function formatWindowEnd(end: number): string {
   })
 }
 
+
+// TICKET-046D — §7/R60. One wording per state, and the fallback is PER LEG: a
+// token the screen does not know must not be guessed at across legs, because
+// «תקלת ManyChat» on the email leg asserts a fault in a service that was never
+// involved. The tokens are split by the leg that can actually produce them
+// (lib/locker-notify.ts:59, 60, 83).
+const WHATSAPP_REASONS: Record<string, string> = {
+  whatsapp_failed: 'שליחת הוואטסאפ נכשלה',
+  bad_phone: 'מספר הטלפון אינו תקין',
+  bad_locker_window: 'טווח התוקף של הקוד אינו תקין',
+  locker_released: 'הלוקר שוחרר — אין קוד לשלוח',
+}
+const EMAIL_REASONS: Record<string, string> = {
+  no_email: 'לא נשלח מייל: אין כתובת מייל בהזמנה',
+  resend_not_configured: 'לא נשלח מייל: שירות המייל אינו מוגדר',
+  email_failed: 'שליחת המייל נכשלה',
+  locker_released: 'הלוקר שוחרר — אין קוד לשלוח',
+}
+
+/**
+ * The reason, in Hebrew. The raw token NEVER reaches the screen: it can carry a
+ * phone number or a code (R35 — `unparseable IL phone: <phone>` was storing the
+ * phone on the order until שירה found it).
+ */
+function notifyReasonText(whichLeg: 'whatsapp' | 'email', reason?: string): string {
+  const map = whichLeg === 'whatsapp' ? WHATSAPP_REASONS : EMAIL_REASONS
+  if (typeof reason === 'string' && Object.prototype.hasOwnProperty.call(map, reason)) {
+    return map[reason]
+  }
+  return whichLeg === 'whatsapp' ? 'תקלת ManyChat' : 'שליחת המייל נכשלה'
+}
+
+const CLEANUP_FAILED = 'cleanup_failed'
+
 type Props = {
   order: Order
   /** רשימת המנעולים של העמוד; null = עוד לא נטענה */
@@ -97,6 +131,74 @@ type Props = {
 }
 
 const FIELD = 'h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-base'
+
+
+/**
+ * TICKET-046D / §7 / R62 — a code the gateway would not delete. The order has no
+ * `locker` field at all: releaseLocker deletes it in the very patch that records
+ * the debt, so this reads the debt, never the (gone) assignment.
+ *
+ * `reason` decides what may be claimed, NOT just `end`:
+ *  - a real delete failure → the code IS still live until `end`, and that is the
+ *    sentence the owner needs, because the locker is physically unusable.
+ *  - `cleanup_failed` → the delete SUCCEEDED and only our bookkeeping write failed.
+ *    `end` is still in the future, so keying on `end` alone would claim a live code
+ *    for a lock that has none. The row says so, and the button clears the record
+ *    locally with no gateway call (R29/R66).
+ */
+function DebtLine({ order }: { order: Order }) {
+  const [busy, setBusy] = useState(false)
+  const [cleared, setCleared] = useState<number[]>([])
+
+  const debts = (order.lockerPendingDeletes ?? []).filter(
+    (d) => d.end > Date.now() && !cleared.includes(d.lockId)
+  )
+  if (debts.length === 0) return null
+
+  // The furthest end, the same definition the lockers page uses: with two debts
+  // on one lock, the one that still opens the door is the later one.
+  const debt = debts.reduce((a, b) => (b.end > a.end ? b : a), debts[0])
+  const isLive = debt.reason !== CLEANUP_FAILED
+
+  async function clearDebt() {
+    setBusy(true)
+    try {
+      const res = await adminFetch('/api/admin/ttlock/locker-delete-retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // orderId as well as lockId: the route finds the debt by the order, and
+        // without it the button could not act at all.
+        body: JSON.stringify({ orderId: order.id, lockId: debt.lockId }),
+      })
+      const body = await res.json().catch(() => ({}))
+      // Only a confirmed clear removes the row. Anything else leaves the warning
+      // standing, because the code may still be live.
+      if (res.ok && body?.cleared === true) setCleared((prev) => [...prev, debt.lockId])
+    } catch {
+      // The row stays. A failure to reach the server is not evidence the code is gone.
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
+      <p className="text-sm font-medium text-amber-900">
+        {isLive
+          ? `הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד ${formatWindowEnd(debt.end)}`
+          : 'הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה'}
+      </p>
+      <button
+        type="button"
+        onClick={clearDebt}
+        disabled={busy}
+        className="h-11 rounded-lg border border-amber-400 bg-white px-4 text-sm font-semibold text-amber-900 disabled:opacity-60"
+      >
+        {busy ? 'מנקה…' : isLive ? 'נסה שוב למחוק' : 'נקה את הרישום'}
+      </button>
+    </div>
+  )
+}
 
 export default function OrderLockerBlock({
   order,
@@ -207,6 +309,24 @@ export default function OrderLockerBlock({
                 : `תקף עד ${formatWindowEnd(locker.end)}`}
             </p>
 
+            {/* TICKET-046D — §7/R43: the WhatsApp leg may claim ONLY that the template
+                went out. The template carries no code; the customer gets it after they
+                tap «פרטי האיסוף», so «נשלח ללקוח ✓» would be a sentence we cannot back. */}
+            {order.locker?.notify && (
+              <div className="space-y-1 text-sm text-gray-600">
+                <p>
+                  {order.locker.notify.whatsapp.sent
+                    ? 'וואטסאפ: התבנית יצאה'
+                    : `וואטסאפ לא נשלח (${notifyReasonText('whatsapp', order.locker.notify.whatsapp.reason)})`}
+                </p>
+                <p>
+                  {order.locker.notify.email.sent
+                    ? 'מייל: הקוד נשלח'
+                    : `מייל לא נשלח (${notifyReasonText('email', order.locker.notify.email.reason)})`}
+                </p>
+              </div>
+            )}
+
             {error && (
               <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
                 {error}
@@ -246,6 +366,7 @@ export default function OrderLockerBlock({
           </>
         ) : (
           <>
+            <DebtLine order={order} />
             {locksError ? (
               <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
                 {locksError}
