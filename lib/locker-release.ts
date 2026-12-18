@@ -31,6 +31,24 @@ const CLEANUP_ATTEMPTS = 3
 /** The reason stored on the debt until an attempt has actually failed (§4 step 5). */
 const NOT_YET_TRIED = 'delete_pending'
 
+/**
+ * R29 — our OWN record that the code is gone from the lock and only the
+ * bookkeeping write failed. «נסה שוב» clears a debt carrying this without calling
+ * the lock: R6 forbids inventing a meaning for an undocumented errcode, and says
+ * nothing about evidence we wrote ourselves. Without it the owner would wait for
+ * the code's `end` on a locker whose code was already deleted.
+ */
+const CLEANUP_FAILED = 'cleanup_failed'
+
+/**
+ * R28 — how many debtors one lock's query reads. Nothing writes to an order when
+ * its debt merely lapses, so its id keeps matching forever; with seven more locks
+ * coming and a «בינוני» gateway signal, a smaller cap would stop being a guard and
+ * become a promise to miss the blocking debt behind lapsed ones. clearExpiredDebts
+ * is what keeps the set small enough for this cap to hold.
+ */
+const MAX_DEBTORS = 20
+
 export type ReleaseOutcome = {
   released: boolean
   codeDeleted: boolean
@@ -70,7 +88,10 @@ function debtPatch(debts: LockerPendingDelete[]): Record<string, unknown> {
  * «נסה שוב למחוק». Matching on passcodeId and not on lockId is what stops it
  * clearing a code that was never deleted.
  */
-async function clearDebt(orderRef: FirebaseFirestore.DocumentReference, passcodeId: number) {
+async function clearDebt(
+  orderRef: FirebaseFirestore.DocumentReference,
+  passcodeId: number
+): Promise<boolean> {
   for (let attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt++) {
     try {
       await adminDb.runTransaction(async (t) => {
@@ -80,11 +101,12 @@ async function clearDebt(orderRef: FirebaseFirestore.DocumentReference, passcode
         if (left.length === debts.length) return
         t.update(orderRef, debtPatch(left))
       })
-      return
+      return true
     } catch {
       // Nothing is logged: a Firestore message can carry document data.
     }
   }
+  return false
 }
 
 /**
@@ -197,35 +219,103 @@ export async function releaseLocker(input: {
     await recordAttempt(orderRef, released.passcodeId, reason).catch(() => {})
     return { released: true, codeDeleted: false, reason, pendingUntil: released.end }
   }
-  await clearDebt(orderRef, released.passcodeId)
-  return { released: true, codeDeleted: true }
+  if (await clearDebt(orderRef, released.passcodeId)) {
+    return { released: true, codeDeleted: true }
+  }
+  // §4 step 4 — the delete really did succeed, so there is no pendingUntil: no
+  // live code opens this locker (R15). The debt that stands is marked with our
+  // own evidence, which is what lets «נסה שוב» clear it without the lock (R29).
+  await recordAttempt(orderRef, released.passcodeId, CLEANUP_FAILED).catch(() => {})
+  return { released: true, codeDeleted: true, reason: CLEANUP_FAILED }
 }
 
-/** TICKET-046 — ניסיון חוזר למחוק קוד שנשאר חוב על המנעול. לא זורק. */
+/**
+ * TICKET-046 — ניסיון חוזר למחוק קוד שנשאר חוב על המנעול. לא זורק.
+ *
+ * R29 — three different situations reach this button and they are not the same
+ * work. A gateway call is spent only on a code that can still open the lock:
+ *  1. a lapsed debt (`end` passed) is cleared locally — it opens nothing (R12),
+ *     so deleting it at the lock buys nothing and only risks R6's dead end;
+ *  2. a `cleanup_failed` debt is cleared locally — that is our own record that
+ *     the code is already gone from the lock;
+ *  3. the one live blocking debt gets the call, chosen by blockingPendingDelete
+ *     itself so that "which debt matters" has exactly one definition here.
+ */
 export async function retryPendingDelete(input: {
   orderId: string
   lockId: number
 }): Promise<{ cleared: boolean; reason?: string }> {
   const orderRef = adminDb.collection('orders').doc(input.orderId)
-  const snap = await orderRef.get()
-  const pending = debtsOf(snap.data()).find((d) => d.lockId === input.lockId)
-  if (!pending) {
-    return { cleared: false, reason: 'no_pending_delete' }
+  const now = Date.now()
+
+  const settled = debtsOf((await orderRef.get()).data()).filter(
+    (d) => d.lockId === input.lockId && (d.end <= now || d.reason === CLEANUP_FAILED)
+  )
+  for (const debt of settled) {
+    await clearDebt(orderRef, debt.passcodeId)
   }
+
+  // Re-read: the sweep above rewrote the array, and the block must be decided on
+  // what is actually stored now.
+  const fresh = await orderRef.get()
+  const blocking = debtsOf(fresh.data())
+    .filter((d) => d.lockId === input.lockId && d.end > now)
+    .reduce<LockerPendingDelete | null>((far, d) => (!far || d.end > far.end ? d : far), null)
+  // Nothing blocks any more — somebody else got there first, or everything on
+  // this lock was settled above. The card refreshes as free, which is the truth.
+  if (!blocking) {
+    return { cleared: true }
+  }
+
   try {
-    await deletePasscode({ lockId: pending.lockId, passcodeId: pending.passcodeId })
+    await deletePasscode({ lockId: blocking.lockId, passcodeId: blocking.passcodeId })
   } catch (error) {
     return { cleared: false, reason: failureReason(error) }
   }
-  await clearDebt(orderRef, pending.passcodeId)
+  await clearDebt(orderRef, blocking.passcodeId)
   return { cleared: true }
+}
+
+/**
+ * TICKET-046 — גוזם את החובות שפגו מההזמנות שחייבות על המנעול הזה (R28). לא זורק.
+ *
+ * Event-driven and bounded: assign and the retry route call it, nothing schedules
+ * it. A lapsed debt already stops blocking by itself (§3.2), so this changes no
+ * decision — it keeps `lockerPendingLockIds` from matching an order forever, which
+ * is what would eventually push the blocking debt past the query's cap.
+ * Every lapsed entry on a document it had to read anyway is pruned, not only the
+ * ones for this lock: it is the same single write.
+ */
+export async function clearExpiredDebts(lockId: number): Promise<{ cleared: number }> {
+  const now = Date.now()
+  let cleared = 0
+  const debtors = await pendingDebtQuery(lockId).get()
+  for (const doc of debtors.docs) {
+    try {
+      cleared += await adminDb.runTransaction(async (t) => {
+        const fresh = await t.get(doc.ref)
+        const debts = debtsOf(fresh.data())
+        const left = debts.filter((d) => d.end > now)
+        if (left.length === debts.length) return 0
+        t.update(doc.ref, debtPatch(left))
+        return debts.length - left.length
+      })
+    } catch {
+      // A pruning that failed changes nothing: the lapsed debt blocks nothing
+      // already, and the next assign on this lock tries again.
+    }
+  }
+  return { cleared }
 }
 
 /** TICKET-046 — ההזמנות שחייבות קוד על המנעול הזה (array-contains, ראו R3). */
 export function pendingDebtQuery(lockId: number): Query {
   // Firestore cannot query a sub-field of an array element, so "who owes a code
   // on this lock" is only askable through the parallel list of plain numbers.
-  return adminDb.collection('orders').where('lockerPendingLockIds', 'array-contains', lockId)
+  return adminDb
+    .collection('orders')
+    .where('lockerPendingLockIds', 'array-contains', lockId)
+    .limit(MAX_DEBTORS)
 }
 
 /**
