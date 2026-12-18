@@ -401,6 +401,24 @@ describe('releaseLocker — a second debt', () => {
     expect(order?.lockerPendingLockIds).toEqual([LOCK_B, LOCK_A])
   })
 
+  // R23, structurally — the two arrays are never written apart. A patch that
+  // rewrites lockerPendingDeletes without re-deriving lockerPendingLockIds
+  // leaves the parallel list describing an array it no longer matches, and that
+  // list is the ONLY way «who owes a code on this lock» can be asked.
+  it('never writes the debts array without re-deriving the ids', async () => {
+    patchOrder('o1', { locker: HELD })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    const debtWrites = h.fake.writes.filter((w) => 'lockerPendingDeletes' in w.patch)
+    // The release transaction and the reason update (§4 step 5) both rewrite it.
+    expect(debtWrites.length).toBe(2)
+    for (const write of debtWrites) {
+      expect(Object.keys(write.patch)).toContain('lockerPendingLockIds')
+    }
+  })
+
   it('clears only its own entry when the delete succeeds', async () => {
     patchOrder('o1', { locker: HELD, lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
 
