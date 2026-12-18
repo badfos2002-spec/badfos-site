@@ -262,10 +262,18 @@ describe('renewLockerCode — the order of operations', () => {
 })
 
 describe('renewLockerCode — the old code becomes a debt in the same write', () => {
-  it('appends the old code as a debt row, with the lock number and the old window', async () => {
+  it('writes the old code into lockerPendingDeletes in the SAME write as the new locker', async () => {
     await renewLockerCode(INPUT)
 
-    const rows = debts()
+    // Asserted on the WRITE and not on the surviving document, because the claim
+    // is «in the same write»: with a delete that succeeds, the tail CLEARS this
+    // row again a moment later, and a case that read the final document would be
+    // measuring the tail rather than the write. `clearExpiredDebts` makes no
+    // write here (no debtors), so the transaction's patch is writes[0].
+    const tx = h.fake.writes[0]
+    expect(tx.patch).toHaveProperty('locker')
+    expect(tx.patch.lockerPendingLockIds).toEqual([LOCK_A])
+    const rows = tx.patch.lockerPendingDeletes as Record<string, unknown>[]
     expect(rows).toHaveLength(1)
     expect(rows[0]).toStrictEqual({
       lockId: LOCK_A,
@@ -373,16 +381,25 @@ describe('renewLockerCode — the old code at the gateway', () => {
   })
 
   it('a delete that succeeded while the bookkeeping write failed is pending with cleanup_failed (R62)', async () => {
-    // The delete succeeds; the row cannot be cleared. The fake refuses the
-    // clearing transaction only, which is what the tail swallow-guards.
+    // The delete succeeds and only the CLEARING write fails. The step-2 write
+    // and the MARKING write must both get through, or the case cannot say «the
+    // row is marked» at all — and that is the half of R62 that matters to the
+    // screen. `clearDebt` gives up after three attempts; that count is private
+    // in locker-release.ts:72, and if it ever changes this case goes RED (the
+    // next attempt would succeed and the outcome would be 'deleted'), never
+    // silently green.
+    const CLEANUP_ATTEMPTS_IN_RELEASE = 3
     const realRunTransaction = h.fake.db.runTransaction
-    let saved = false
+    let seen = 0
+    let refused = 0
     h.fake.db.runTransaction = ((fn: (t: unknown) => Promise<unknown>) => {
-      if (!saved) {
-        saved = true
-        return realRunTransaction(fn)
+      seen += 1
+      // 1 = step 2. 2..4 = clearDebt's attempts. 5 = recordAttempt, which marks.
+      if (seen > 1 && refused < CLEANUP_ATTEMPTS_IN_RELEASE) {
+        refused += 1
+        return Promise.reject(new Error('the clearing write is refused'))
       }
-      return Promise.reject(new Error('cleanup write refused'))
+      return realRunTransaction(fn)
     }) as typeof realRunTransaction
 
     const out = await renewLockerCode(INPUT)
@@ -391,6 +408,7 @@ describe('renewLockerCode — the old code at the gateway', () => {
     expect(out).toMatchObject({ ok: true, oldCode: 'pending', reason: CLEANUP_FAILED })
     // R62 — the row stays, carrying its original future `end`, and it is marked
     // with our own evidence so «נסה שוב» can clear it without the lock.
+    expect(refused).toBe(CLEANUP_ATTEMPTS_IN_RELEASE)
     expect(debts()).toHaveLength(1)
     expect(debts()[0]).toMatchObject({ code: OLD_CODE, reason: CLEANUP_FAILED })
   })
@@ -542,9 +560,20 @@ describe('§5 — a pickup with the renewed-away code still releases (R72: a tes
     // spent one-time code as needing no delete and no debt, so a `true` here
     // would skip both. With a period code the flag changes nothing and the case
     // would discriminate nothing.
-    h.fake = createFakeOrdersDb(seed({ locker: locker({ type: 'one_time' }) }))
+    // The old code is LAPSED, which is the Lead's own named scenario and the
+    // reason option A exists: «a pickup on Monday with code X, no sync, X
+    // lapses, a renewal on Friday». It also happens to be the ONLY state in
+    // which this case can measure anything — with a delete that SUCCEEDS the
+    // tail clears the debt row, the old code leaves `openableCodes` entirely,
+    // and no sync could ever match Monday's pickup. The evidence surviving is
+    // the whole point of writing the row even for a code that lapsed.
+    h.fake = createFakeOrdersDb(
+      seed({ locker: locker({ type: 'one_time', end: OLD_END_LAPSED }) })
+    )
     const renewed = await renewLockerCode({ ...INPUT, type: 'one_time' })
-    expect(renewed).toMatchObject({ ok: true })
+    expect(renewed).toMatchObject({ ok: true, oldCode: 'lapsed' })
+    // The row that carries the old code into the sweep's reading.
+    expect(debts()[0]).toMatchObject({ code: OLD_CODE, lockId: LOCK_A })
     h.deletePasscode.mockClear()
 
     // The pickup happened BEFORE the renewal and AFTER the original assignment.
@@ -553,12 +582,22 @@ describe('§5 — a pickup with the renewed-away code still releases (R72: a tes
     const pickedAt = ASSIGNED_AT + HOUR
     expect(pickedAt).toBeGreaterThan(ASSIGNED_AT)
     expect(pickedAt).toBeLessThan(savedLocker().renewedAt as number)
+    // and inside the old code's own window, so the record describes a pickup
+    // that code could really have performed.
+    expect(pickedAt).toBeLessThan(OLD_END_LAPSED)
+    // The whole type, not a convenient subset: `recordType` and `success` carry
+    // weight (keyboardPwd also holds a card or fingerprint number, and a FAILED
+    // attempt carries the code that was typed), so a fixture that omits the
+    // fields the reader checks would be testing a shape the API never returns.
     const record: UnlockRecord = {
+      recordId: 9001,
       lockId: LOCK_A,
       recordType: 4,
       success: 1,
+      username: 'badfos2002@gmail.com',
       keyboardPwd: OLD_CODE,
       lockDate: pickedAt,
+      serverDate: pickedAt + 2_000,
     }
     h.readUnlockRecords.mockResolvedValue({ records: [record], truncated: false, pagesRead: 1 })
 
