@@ -51,6 +51,7 @@ vi.mock('@/lib/ttlock', () => ({
 import {
   releaseLocker,
   retryPendingDelete,
+  clearExpiredDebts,
   pendingDebtQuery,
   blockingPendingDelete,
 } from '@/lib/locker-release'
@@ -58,20 +59,32 @@ import {
 const LOCK_A = 532323
 const LOCK_B = 532324
 
-/** The locker o1 holds in most cases. `end` is deliberately far in the future:
- *  a stale code that still opens is the whole subject of this ticket. */
+/**
+ * The fixtures are relative to the real clock on purpose. Under R28 and R29 the
+ * code compares a debt's `end` to Date.now() to decide whether the code can still
+ * open the lock, so a hard-coded epoch would quietly turn into a lapsed debt the
+ * day the file aged past it, and the "live debt" cases would stop testing
+ * anything. Only blockingPendingDelete takes `now` as an argument and is
+ * therefore independent of the clock.
+ */
+const NOW = Date.now()
+const SIX_HOURS = 6 * 3600 * 1000
+/** A code that still opens the lock — the whole subject of this ticket. */
+const LIVE_END = NOW + SIX_HOURS
+/** A code whose window has passed: it opens nothing, so it blocks nothing (R12). */
+const LAPSED_END = NOW - SIX_HOURS
+
+/** The locker o1 holds in most cases. */
 const HELD = {
   lockId: LOCK_A,
   number: 1,
   code: '0563456',
   passcodeId: 777,
   type: 'period' as const,
-  start: 1_764_000_000_000,
-  end: 1_764_021_600_000,
-  assignedAt: 1_764_000_000_000,
+  start: NOW - 1_000,
+  end: LIVE_END,
+  assignedAt: NOW - 1_000,
 }
-
-const HELD_B = { ...HELD, lockId: LOCK_B, number: 2, code: '9876543', passcodeId: 778 }
 
 /** A debt already on the order, for the OTHER locker — R3's "an order can owe two". */
 const OLD_DEBT = {
@@ -79,8 +92,8 @@ const OLD_DEBT = {
   number: 2,
   code: '1112223',
   passcodeId: 701,
-  end: 1_764_030_000_000,
-  lastTriedAt: 1_764_000_000_000,
+  end: LIVE_END,
+  lastTriedAt: NOW - 1_000,
   reason: 'delete_pending',
 }
 
@@ -443,12 +456,37 @@ describe('releaseLocker — the cleanup fails after a successful delete', () => 
 
     const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
 
-    // The delete really did succeed — the answer does not lie about it.
-    expect(outcome).toEqual({ released: true, codeDeleted: true })
+    // The delete really did succeed — the answer does not lie about it — and
+    // there is no pendingUntil, because no live code opens this locker any more
+    // (R15). 'cleanup_failed' is what later tells «נסה שוב» it may clear this
+    // debt without calling the lock at all (R29).
+    expect(outcome).toEqual({ released: true, codeDeleted: true, reason: 'cleanup_failed' })
     expect(calls).toBe(4)
     expect(h.deletePasscode).toHaveBeenCalledTimes(1)
     expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
       expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
+    ])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
+  // Our OWN record that the code is gone from the lock. R6 forbids inventing a
+  // meaning for an undocumented errcode; it says nothing about evidence we wrote
+  // ourselves, and this mark is what frees a stuck locker before its `end`.
+  it('marks the debt cleanup_failed, so a retry can clear it without the lock', async () => {
+    patchOrder('o1', { locker: HELD })
+    let calls = 0
+    wrapTransactions(async (real, fn) => {
+      calls++
+      // 1 = the release, 2..4 = the three cleanup attempts, 5 = the marking.
+      if (calls >= 2 && calls <= 4) throw new Error('contention')
+      return real(fn)
+    })
+
+    await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(calls).toBe(5)
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ passcodeId: 777, reason: 'cleanup_failed' }),
     ])
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
   })
@@ -472,12 +510,13 @@ describe('releaseLocker — the cleanup fails after a successful delete', () => 
 // --- 8. blockingPendingDelete — one decision, used in two places -----------
 
 describe('blockingPendingDelete', () => {
-  const NOW = 1_764_020_000_000
+  /** Passed in, so these cases never depend on the wall clock. */
+  const AT = 1_764_020_000_000
 
   it('blocks while the stale code still opens the lock', () => {
-    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: NOW + 1 }] })
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: AT + 1 }] })
 
-    const blocking = blockingPendingDelete([docOf('o1')], LOCK_A, NOW)
+    const blocking = blockingPendingDelete([docOf('o1')], LOCK_A, AT)
 
     expect(blocking?.pending.lockId).toBe(LOCK_A)
     expect(blocking?.orderNumber).toBe(1001)
@@ -485,31 +524,31 @@ describe('blockingPendingDelete', () => {
 
   // The block lifts by itself: past `end` the code no longer opens the lock.
   it('returns null once end has passed', () => {
-    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: NOW }] })
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, end: AT }] })
 
-    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, AT)).toBeNull()
   })
 
   it('ignores an entry for another lock', () => {
-    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_B, end: NOW + 1 }] })
+    patchOrder('o1', { lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_B, end: AT + 1 }] })
 
-    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, AT)).toBeNull()
   })
 
   it('picks the entry that blocks longest when an order owes the lock twice', () => {
     patchOrder('o1', {
       lockerPendingDeletes: [
-        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: NOW + 1 },
-        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 702, end: NOW + 5_000 },
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: AT + 1 },
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 702, end: AT + 5_000 },
       ],
     })
 
-    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)?.pending.passcodeId).toBe(702)
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, AT)?.pending.passcodeId).toBe(702)
   })
 
   it('no documents and no entries mean no block', () => {
-    expect(blockingPendingDelete([], LOCK_A, NOW)).toBeNull()
-    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)).toBeNull()
+    expect(blockingPendingDelete([], LOCK_A, AT)).toBeNull()
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, AT)).toBeNull()
   })
 })
 
@@ -526,79 +565,197 @@ describe('pendingDebtQuery', () => {
     expect(forA.docs.map((d) => d.id)).toEqual(['o2'])
     expect(forB.docs.map((d) => d.id).sort()).toEqual(['o1', 'o2'])
   })
+
+  // R28 — the cap is 20, not 5. With seven more locks coming and a «בינוני»
+  // gateway signal on lock «1», debtors accumulate; a cap of 5 would stop being a
+  // guard and become a promise to miss the blocking debt behind lapsed ones.
+  // clearExpiredDebts is what keeps the set small enough for this cap to hold.
+  it('reads at most 20 orders', async () => {
+    for (let i = 0; i < 25; i++) {
+      h.fake.orders().set(`debtor${i}`, {
+        orderNumber: 2000 + i,
+        lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 900 + i }],
+        lockerPendingLockIds: [LOCK_A],
+      })
+    }
+
+    const docs = (await pendingDebtQuery(LOCK_A).get()).docs
+    expect(docs).toHaveLength(20)
+  })
 })
 
-// --- 10. retryPendingDelete — «נסה שוב למחוק» -----------------------------
+// --- 10. retryPendingDelete — «נסה שוב למחוק», R29 ------------------------
 
 describe('retryPendingDelete', () => {
-  it('clears the entry and its id when the delete succeeds, leaving the other alone', async () => {
+  // R29 case 1 — `end` is the source of truth (R12): a lapsed code opens nothing,
+  // so spending a gateway call on it buys nothing and only risks R6's dead end.
+  it('clears a lapsed debt locally, without calling the lock at all', async () => {
     patchOrder('o1', {
-      lockerPendingDeletes: [OLD_DEBT, { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, code: '0563456' }],
-      lockerPendingLockIds: [LOCK_B, LOCK_A],
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
     })
 
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
 
     expect(result).toEqual({ cleared: true })
-    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
-    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([OLD_DEBT])
-    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_B])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
   })
 
-  it('leaves the debt and returns a reason when the delete fails', async () => {
+  // R29 case 2 — evidence WE wrote: the delete succeeded and only the bookkeeping
+  // write failed. This is what releases the locker R9 accepted as stuck.
+  it('clears a cleanup_failed debt locally, without calling the lock at all', async () => {
     patchOrder('o1', {
-      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777 }],
+      lockerPendingDeletes: [
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END, reason: 'cleanup_failed' },
+      ],
       lockerPendingLockIds: [LOCK_A],
     })
-    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
 
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
 
-    expect(result).toEqual({ cleared: false, reason: '-3003' })
-    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
-      expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
-    ])
-    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+    expect(result).toEqual({ cleared: true })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
   })
 
-  // R23 — one order can owe the SAME lock twice: released from it, the delete
-  // failed, the debt's `end` passed so §3.2 stopped blocking, the locker was
-  // re-let to that order and released again. Clearing by lockId would take the
-  // wrong entry or both, and FieldValue.arrayRemove(lockId) would strip the id
-  // while a live debt still owes it — re-letting a locker whose code opens.
-  it('clears one of two debts on the same lock by passcodeId, leaving the other blocking', async () => {
-    const expired = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: 1_764_010_000_000 }
-    const live = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: 1_764_030_000_000 }
-    patchOrder('o1', { lockerPendingDeletes: [expired, live], lockerPendingLockIds: [LOCK_A, LOCK_A] })
+  // R29 case 3 — one gateway call, and for the entry blockingPendingDelete would
+  // name, so "which debt matters" has exactly one definition in the file.
+  it('spends its one gateway call on the blocking debt, not on a lapsed one', async () => {
+    const lapsed = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: LAPSED_END }
+    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: LIVE_END }
+    patchOrder('o1', { lockerPendingDeletes: [lapsed, blocking], lockerPendingLockIds: [LOCK_A, LOCK_A] })
 
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
 
     expect(result).toEqual({ cleared: true })
     expect(h.deletePasscode).toHaveBeenCalledTimes(1)
-    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 701 })
-    // The survivor is still there, and the id list is DERIVED from it — one 5,
-    // not zero and not two.
-    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([live])
-    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
-    // And the lock stays blocked, because the survivor's code still opens it.
-    expect(blockingPendingDelete([docOf('o1')], LOCK_A, 1_764_020_000_000)?.pending.passcodeId).toBe(777)
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
   })
 
-  it('does not touch the lock when the order owes nothing on it', async () => {
+  it('picks the furthest end when two live debts owe the same lock', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: NOW + 1_000 },
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END },
+      ],
+      lockerPendingLockIds: [LOCK_A, LOCK_A],
+    })
+
+    await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
+  })
+
+  // R23 — the clear is keyed on passcodeId and the ids are re-derived from the
+  // survivors. Clearing by lockId, or FieldValue.arrayRemove(lockId), would strip
+  // the id while a live debt still owes it and re-let a locker whose code opens.
+  it('keeps the blocking debt when the lock refuses, having pruned the lapsed one', async () => {
+    const lapsed = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: LAPSED_END }
+    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: LIVE_END }
+    patchOrder('o1', { lockerPendingDeletes: [lapsed, blocking], lockerPendingLockIds: [LOCK_A, LOCK_A] })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: '-3003' })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([blocking])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+    expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)?.pending.passcodeId).toBe(777)
+  })
+
+  // Nothing blocks any more — somebody else got there first. The card refreshes
+  // as free, which is the truth, instead of showing the owner an error.
+  it('answers cleared: true without touching the lock when nothing blocks', async () => {
     patchOrder('o1', { lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
 
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
 
-    expect(result).toEqual({ cleared: false, reason: 'no_pending_delete' })
+    expect(result).toEqual({ cleared: true })
     expect(h.deletePasscode).not.toHaveBeenCalled()
     expect(h.fake.writes).toEqual([])
   })
 
-  it('an unknown order is not an error', async () => {
+  it('an unknown order is not an error and writes nothing', async () => {
     const result = await retryPendingDelete({ orderId: 'nope', lockId: LOCK_A })
 
-    expect(result).toEqual({ cleared: false, reason: 'no_pending_delete' })
+    expect(result).toEqual({ cleared: true })
     expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('leaves a debt for another lock completely alone', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [OLD_DEBT, { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END }],
+      lockerPendingLockIds: [LOCK_B, LOCK_A],
+    })
+
+    await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([OLD_DEBT])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_B])
+  })
+})
+
+// --- 11. clearExpiredDebts — R28 ------------------------------------------
+
+// Seven more locks are coming (names 2–8) and lock «1»'s gateway signal is
+// «בינוני», so a failed delete is ordinary and debts pile up. Nothing writes to an
+// order when its debt merely lapses, so lockerPendingLockIds would keep matching
+// it forever — and then the query's limit stops being a guard and becomes a
+// promise to miss the blocking debt behind a wall of dead ones.
+describe('clearExpiredDebts', () => {
+  it('prunes the lapsed debts and leaves the live one, re-deriving the ids', async () => {
+    const live = { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END }
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: LAPSED_END }, live],
+      lockerPendingLockIds: [LOCK_A, LOCK_A],
+    })
+
+    const result = await clearExpiredDebts(LOCK_A)
+
+    expect(result).toEqual({ cleared: 1 })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([live])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when every debt on the lock is still live', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+
+    expect(await clearExpiredDebts(LOCK_A)).toEqual({ cleared: 0 })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('prunes across every order that owes the lock', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+    patchOrder('o2', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 702, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+
+    expect(await clearExpiredDebts(LOCK_A)).toEqual({ cleared: 2 })
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
+    expect(h.fake.order('o2')?.lockerPendingLockIds).toEqual([])
+  })
+
+  it('does not touch an order that owes only another lock', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_B, passcodeId: 701, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_B],
+    })
+
+    expect(await clearExpiredDebts(LOCK_A)).toEqual({ cleared: 0 })
     expect(h.fake.writes).toEqual([])
   })
 })
