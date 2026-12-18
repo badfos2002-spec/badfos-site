@@ -461,7 +461,10 @@ describe('releaseLocker — the cleanup fails after a successful delete', () => 
     // (R15). 'cleanup_failed' is what later tells «נסה שוב» it may clear this
     // debt without calling the lock at all (R29).
     expect(outcome).toEqual({ released: true, codeDeleted: true, reason: 'cleanup_failed' })
-    expect(calls).toBe(4)
+    // 1 release + 3 cleanup attempts + 1 attempt to mark the debt cleanup_failed.
+    // Here even the marking fails, so the debt keeps the reason the release wrote
+    // — which costs the local clear, and nothing else.
+    expect(calls).toBe(5)
     expect(h.deletePasscode).toHaveBeenCalledTimes(1)
     expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
       expect.objectContaining({ lockId: LOCK_A, passcodeId: 777 }),
