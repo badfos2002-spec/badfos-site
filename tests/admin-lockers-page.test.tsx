@@ -599,3 +599,142 @@ describe('the admin nav', () => {
     expect(layout.slice(0, end)).toMatch(/^\s*Lock,$/m)
   })
 })
+
+// ---------------------------------------------------------------------------
+// TICKET-046D — the screen finally reads what the route already writes.
+// Two sync tokens (§7/R56/R60) and the amber «live code» line (R15/R62).
+// Fixtures are relative to Date.now() on purpose (R38): a fixed epoch `end`
+// is already in the past, and every assertion here turns on end > now.
+// ---------------------------------------------------------------------------
+
+const SYNC_FAILED_TEXT = 'לא הצלחנו לבדוק מול המנעולים כרגע — הרשימה עשויה להיות לא מעודכנת'
+const SYNC_PARTIAL_TEXT = 'לא הצלחנו לקרוא את כל ההיסטוריה של הלוקר — שחררו ידנית'
+
+/** A debt the owner must act on: the code was never deleted and still opens. */
+function liveDebt(lockId: number) {
+  return { lockId, end: Date.now() + 3_600_000, reason: 'ttlock_delete_failed' }
+}
+
+describe('/admin/lockers — the two sync warnings (TICKET-046D)', () => {
+  it('maps sync_failed to its settled Hebrew', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_failed' }))
+    await renderAndWait()
+
+    expect(await screen.findByText(SYNC_FAILED_TEXT)).toBeInTheDocument()
+  })
+
+  it('maps sync_partial to its settled Hebrew, which is a different sentence', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_partial' }))
+    await renderAndWait()
+
+    expect(await screen.findByText(SYNC_PARTIAL_TEXT)).toBeInTheDocument()
+    // Not the other one: two tokens that rendered the same sentence would make
+    // «history unreadable» and «locks unreachable» indistinguishable to the owner.
+    expect(screen.queryByText(SYNC_FAILED_TEXT)).toBeNull()
+  })
+
+  it('an unknown token renders «תקלת סנכרון» and never the token itself (R35)', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], syncWarning: 'sync_something_new' }))
+    await renderAndWait()
+
+    expect(await screen.findByText('תקלת סנכרון')).toBeInTheDocument()
+    // The raw token is English debug text in a Hebrew admin screen, and R35 bans
+    // it outright: whatever the route grows next, the owner never reads a token.
+    expect(screen.queryByText(/sync_something_new/)).toBeNull()
+    expect(document.body.textContent).not.toContain('sync_something_new')
+  })
+
+  it('no syncWarning key at all means no warning — absence, not a falsy value', async () => {
+    assignmentsResponse = () => new Response(JSON.stringify({ assignments: [] }))
+    await renderAndWait()
+
+    expect(screen.queryByText(SYNC_FAILED_TEXT)).toBeNull()
+    expect(screen.queryByText(SYNC_PARTIAL_TEXT)).toBeNull()
+    expect(screen.queryByText('תקלת סנכרון')).toBeNull()
+  })
+})
+
+describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => {
+  it('shows «קוד ישן עדיין תקף עד» on the card of a lock that owes a live code', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    expect(await within(card(532_323)).findByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
+  })
+
+  it('shows it on a FREE locker — a locker owing a code is by definition unoccupied', async () => {
+    // NUMERIC_LOCKS, not LOCKS: «פנוי» is only ever rendered for a lock whose name
+    // IS a locker number (contract §2). With the pilot's «מנעול לוקר 1» names the
+    // line reads «לא משויך» instead, and this case would have gone red for a
+    // reason that has nothing to do with the debt.
+    locksResponse = () => new Response(JSON.stringify({ locks: NUMERIC_LOCKS }))
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(1001)] }))
+    render(<AdminLockersPage />)
+    await waitFor(() => card(1001))
+
+    const one = within(card(1001))
+    // Both at once: the locker is free to let AND a stale code still opens it.
+    // That pair is the whole decision the owner is making on this card.
+    expect(await one.findByText('פנוי')).toBeInTheDocument()
+    expect(one.getByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
+  })
+
+  it('a cleanup_failed debt never claims validity, because that code WAS deleted (R62)', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { lockId: 532_323, end: Date.now() + 3_600_000, reason: 'cleanup_failed' },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    const one = within(card(532_323))
+    // The delete really did succeed there (locker-release.ts:274-277) and only our
+    // own cleanup write failed, so the end is in the future while NO live code
+    // opens the locker. Saying «עדיין תקף» here is a false claim on screen.
+    expect(one.queryByText(/עדיין תקף/)).toBeNull()
+    // R29 still needs its retry: the debt is real bookkeeping, just not a live code.
+    expect(await one.findByRole('button', { name: 'נסה שוב למחוק' })).toBeInTheDocument()
+  })
+
+  it('a lapsed debt shows nothing: end <= now opens no door', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { lockId: 532_323, end: Date.now() - 1, reason: 'ttlock_delete_failed' },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    expect(within(card(532_323)).queryByText(/עדיין תקף/)).toBeNull()
+  })
+
+  it('the debt lands on its own lock only', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    expect(within(card(991_100)).queryByText(/עדיין תקף/)).toBeNull()
+    expect(within(card(773_300)).queryByText(/עדיין תקף/)).toBeNull()
+  })
+
+  it('asks the route only about the locks it is showing (array-contains-any needs them)', async () => {
+    await renderAndWait()
+
+    await waitFor(() => expect(assignmentsCalls.length).toBeGreaterThan(0))
+    const asked = new URL(assignmentsCalls[0].url, 'https://badfos.co.il')
+    const ids = (asked.searchParams.get('lockIds') ?? '').split(',').filter(Boolean)
+    expect(ids.sort()).toEqual(['532323', '773300', '991100'])
+  })
+})
