@@ -218,5 +218,76 @@ describe('GET assignments — pendingDeletes, the producer the screen reads', ()
     const body = await (await assignments(req(String(LOCK_A)))).json()
 
     expect(body.pendingDeletes).toHaveLength(MAX_DEBT_ROWS)
+    // A full page is a read that hit its ceiling: debts beyond it were never read,
+    // so the list on screen may be short and must say so (R36, ticket line 49).
+    // Silent truncation here is the one failure the screen cannot show, because a
+    // page missing its amber line looks exactly like a page with nothing to warn about.
+    expect(body.syncWarning).toBe('sync_failed')
+  })
+
+  it('warns on nothing when the read came back below its ceiling', async () => {
+    const orders: Record<string, Record<string, unknown>> = {}
+    for (let i = 0; i < MAX_DEBT_ROWS - 1; i++) orders[`o${i}`] = debtor(LOCK_A)
+    h.fake = createFakeOrdersDb({ orders })
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(body.pendingDeletes).toHaveLength(MAX_DEBT_ROWS - 1)
+    expect(Object.keys(body)).not.toContain('syncWarning')
+  })
+
+  it('keys the warning on the READ, not on the rows that survived filtering', async () => {
+    // The ceiling is reached by documents; `end > now` and `asked` then cut the rows
+    // down. Keying on the surviving rows would report "all well" precisely when
+    // debtors went unread — the same class as reading a written number instead of
+    // the acceptance condition.
+    const orders: Record<string, Record<string, unknown>> = {}
+    for (let i = 0; i < MAX_DEBT_ROWS; i++) {
+      orders[`o${i}`] = debtor(LOCK_A, 'ttlock_delete_failed', NOW - 1)
+    }
+    h.fake = createFakeOrdersDb({ orders })
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(Object.keys(body)).not.toContain('pendingDeletes')
+    expect(body.syncWarning).toBe('sync_failed')
+  })
+
+  it('outranks the sweep\'s sync_partial — an unreadable debt list beats a partial history', async () => {
+    const orders: Record<string, Record<string, unknown>> = {}
+    for (let i = 0; i < MAX_DEBT_ROWS; i++) orders[`o${i}`] = debtor(LOCK_A)
+    h.fake = createFakeOrdersDb({ orders })
+    h.syncLockerPickups.mockResolvedValue({ checked: 1, released: 0, failed: 0, partial: 1, unreadable: 0 })
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(body.syncWarning).toBe('sync_failed')
+  })
+
+  it('asks about more locks than Firestore allows, and says the list may be short (R69)', async () => {
+    // R63 built a wall in the fake at 31 values. A silent `.slice(0, 30)` in the
+    // route would arrange for that wall never to be reached from production — a
+    // guard that disables the thing it guards. 8 locks today is exactly when R63
+    // says to decide, not after someone adds locks and finds out in production.
+    h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
+    const many = [LOCK_A, ...Array.from({ length: 30 }, (_, i) => 900_000 + i)]
+
+    const body = await (await assignments(req(many.join(',')))).json()
+
+    expect(body.syncWarning).toBe('sync_failed')
+    // It still answers for the locks it could ask about — a warning, not a dead page.
+    expect(body.pendingDeletes).toEqual([
+      { lockId: LOCK_A, end: NOW + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' },
+    ])
+  })
+
+  it('stays silent at exactly the Firestore limit', async () => {
+    h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
+    const exactly30 = [LOCK_A, ...Array.from({ length: 29 }, (_, i) => 900_000 + i)]
+
+    const body = await (await assignments(req(exactly30.join(',')))).json()
+
+    expect(Object.keys(body)).not.toContain('syncWarning')
+    expect(body.pendingDeletes).toHaveLength(1)
   })
 })
