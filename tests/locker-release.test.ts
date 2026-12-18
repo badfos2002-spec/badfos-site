@@ -694,7 +694,11 @@ describe('retryPendingDelete', () => {
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
 
     expect(result).toEqual({ cleared: false, reason: '-3003' })
-    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([blocking])
+    // The survivor is the blocking entry, now carrying the errcode of this
+    // attempt (R41) — same passcodeId and code, so R23's point still stands.
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      { ...blocking, reason: '-3003', lastTriedAt: expect.any(Number) },
+    ])
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
     expect(blockingPendingDelete([docOf('o1')], LOCK_A, NOW)?.pending.passcodeId).toBe(777)
   })
