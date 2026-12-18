@@ -40,7 +40,11 @@ const h = vi.hoisted(() => {
     deletePasscode: vi.fn(),
     syncLockerPickups: vi.fn(),
     clearExpiredDebts: vi.fn(),
-    /** The order in which assign's three stages ran, for the R37 ordering rule. */
+    /** The real prune, kept so the recorder can wrap it instead of replacing it. */
+    actualClearExpiredDebts: (async () => ({ cleared: 0 })) as (
+      lockId: number
+    ) => Promise<{ cleared: number }>,
+    /** The order in which assign's stages ran, for the ordering rule. */
     stages: [] as string[],
     TTLockError,
   }
@@ -72,11 +76,15 @@ vi.mock('@/lib/locker-sync', () => ({
   SYNC_BUDGET_MS: 8_000,
 }))
 
-// A PARTIAL mock: clearExpiredDebts keeps doing the real pruning, and only
-// records that it ran, so the R37 ordering (sync → prune → check) is observable
-// without replacing behaviour that other cases in this file depend on.
+// A PARTIAL mock: clearExpiredDebts keeps doing the real pruning — the recorder
+// WRAPS it — and only records that it ran, so the prune → check ordering is
+// observable without replacing behaviour other cases here depend on. The wrap is
+// the point: a recorder that merely returned { cleared: 0 } would make this
+// comment false, and a later test that depended on entries actually being removed
+// would pass while measuring nothing.
 vi.mock('@/lib/locker-release', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/locker-release')>()
+  h.actualClearExpiredDebts = actual.clearExpiredDebts
   return {
     ...actual,
     clearExpiredDebts: h.clearExpiredDebts,
@@ -233,9 +241,13 @@ beforeEach(() => {
     return { checked: 1, released: 0, failed: 0, truncated: false }
   })
   h.clearExpiredDebts.mockReset()
-  h.clearExpiredDebts.mockImplementation(async () => {
+  h.clearExpiredDebts.mockImplementation(async (lockId: number) => {
     h.stages.push('prune')
-    return { cleared: 0 }
+    // Wraps the real prune rather than standing in for it: the comment on the
+    // partial mock says the pruning still happens, and a recorder that returned a
+    // bare { cleared: 0 } made that claim false. A future test that depends on
+    // entries actually being removed would then have gone green measuring nothing.
+    return await h.actualClearExpiredDebts(lockId)
   })
 })
 

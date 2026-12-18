@@ -180,6 +180,26 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
     expect(recordCalls()).toHaveLength(1)
   })
 
+  // R54's third semantic, and the one that can only fail in the SAFE direction:
+  // a deadline that passes after the last page truncated nothing. Completion is
+  // checked first, the deadline second. Swap that order and complete reads get
+  // marked truncated, the sweep reads a complete "no match" as UNKNOWN, and the
+  // automatic release quietly stops — which is exactly why nothing would go red.
+  it('a deadline that passes after the last page truncated nothing', async () => {
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + clockOffset)
+    // The second page is the last one, and answering it takes the clock past the
+    // deadline: finished before out of time.
+    mockFetch([LOGIN_OK, page(1, 2, 101), { ...page(2, 2, 102), advanceMs: 40_000 }])
+    const { readUnlockRecords } = await load()
+
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 30_000 })
+
+    expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
+    expect(out.truncated).toBe(false)
+    expect(out.pagesRead).toBe(2)
+  })
+
   // The gate is "does a WHOLE request still fit", because a page that starts is
   // never cut off: 15 seconds of it may still be ahead.
   it('starts another page only while a full request still fits before the deadline', async () => {
