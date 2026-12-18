@@ -46,8 +46,14 @@ const CLEANUP_FAILED = 'cleanup_failed'
  * coming and a «בינוני» gateway signal, a smaller cap would stop being a guard and
  * become a promise to miss the blocking debt behind lapsed ones. clearExpiredDebts
  * is what keeps the set small enough for this cap to hold.
+ *
+ * R36 — exported because assign must be able to RECOGNISE a full page. Firestore
+ * cannot sort by a field inside an array element, so a lock owing more live debts
+ * than one page holds could leave the blocking one off the page; a full page
+ * therefore counts as blocked there, rather than resting the invariant on a page
+ * size.
  */
-const MAX_DEBTORS = 20
+export const MAX_DEBTORS = 20
 
 export type ReleaseOutcome = {
   released: boolean
