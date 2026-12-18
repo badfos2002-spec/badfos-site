@@ -66,11 +66,15 @@ function res(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body }
 }
 
-type Routes = { locks?: unknown; assign?: unknown; release?: unknown }
+type Routes = { locks?: unknown; assign?: unknown; release?: unknown; retry?: unknown }
+/** TICKET-046D — POST /api/admin/ttlock/locker-delete-retry, with its payload. */
+const RETRY_URL = '/api/admin/ttlock/locker-delete-retry'
+let retryBodies: unknown[] = []
 
 /** adminFetch לפי כתובת. כל כתובת שלא הוגדרה זורקת — כדי שקריאה לא צפויה תיראה. */
 function routes(map: Routes) {
-  h.adminFetch.mockImplementation(async (url: string) => {
+  h.adminFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === RETRY_URL) retryBodies.push(JSON.parse(String(init?.body ?? '{}')))
     if (url === LOCKS_URL) {
       if (!map.locks) throw new Error('locks route not stubbed')
       return map.locks
@@ -82,6 +86,10 @@ function routes(map: Routes) {
     if (url === RELEASE_URL) {
       if (!map.release) throw new Error('release route not stubbed')
       return map.release
+    }
+    if (url === RETRY_URL) {
+      if (!map.retry) throw new Error('retry route not stubbed')
+      return map.retry
     }
     throw new Error(`unexpected adminFetch: ${url}`)
   })
@@ -162,6 +170,7 @@ function urlsCalled(): string[] {
 }
 
 beforeEach(() => {
+  retryBodies = []
   h.adminFetch.mockReset()
   routes({ locks: res(200, { locks: LOCKS }) })
   Object.defineProperty(navigator, 'clipboard', {
@@ -397,7 +406,14 @@ describe('«שחרר לוקר»', () => {
   })
 
   it('«שחרר» שולח release ומנקה את הלוקר מהכרטיס', async () => {
-    routes({ locks: res(200, { locks: LOCKS }), release: res(200, { released: true }) })
+    // TICKET-046D — the real route answers `releaseLocker`'s whole outcome, and a
+    // successful release whose delete also succeeded is {released, codeDeleted}.
+    // `{released: true}` alone is a shape it cannot produce: green, but no longer
+    // describing the response it stands in for.
+    routes({
+      locks: res(200, { locks: LOCKS }),
+      release: res(200, { released: true, codeDeleted: true }),
+    })
     await renderExpanded([holderOrder()], 1601)
 
     fireEvent.click(screen.getByRole('button', { name: 'שחרר לוקר' }))
@@ -501,5 +517,147 @@ describe('שטחי לחיצה במובייל', () => {
     for (const name of ['שחרר', 'ביטול']) {
       expect(screen.getByRole('button', { name }).className).toMatch(/\bh-11\b|\bmin-h-\[44px\]/)
     }
+  })
+})
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// TICKET-046D — what the card says about the send, and about a code it could
+// not delete. Both read fields the routes have been writing since 045B/047A
+// and that NO UI has ever rendered: `locker.notify` had zero renderers across
+// app/admin and components/admin, so every claim below is new on screen.
+// ───────────────────────────────────────────────────────────────────────────
+
+/** A leg as lib/locker-notify.ts writes it. */
+function leg(sent: boolean, reason?: string) {
+  return reason === undefined ? { sent, at: stamp } : { sent, reason, at: stamp }
+}
+
+function notified(whatsapp: ReturnType<typeof leg>, email: ReturnType<typeof leg>) {
+  return holderOrder({
+    locker: { ...(holderOrder().locker as Record<string, unknown>), notify: { whatsapp, email } },
+  })
+}
+
+describe('order card — what was sent to the customer (§7, R43, R60)', () => {
+  it('claims only that the template went out, and that the email carried the code', async () => {
+    await renderExpanded([notified(leg(true), leg(true))], 1601)
+
+    expect(within(block()).getByText('וואטסאפ: התבנית יצאה')).toBeTruthy()
+    expect(within(block()).getByText('מייל: הקוד נשלח')).toBeTruthy()
+  })
+
+  it('never says the code was sent to the customer on the WhatsApp leg (R43/R44)', async () => {
+    await renderExpanded([notified(leg(true), leg(true))], 1601)
+
+    // The template goes out WITHOUT the code: it reaches the customer only after
+    // they tap «פרטי האיסוף». A ✓ beside «וואטסאפ» under «נשלח ללקוח» is the exact
+    // implication R43 forbids, and it is what §7's table said until 18.12.
+    expect(within(block()).queryByText(/נשלח ללקוח/)).toBeNull()
+    expect(within(block()).queryByText(/וואטסאפ.*✓/)).toBeNull()
+  })
+
+  it.each([
+    ['whatsapp', 'whatsapp_failed', 'וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)'],
+    ['whatsapp', 'bad_phone', 'וואטסאפ לא נשלח (מספר הטלפון אינו תקין)'],
+    ['whatsapp', 'bad_locker_window', 'וואטסאפ לא נשלח (טווח התוקף של הקוד אינו תקין)'],
+    ['whatsapp', 'locker_released', 'וואטסאפ לא נשלח (הלוקר שוחרר — אין קוד לשלוח)'],
+    ['email', 'no_email', 'מייל לא נשלח (לא נשלח מייל: אין כתובת מייל בהזמנה)'],
+    ['email', 'resend_not_configured', 'מייל לא נשלח (לא נשלח מייל: שירות המייל אינו מוגדר)'],
+    ['email', 'email_failed', 'מייל לא נשלח (שליחת המייל נכשלה)'],
+  ])('%s leg, reason %s, reads in Hebrew (R35/R60)', async (which, reason, expected) => {
+    const order =
+      which === 'whatsapp' ? notified(leg(false, reason), leg(true)) : notified(leg(true), leg(false, reason))
+    await renderExpanded([order], 1601)
+
+    expect(within(block()).getByText(expected)).toBeTruthy()
+  })
+
+  it('falls back to «תקלת ManyChat» on the WhatsApp leg only', async () => {
+    await renderExpanded([notified(leg(false, 'ManyChat custom field(s) not found: pickup_code'), leg(true))], 1601)
+
+    expect(within(block()).getByText('וואטסאפ לא נשלח (תקלת ManyChat)')).toBeTruthy()
+  })
+
+  it('falls back to «שליחת המייל נכשלה» on the email leg — NOT to a ManyChat fault (R60)', async () => {
+    // The whole point of R60's per-leg default: `no_email`, `resend_not_configured`
+    // and `email_failed` reach the email leg only, so «תקלת ManyChat» there would
+    // assert a fault in a service that was never involved.
+    await renderExpanded([notified(leg(true), leg(false, 'Resend 429 rate limited'))], 1601)
+
+    expect(within(block()).getByText('מייל לא נשלח (שליחת המייל נכשלה)')).toBeTruthy()
+    expect(within(block()).queryByText(/ManyChat/)).toBeNull()
+  })
+
+  it('never shows the raw reason — it can carry a phone number or a code (R35)', async () => {
+    // R34 — synthetic code, synthetic phone.
+    await renderExpanded(
+      [notified(leg(false, 'unparseable IL phone: 0509998877 code 14418730'), leg(true))],
+      1601
+    )
+
+    const text = block().textContent ?? ''
+    expect(text).not.toContain('0509998877')
+    expect(text).not.toContain('14418730')
+    expect(within(block()).getByText('וואטסאפ לא נשלח (תקלת ManyChat)')).toBeTruthy()
+  })
+
+  it('says nothing about sending when no send was ever recorded', async () => {
+    await renderExpanded([holderOrder()], 1601)
+
+    expect(within(block()).queryByText(/וואטסאפ/)).toBeNull()
+    expect(within(block()).queryByText(/מייל/)).toBeNull()
+  })
+})
+
+/** A released order that still owes a code — no `locker` field, by construction. */
+function debtorOrder(reason = 'ttlock_delete_failed', endOffset = 3_600_000) {
+  return pickupOrder({
+    lockerPendingDeletes: [
+      { lockId: 532323, number: 3, passcodeId: 7, code: '14418730', end: Date.now() + endOffset, lastTriedAt: stamp, reason },
+    ],
+    lockerPendingLockIds: [532323],
+  })
+}
+
+describe('order card — a code we could not delete (§7, R62)', () => {
+  it('says the released code is still valid, and offers to delete it again', async () => {
+    await renderExpanded([debtorOrder()], 1592)
+
+    expect(within(block()).getByText(/הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד/)).toBeTruthy()
+    expect(within(block()).getByRole('button', { name: 'נסה שוב למחוק' })).toBeTruthy()
+  })
+
+  it('claims no validity for a cleanup_failed record — the code is already gone (R62/R66)', async () => {
+    await renderExpanded([debtorOrder('cleanup_failed')], 1592)
+
+    expect(within(block()).queryByText(/עדיין תקף עד/)).toBeNull()
+    expect(within(block()).getByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')).toBeTruthy()
+    expect(within(block()).getByRole('button', { name: 'נקה את הרישום' })).toBeTruthy()
+  })
+
+  it('says nothing once the window has lapsed — a dead code opens no door (R12)', async () => {
+    await renderExpanded([debtorOrder('ttlock_delete_failed', -1)], 1592)
+
+    expect(within(block()).queryByText(/עדיין תקף עד/)).toBeNull()
+    expect(within(block()).queryByRole('button', { name: 'נסה שוב למחוק' })).toBeNull()
+  })
+
+  it('never shows the stored code, even while reporting the debt (§4)', async () => {
+    await renderExpanded([debtorOrder()], 1592)
+
+    expect(block().textContent ?? '').not.toContain('14418730')
+  })
+
+  it('sends the retry with the order and the lock it belongs to', async () => {
+    routes({ locks: res(200, { locks: LOCKS }), retry: res(200, { cleared: true }) })
+    await renderExpanded([debtorOrder()], 1592)
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'נסה שוב למחוק' }))
+    await act(async () => {})
+
+    // Without orderId the route cannot find the debt, and the button would be dead
+    // on arrival — the class of defect R30/R59 keep catching.
+    expect(retryBodies).toEqual([{ orderId: 'o1', lockId: 532323 }])
   })
 })
