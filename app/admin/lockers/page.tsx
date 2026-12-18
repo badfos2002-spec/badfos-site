@@ -96,7 +96,7 @@ function HolderLine({
   return (
     <Link
       href={`/admin/orders?q=${holder.orderNumber}`}
-      className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline"
+      className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline sm:min-h-0 sm:py-0"
     >
       {'הזמנה '}
       <bdi dir="ltr">#{holder.orderNumber}</bdi>
