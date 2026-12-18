@@ -1,0 +1,767 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { createFakeOrdersDb } from './helpers/fake-orders-db'
+
+// TICKET-045 — the three locker routes. What these cases exist to stop:
+//  * createPasscode() being called INSIDE runTransaction. The Firestore server
+//    client libraries use pessimistic locking and serializable isolation and the
+//    library RETRIES a contended transaction on its own, so a passcode created in
+//    the body is created again on every retry, while a 15-second TTLock call holds
+//    document locks. The order is therefore: pre-check → createPasscode → one
+//    transaction that re-checks and writes.
+//  * Two orders holding one locker. The occupancy check is a QUERY READ INSIDE the
+//    transaction; the fake serialises transaction bodies and applies writes at
+//    commit, which is what makes the race test below bite.
+//  * The generated code leaking. It may never reach a response that failed, a log
+//    line or an error body — a refused assign carries no code at all.
+//  * A field from the request body reaching Firestore: the locker number is
+//    resolved on the server from listLocks(), never taken from the browser.
+
+const h = vi.hoisted(() => {
+  class TTLockError extends Error {
+    errcode: number
+    errmsg: string
+    constructor(errcode: number, errmsg: string) {
+      super(`TTLock error ${errcode}: ${errmsg}`)
+      this.name = 'TTLockError'
+      this.errcode = errcode
+      this.errmsg = errmsg
+    }
+  }
+  return {
+    fake: null as unknown as ReturnType<typeof createFakeOrdersDb>,
+    verifyIdToken: vi.fn(),
+    adminSdkUnavailable: vi.fn(() => null as string | null),
+    listLocks: vi.fn(),
+    createPasscode: vi.fn(),
+    TTLockError,
+  }
+})
+
+vi.mock('@/lib/firebase-admin', () => ({
+  adminAuth: { verifyIdToken: h.verifyIdToken },
+  adminSdkUnavailable: h.adminSdkUnavailable,
+  get adminDb() {
+    return h.fake.db
+  },
+}))
+
+vi.mock('@/lib/ttlock', () => ({
+  listLocks: h.listLocks,
+  createPasscode: h.createPasscode,
+  TTLockError: h.TTLockError,
+}))
+
+import { POST as assign } from '@/app/api/admin/ttlock/assign/route'
+import { POST as release } from '@/app/api/admin/ttlock/release/route'
+import { GET as assignments } from '@/app/api/admin/ttlock/assignments/route'
+
+const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
+
+const LOCK_A = 532323
+const LOCK_B = 532324
+const LOCK_UNNAMED = 532325
+/** Lock names ARE the locker numbers. LOCK_UNNAMED carries today's real name,
+ *  which is not a number and therefore cannot be assigned to an order. */
+const LOCKS = [
+  { lockId: LOCK_A, name: '1', battery: 55, mac: 'C5:40:E0:9C:8C:C1' },
+  { lockId: LOCK_B, name: ' 2 ', battery: 80, mac: 'C5:40:E0:9C:8C:C2' },
+  { lockId: LOCK_UNNAMED, name: 'מנעול לוקר 3', battery: 90, mac: 'C5:40:E0:9C:8C:C3' },
+]
+
+const PASSCODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
+
+function seed() {
+  return {
+    orders: {
+      o1: {
+        orderNumber: 1001,
+        status: 'paid',
+        customer: { firstName: 'דני', lastName: 'כהן', email: 'd@example.com', phone: '0500000001' },
+        shipping: { method: 'pickup', cost: 0 },
+      },
+      o2: {
+        orderNumber: 1002,
+        status: 'paid',
+        customer: { firstName: 'רות', lastName: 'לוי', email: 'r@example.com', phone: '0500000002' },
+        shipping: { method: 'pickup', cost: 0 },
+      },
+      o3: {
+        orderNumber: 1003,
+        status: 'paid',
+        customer: { firstName: 'אבי', lastName: 'מזרחי', email: 'a@example.com', phone: '0500000003' },
+        shipping: { method: 'delivery', cost: 35 },
+      },
+      o4: {
+        orderNumber: 1004,
+        status: 'paid',
+        customer: { firstName: '', lastName: '', email: 'x@example.com', phone: '0500000004' },
+        shipping: { method: 'pickup', cost: 0 },
+      },
+    },
+  }
+}
+
+const VALID = { orderId: 'o1', lockId: LOCK_A, type: 'period', hours: 72 }
+
+function jsonReq(
+  path: string,
+  handler: (r: NextRequest) => Promise<Response>,
+  body: unknown,
+  authorization: string | null
+) {
+  // null means "send no Authorization header at all" — it must not be undefined,
+  // which a default parameter treats as absent and would re-add the good token.
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (authorization !== null) headers.authorization = authorization
+  return handler(
+    new NextRequest(`https://badfos.co.il${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
+  )
+}
+
+function assignReq(body: unknown, authorization: string | null = 'Bearer good') {
+  return jsonReq('/api/admin/ttlock/assign', assign, body, authorization)
+}
+
+function releaseReq(body: unknown, authorization: string | null = 'Bearer good') {
+  return jsonReq('/api/admin/ttlock/release', release, body, authorization)
+}
+
+function assignmentsReq(authorization: string | null = 'Bearer good') {
+  const headers: Record<string, string> = {}
+  if (authorization !== null) headers.authorization = authorization
+  return assignments(new NextRequest('https://badfos.co.il/api/admin/ttlock/assignments', { headers }))
+}
+
+type Spy = { mock: { calls: unknown[][] } }
+
+/** Everything the route handed to console.*, flattened. An Error is unwrapped
+ *  explicitly: JSON.stringify(new Error('secret')) is '{}'. */
+function loggedText(spies: Spy[]): string {
+  return spies
+    .flatMap((s) => s.mock.calls.flat())
+    .map((a) =>
+      a instanceof Error
+        ? `${a.message} ${a.stack ?? ''}`
+        : typeof a === 'string'
+          ? a
+          : (JSON.stringify(a) ?? '')
+    )
+    .join(' | ')
+}
+
+function spyOnConsole(): Spy[] {
+  return (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+    (m) => vi.spyOn(console, m).mockImplementation(() => {}) as unknown as Spy
+  )
+}
+
+/** Patch a seeded order in place, WITHOUT going through update() — so the
+ *  change does not show up in `writes` and "the route wrote nothing" stays true. */
+function patchOrder(id: string, patch: Record<string, unknown>) {
+  h.fake.orders().set(id, { ...(h.fake.order(id) ?? {}), ...patch })
+}
+
+const HELD = { lockId: LOCK_A, number: 1, code: 'OLDCODE', passcodeId: 777, type: 'period', start: 1, end: 2, assignedAt: 3 }
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  h.fake = createFakeOrdersDb(seed())
+  h.verifyIdToken.mockReset()
+  h.verifyIdToken.mockImplementation(async (t: string) => {
+    if (t === 'good') return ADMIN
+    if (t === 'other') return { email: 'someone@example.com', email_verified: true }
+    if (t === 'unverified') return { email: ADMIN.email, email_verified: false }
+    throw new Error('bad token')
+  })
+  h.adminSdkUnavailable.mockReset()
+  h.adminSdkUnavailable.mockReturnValue(null)
+  h.listLocks.mockReset()
+  h.listLocks.mockResolvedValue(LOCKS)
+  h.createPasscode.mockReset()
+  h.createPasscode.mockResolvedValue(PASSCODE)
+})
+
+// --- 9. the copied auth block, on all three routes -------------------------
+
+describe.each([
+  ['POST /api/admin/ttlock/assign', (auth: string | null) => assignReq(VALID, auth)],
+  ['POST /api/admin/ttlock/release', (auth: string | null) => releaseReq({ orderId: 'o1' }, auth)],
+  ['GET /api/admin/ttlock/assignments', (auth: string | null) => assignmentsReq(auth)],
+])('%s — the copied auth block', (_name, call) => {
+  function expectNothingHappened() {
+    expect(h.listLocks).not.toHaveBeenCalled()
+    expect(h.createPasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  }
+
+  it('401 unauthorized with no Authorization header', async () => {
+    const res = await call(null)
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNothingHappened()
+  })
+
+  it('401 unauthorized when the header lacks the Bearer prefix', async () => {
+    expect((await call('good')).status).toBe(401)
+    expectNothingHappened()
+  })
+
+  it('401 unauthorized when the token after the prefix is empty', async () => {
+    const res = await call('Bearer    ')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNothingHappened()
+  })
+
+  it('503 admin_sdk_unavailable when verifyIdToken throws and the Admin SDK is down', async () => {
+    h.adminSdkUnavailable.mockReturnValue('missing FIREBASE_ADMIN_PRIVATE_KEY')
+    const res = await call('Bearer garbage')
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'admin_sdk_unavailable' })
+    expectNothingHappened()
+  })
+
+  it('401 unauthorized when the token is bad but the Admin SDK is healthy', async () => {
+    const res = await call('Bearer garbage')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'unauthorized' })
+    expectNothingHappened()
+  })
+
+  it('403 forbidden for a non-admin email or an unverified admin email', async () => {
+    expect((await call('Bearer other')).status).toBe(403)
+    const res = await call('Bearer unverified')
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'forbidden' })
+    expectNothingHappened()
+  })
+
+  it('never logs the idToken, not even on the 503 branch', async () => {
+    const spies = spyOnConsole()
+    h.adminSdkUnavailable.mockReturnValue('missing FIREBASE_ADMIN_PRIVATE_KEY')
+    await call('Bearer super-secret-id-token')
+
+    expect(loggedText(spies)).not.toContain('super-secret-id-token')
+  })
+})
+
+// --- R1: orderId on every route that takes one ----------------------------
+
+describe('R1 — orderId is validated before any Firestore or TTLock call', () => {
+  // Built without orderId instead of spread over VALID: spreading `{}` over VALID
+  // leaves orderId: 'o1' in place, so the "missing" row was not missing at all.
+  const NO_ORDER_ID = { lockId: LOCK_A, type: 'period', hours: 72 }
+
+  it.each([
+    ['missing', NO_ORDER_ID],
+    ['not a string', { ...NO_ORDER_ID, orderId: 17 }],
+    ['null', { ...NO_ORDER_ID, orderId: null }],
+    ['empty', { ...NO_ORDER_ID, orderId: '' }],
+    ['whitespace only', { ...NO_ORDER_ID, orderId: '   ' }],
+  ])('assign 400 bad_params when orderId is %s', async (_label, body) => {
+    const res = await assignReq(body)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'bad_params' })
+    expect(h.listLocks).not.toHaveBeenCalled()
+    expect(h.createPasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it.each([
+    ['missing', {}],
+    ['not a string', { orderId: 17 }],
+    ['null', { orderId: null }],
+    ['empty', { orderId: '' }],
+    ['whitespace only', { orderId: '   ' }],
+  ])('release 400 bad_params when orderId is %s — not 404', async (_label, body) => {
+    const res = await releaseReq(body)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'bad_params' })
+    expect(h.fake.writes).toEqual([])
+  })
+})
+
+// --- 1 + 12. the happy path and body hygiene ------------------------------
+
+describe('POST /api/admin/ttlock/assign — the happy path', () => {
+  it('stores the locker on the order and returns it', async () => {
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      locker: {
+        lockId: LOCK_A,
+        number: 1,
+        code: PASSCODE.code,
+        passcodeId: PASSCODE.id,
+        type: 'period',
+        start: PASSCODE.start,
+        end: PASSCODE.end,
+        assignedAt: expect.any(Number),
+      },
+    })
+    expect(h.fake.order('o1')?.locker).toEqual({
+      lockId: LOCK_A,
+      number: 1,
+      code: PASSCODE.code,
+      passcodeId: PASSCODE.id,
+      type: 'period',
+      start: PASSCODE.start,
+      end: PASSCODE.end,
+      assignedAt: expect.any(Number),
+    })
+  })
+
+  it('names the passcode after the order number, so the TTLock app shows it', async () => {
+    await assignReq(VALID)
+    expect(h.createPasscode).toHaveBeenCalledTimes(1)
+    expect(h.createPasscode).toHaveBeenCalledWith({ lockId: LOCK_A, type: 'period', hours: 72, name: '#1001' })
+  })
+
+  it('writes exactly one order document, and only the locker field', async () => {
+    await assignReq(VALID)
+    expect(h.fake.writes).toHaveLength(1)
+    expect(h.fake.writes[0].collection).toBe('orders')
+    expect(h.fake.writes[0].id).toBe('o1')
+    expect(Object.keys(h.fake.writes[0].patch)).toEqual(['locker'])
+  })
+
+  it('accepts one_time as well, and the trimmed lock name « 2 » is locker 2', async () => {
+    const res = await assignReq({ orderId: 'o1', lockId: LOCK_B, type: 'one_time', hours: 6 })
+    expect(res.status).toBe(200)
+    expect(h.fake.order('o1')?.locker).toMatchObject({ lockId: LOCK_B, number: 2, type: 'one_time' })
+  })
+
+  it('never puts the generated code into a log line', async () => {
+    const spies = spyOnConsole()
+    await assignReq(VALID)
+    expect(loggedText(spies)).not.toContain(PASSCODE.code)
+  })
+
+  it('ignores a locker number, code or locker object sent by the browser', async () => {
+    const res = await assignReq({ ...VALID, number: 99, code: 'HACKED', passcodeId: 1, locker: { number: 99 } })
+
+    expect(res.status).toBe(200)
+    const stored = h.fake.order('o1')?.locker as Record<string, unknown>
+    expect(stored.number).toBe(1)
+    expect(stored.code).toBe(PASSCODE.code)
+    expect(JSON.stringify(h.fake.order('o1'))).not.toContain('HACKED')
+    expect(Object.keys(stored).sort()).toEqual([
+      'assignedAt', 'code', 'end', 'lockId', 'number', 'passcodeId', 'start', 'type',
+    ])
+    expect(Object.keys(h.fake.order('o1') ?? {})).not.toContain('number')
+  })
+})
+
+// --- 2-5. the pre-check, which must never create a passcode ----------------
+
+describe('POST /api/admin/ttlock/assign — a refused request creates no passcode', () => {
+  function expectRefused() {
+    expect(h.createPasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  }
+
+  it('409 locker_taken, with the order number of the order holding it', async () => {
+    patchOrder('o2', { locker: HELD })
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'locker_taken', orderNumber: 1002 })
+    expectRefused()
+  })
+
+  it('409 order_has_locker when the order already holds a different locker', async () => {
+    patchOrder('o1', { locker: { ...HELD, lockId: LOCK_B, number: 2 } })
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'order_has_locker' })
+    expectRefused()
+  })
+
+  it('400 not_pickup for a delivery order', async () => {
+    const res = await assignReq({ ...VALID, orderId: 'o3' })
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'not_pickup' })
+    expectRefused()
+  })
+
+  it('404 order_not_found for an order id that does not exist', async () => {
+    const res = await assignReq({ ...VALID, orderId: 'nope' })
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'order_not_found' })
+    expectRefused()
+  })
+
+  it('400 unknown_lock for a lockId the account does not have', async () => {
+    const res = await assignReq({ ...VALID, lockId: 999999 })
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'unknown_lock' })
+    expectRefused()
+  })
+
+  it('400 lock_not_numeric for a lock whose TTLock name is not a number', async () => {
+    const res = await assignReq({ ...VALID, lockId: LOCK_UNNAMED })
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'lock_not_numeric' })
+    expectRefused()
+  })
+
+  it.each([
+    ['missing lockId', { orderId: 'o1', type: 'period', hours: 72 }],
+    ['non-numeric lockId', { ...VALID, lockId: 'abc' }],
+    ['lockId 0', { ...VALID, lockId: 0 }],
+    ['unknown type', { ...VALID, type: 'permanent' }],
+    ['missing type', { orderId: 'o1', lockId: LOCK_A, hours: 72 }],
+    ['hours below the range', { ...VALID, hours: 0 }],
+    ['hours above the range', { ...VALID, hours: 169 }],
+    ['missing hours', { orderId: 'o1', lockId: LOCK_A, type: 'period' }],
+    ['non-numeric hours', { ...VALID, hours: 'שלוש' }],
+  ])('400 bad_params on %s', async (_label, body) => {
+    const res = await assignReq(body)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'bad_params' })
+    expect(h.listLocks).not.toHaveBeenCalled()
+    expectRefused()
+  })
+
+  it('400 bad_params on an unparseable body', async () => {
+    const res = await assign(
+      new NextRequest('https://badfos.co.il/api/admin/ttlock/assign', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer good' },
+        body: 'not json',
+      })
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'bad_params' })
+    expectRefused()
+  })
+
+  it('accepts the hours range edges 1 and 168', async () => {
+    expect((await assignReq({ ...VALID, hours: 1 })).status).toBe(200)
+    h.fake = createFakeOrdersDb(seed())
+    expect((await assignReq({ ...VALID, hours: 168 })).status).toBe(200)
+  })
+})
+
+// --- 6. TTLock failures write nothing -------------------------------------
+
+describe('POST /api/admin/ttlock/assign — a TTLock failure assigns nothing', () => {
+  it('502 ttlock_error when createPasscode fails, and the order is unchanged', async () => {
+    h.createPasscode.mockRejectedValue(new h.TTLockError(-1003, 'Lock does not exist'))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: -1003, errmsg: 'Lock does not exist' })
+    expect(h.fake.writes).toEqual([])
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+  })
+
+  it('502 ttlock_error when listLocks fails, before anything is read or created', async () => {
+    h.listLocks.mockRejectedValue(new h.TTLockError(0, 'timeout'))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'ttlock_error', errcode: 0, errmsg: 'timeout' })
+    expect(h.createPasscode).not.toHaveBeenCalled()
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it.each([
+    ['listLocks', h.listLocks],
+    ['createPasscode', h.createPasscode],
+  ])('503 ttlock_not_configured when %s has no credentials', async (_label, fn) => {
+    fn.mockRejectedValue(new Error('ttlock_not_configured'))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'ttlock_not_configured' })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('logs nothing from the failure — a TTLock body can echo our credentials', async () => {
+    const spies = spyOnConsole()
+    h.createPasscode.mockRejectedValue(new h.TTLockError(0, 'non_json_response'))
+    await assignReq(VALID)
+
+    expect(loggedText(spies)).not.toContain('non_json_response')
+  })
+
+  it('500 server_error when Firestore fails after the passcode exists, with the code nowhere', async () => {
+    const spies = spyOnConsole()
+    h.fake.db.runTransaction = (async () => {
+      throw new Error('firestore exploded while holding secret-value')
+    }) as typeof h.fake.db.runTransaction
+    const res = await assignReq(VALID)
+    const text = await res.text()
+
+    expect(res.status).toBe(500)
+    expect(JSON.parse(text)).toEqual({ error: 'server_error' })
+    expect(text).not.toContain(PASSCODE.code)
+    expect(loggedText(spies)).not.toContain(PASSCODE.code)
+    expect(loggedText(spies)).not.toContain('secret-value')
+  })
+})
+
+// --- 8. the passcode is created BEFORE the transaction --------------------
+
+describe('POST /api/admin/ttlock/assign — createPasscode runs outside the transaction', () => {
+  it('creates the passcode before any transaction body starts', async () => {
+    let txStartsWhenCreated = -1
+    h.createPasscode.mockImplementation(async () => {
+      txStartsWhenCreated = h.fake.txStarts()
+      return PASSCODE
+    })
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(200)
+    // A retried transaction body would create a second passcode at the lock and
+    // hold document locks across a 15-second TTLock call.
+    expect(txStartsWhenCreated).toBe(0)
+    expect(h.fake.txStarts()).toBe(1)
+    expect(h.createPasscode).toHaveBeenCalledTimes(1)
+  })
+})
+
+// --- the transaction re-checks everything the pre-check checked ------------
+
+describe('POST /api/admin/ttlock/assign — the state changed while TTLock was answering', () => {
+  /** Mutate the store between the pre-check and the transaction: the pre-check
+   *  passed, so only the in-transaction re-check can refuse. */
+  function changeDuringPasscode(change: () => void) {
+    h.createPasscode.mockImplementation(async () => {
+      change()
+      return PASSCODE
+    })
+  }
+
+  it('409 locker_taken when another order took the locker meanwhile', async () => {
+    changeDuringPasscode(() => patchOrder('o2', { locker: HELD }))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'locker_taken', orderNumber: 1002 })
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('409 order_has_locker when the order got a locker meanwhile', async () => {
+    changeDuringPasscode(() => patchOrder('o1', { locker: { ...HELD, lockId: LOCK_B, number: 2 } }))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'order_has_locker' })
+    expect((h.fake.order('o1')?.locker as Record<string, unknown>)?.lockId).toBe(LOCK_B)
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('404 order_not_found when the order was deleted meanwhile', async () => {
+    changeDuringPasscode(() => h.fake.orders().delete('o1'))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'order_not_found' })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('400 not_pickup when the order switched to delivery meanwhile', async () => {
+    changeDuringPasscode(() => patchOrder('o1', { shipping: { method: 'delivery', cost: 35 } }))
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'not_pickup' })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('a refusal inside the transaction returns no code, in the body or the logs', async () => {
+    const spies = spyOnConsole()
+    changeDuringPasscode(() => patchOrder('o2', { locker: HELD }))
+    const res = await assignReq(VALID)
+    const text = await res.text()
+
+    expect(JSON.parse(text)).toEqual({ error: 'locker_taken', orderNumber: 1002 })
+    expect(text).not.toContain(PASSCODE.code)
+    expect(loggedText(spies)).not.toContain(PASSCODE.code)
+  })
+})
+
+// --- 7. the race ----------------------------------------------------------
+
+describe('POST /api/admin/ttlock/assign — two assigns for one locker', () => {
+  it('exactly one wins; the loser gets 409 and no code anywhere', async () => {
+    const spies = spyOnConsole()
+    // Both requests are held inside createPasscode until both have arrived, so
+    // neither pre-check can be what refuses the loser — only the query read
+    // inside the transaction can.
+    let arrived = 0
+    let release2: () => void = () => {}
+    const bothArrived = new Promise<void>((r) => {
+      release2 = r
+    })
+    const codes: string[] = []
+    h.createPasscode.mockImplementation(async () => {
+      const code = `CODE${++arrived}`
+      codes.push(code)
+      if (arrived === 2) release2()
+      await bothArrived
+      return { ...PASSCODE, id: 10_000 + arrived, code }
+    })
+
+    const [a, b] = await Promise.all([
+      assignReq({ ...VALID, orderId: 'o1' }),
+      assignReq({ ...VALID, orderId: 'o2' }),
+    ])
+    const bodies = [JSON.parse(await a.text()), JSON.parse(await b.text())]
+    const statuses = [a.status, b.status].sort()
+
+    expect(h.createPasscode).toHaveBeenCalledTimes(2)
+    // Both requests really reached a transaction. Implied by the gating above,
+    // and stated outright so the claim is self-documenting: an implementation
+    // that wrote the locker with a plain update() would start no transaction.
+    expect(h.fake.txStarts()).toBe(2)
+    expect(statuses).toEqual([200, 409])
+
+    const holders = ['o1', 'o2'].filter((id) => h.fake.order(id)?.locker !== undefined)
+    expect(holders).toHaveLength(1)
+
+    const winner = bodies.find((x) => x.locker) as { locker: { code: string } }
+    const loser = bodies.find((x) => x.error) as { error: string; orderNumber: number }
+    expect(loser.error).toBe('locker_taken')
+    expect(loser).not.toHaveProperty('locker')
+    expect(loser).not.toHaveProperty('code')
+
+    // The loser's passcode is stranded at the lock by design; it must not appear
+    // in any response or log line, because nobody may ever receive it.
+    const stranded = codes.find((c) => c !== winner.locker.code)
+    expect(stranded).toBeDefined()
+    expect(JSON.stringify(bodies)).not.toContain(stranded)
+    expect(loggedText(spies)).not.toContain(stranded)
+    expect(JSON.stringify([...h.fake.orders().values()])).not.toContain(stranded)
+  })
+})
+
+// --- 10. release ----------------------------------------------------------
+
+describe('POST /api/admin/ttlock/release', () => {
+  it('clears the locker field, records lockerReleasedAt, and calls no lock', async () => {
+    patchOrder('o1', { locker: HELD })
+    const res = await releaseReq({ orderId: 'o1' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ released: true })
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+    expect(h.fake.order('o1')?.lockerReleasedAt).toEqual(expect.any(Number))
+    expect(h.createPasscode).not.toHaveBeenCalled()
+    expect(h.listLocks).not.toHaveBeenCalled()
+  })
+
+  it('a second release is not an error and writes nothing more', async () => {
+    patchOrder('o1', { locker: HELD })
+    await releaseReq({ orderId: 'o1' })
+    const writesAfterFirst = h.fake.writes.length
+
+    const res = await releaseReq({ orderId: 'o1' })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ released: false })
+    expect(h.fake.writes).toHaveLength(writesAfterFirst)
+  })
+
+  it('released: false for an order that never had a locker', async () => {
+    const res = await releaseReq({ orderId: 'o1' })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ released: false })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('404 order_not_found for an unknown order', async () => {
+    const res = await releaseReq({ orderId: 'nope' })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'order_not_found' })
+    expect(h.fake.writes).toEqual([])
+  })
+
+  it('frees the locker for the next order', async () => {
+    patchOrder('o2', { locker: HELD })
+    expect((await assignReq(VALID)).status).toBe(409)
+
+    await releaseReq({ orderId: 'o2' })
+    expect((await assignReq(VALID)).status).toBe(200)
+  })
+
+  it('400 bad_params on an unparseable body', async () => {
+    const res = await release(
+      new NextRequest('https://badfos.co.il/api/admin/ttlock/release', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer good' },
+        body: 'not json',
+      })
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'bad_params' })
+  })
+})
+
+// --- 11. assignments ------------------------------------------------------
+
+describe('GET /api/admin/ttlock/assignments', () => {
+  it('returns only the orders that hold a locker, without the code', async () => {
+    patchOrder('o1', { locker: HELD })
+    patchOrder('o4', { locker: { ...HELD, lockId: LOCK_B, number: 2, code: 'OTHERCODE', passcodeId: 778 } })
+
+    const res = await assignmentsReq()
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { assignments: Record<string, unknown>[] }
+    const rows = [...body.assignments].sort((x, y) => Number(x.lockId) - Number(y.lockId))
+
+    expect(rows).toEqual([
+      { lockId: LOCK_A, number: 1, orderId: 'o1', orderNumber: 1001, customerName: 'דני כהן' },
+      // o4 has no first or last name — the contract allows an empty string
+      { lockId: LOCK_B, number: 2, orderId: 'o4', orderNumber: 1004, customerName: '' },
+    ])
+    // One Firestore query and nothing else: a stray listLocks() would hang a
+    // 15-second TTLock call off every load of the lockers page.
+    expect(h.listLocks).not.toHaveBeenCalled()
+  })
+
+  it('never exposes the code or the passcodeId', async () => {
+    patchOrder('o1', { locker: HELD })
+    const text = await (await assignmentsReq()).text()
+
+    expect(text).not.toContain('OLDCODE')
+    expect(text).not.toContain('777')
+    expect(text).not.toContain('passcodeId')
+  })
+
+  it('an empty list when nothing is assigned', async () => {
+    const res = await assignmentsReq()
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ assignments: [] })
+  })
+
+  it('a released order is gone from the list', async () => {
+    patchOrder('o1', { locker: HELD })
+    await releaseReq({ orderId: 'o1' })
+
+    expect(await (await assignmentsReq()).json()).toEqual({ assignments: [] })
+  })
+
+  it('500 server_error when Firestore fails, with nothing from the error in the body', async () => {
+    const spies = spyOnConsole()
+    h.fake.db.collection = (() => {
+      throw new Error('firestore exploded with secret-value')
+    }) as typeof h.fake.db.collection
+    const res = await assignmentsReq()
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'server_error' })
+    expect(loggedText(spies)).not.toContain('secret-value')
+  })
+})

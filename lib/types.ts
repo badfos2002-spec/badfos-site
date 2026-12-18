@@ -140,6 +140,21 @@ export interface DesignUpscale {
   completedAt?: Timestamp | Date
 }
 
+/**
+ * TICKET-045 — השיוך הפעיל של הזמנה ללוקר. מספר הלוקר הוא שם המנעול ב-TTLock
+ * בזמן השיוך. כל הזמנים כאן הם ms epoch (כמו ב-lib/ttlock.ts) ולא Timestamp.
+ */
+export interface OrderLocker {
+  lockId: number
+  number: number
+  code: string
+  passcodeId: number
+  type: 'one_time' | 'period'
+  start: number
+  end: number
+  assignedAt: number
+}
+
 export interface Order {
   id: string
   orderNumber: number // #1001, #1002...
@@ -172,6 +187,10 @@ export interface Order {
    *  LEGACY, written by the old emergency sweep that removed only the upscale
    *  folder (recoverable via retry-upscale). Absent = the old 30-day cron. */
   designsDeletedReason?: string
+  /** TICKET-045 — קיים = הלוקר תפוס על ידי ההזמנה הזאת; שחרור מוחק את השדה */
+  locker?: OrderLocker
+  /** TICKET-045 — ms epoch של השחרור האחרון; נשאר אחרי שהשדה locker נמחק */
+  lockerReleasedAt?: number
   createdAt: Timestamp
   updatedAt: Timestamp
 }
