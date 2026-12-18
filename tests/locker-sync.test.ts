@@ -43,6 +43,13 @@ const EARLIER_PICKUP = NOW - 90 * 60_000
 const LIVE_END = NOW + 4 * HOUR
 const LAPSED_END = NOW - 30 * 60_000
 
+/**
+ * R56 — `budgetMs` has no default: a caller chooses it, consciously. Wide enough
+ * here that the gate is never what a test is measuring; the cases that are ABOUT
+ * the budget pass their own.
+ */
+const WIDE_BUDGET = 120_000
+
 const LOCK_A = 532_323
 const LOCK_B = 998_877
 // Synthetic eight-digit codes (R34). CODE_ZERO carries the leading zero R24 is
@@ -161,7 +168,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record()])])
     const { syncLockerPickups } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(out).toMatchObject({ checked: 1, released: 1, failed: 0, truncated: false })
     const order = fake.order('o1')
@@ -194,7 +201,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ keyboardPwd: OLD_CODE })]), { errcode: 0 }])
     const { syncLockerPickups } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(out).toMatchObject({ released: 1 })
     expect(fake.order('o1')?.locker).toBeUndefined()
@@ -223,7 +230,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ keyboardPwd: 4_418_730 })])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 1 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ released: 1 })
     expect(fake.order('o1')?.locker).toBeUndefined()
   })
 
@@ -231,7 +238,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ keyboardPwd: '14418731' })])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ checked: 1, released: 0 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ checked: 1, released: 0 })
     expect(fake.order('o1')?.locker).toBeDefined()
   })
 
@@ -241,7 +248,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ success: 0 })])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 0 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ released: 0 })
     expect(fake.order('o1')?.locker).toBeDefined()
   })
 
@@ -252,7 +259,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ recordType: 7 })])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 0 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ released: 0 })
     expect(fake.order('o1')?.locker).toBeDefined()
   })
 
@@ -260,7 +267,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record({ lockDate: ASSIGNED_AT - 60_000 })])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 0 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ released: 0 })
     expect(fake.order('o1')?.locker).toBeDefined()
   })
 
@@ -273,7 +280,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     ])
     const { syncLockerPickups } = await load()
 
-    await syncLockerPickups()
+    await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(fake.order('o1')?.pickedUpAt).toBe(EARLIER_PICKUP)
   })
@@ -324,7 +331,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, noise(1), noise(2), noise(3), noise(4), noise(5)])
     const { syncLockerPickups } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(out).toMatchObject({ checked: 1, released: 0, failed: 0, unreadable: 0 })
     expect(fake.order('o1')?.locker).toMatchObject({ lockId: LOCK_A, code: CODE_A })
@@ -389,7 +396,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record()])])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 1 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ released: 1 })
     const order = fake.order('o1')
     expect(order?.locker).toBeUndefined()
     expect(order?.pickedUpAt).toBe(PICKED_AT)
@@ -403,7 +410,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, page([record()])])
     const { syncLockerPickups } = await load()
 
-    await syncLockerPickups()
+    await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(fake.order('o1')?.status).toBe('paid')
   })
@@ -416,7 +423,7 @@ describe('syncLockerPickups — bounds and fairness', () => {
     const fn = mockFetch([])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ checked: 0, released: 0 })
+    expect(await syncLockerPickups({ budgetMs: WIDE_BUDGET })).toMatchObject({ checked: 0, released: 0 })
     expect(fn).not.toHaveBeenCalled()
   })
 
@@ -434,7 +441,7 @@ describe('syncLockerPickups — bounds and fairness', () => {
     mockFetch([LOGIN_OK, page([]), page([]), page([])])
     const { syncLockerPickups } = await load()
 
-    await syncLockerPickups()
+    await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     // A missing stamp sorts oldest, so `never` goes first, then `stale`, then `fresh`.
     const lockIds = calls.slice(1).map((c) => c.params.get('lockId'))
@@ -459,7 +466,7 @@ describe('syncLockerPickups — bounds and fairness', () => {
     mockFetch([LOGIN_OK, { reject: new Error('network down') }, page([record()]), page([]), page([])])
     const { syncLockerPickups } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(out).toMatchObject({ checked: 2, released: 1, failed: 1 })
     expect(fake.order('dead')?.lockerSyncCheckedAt).toEqual(expect.any(Number))
@@ -495,20 +502,50 @@ describe('syncLockerPickups — bounds and fairness', () => {
     mockFetch([LOGIN_OK, ...Array.from({ length: 12 }, () => page([]))])
     const { syncLockerPickups, SYNC_MAX_LOCKS } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     expect(SYNC_MAX_LOCKS).toBe(10)
     expect(out.checked).toBe(SYNC_MAX_LOCKS)
     expect(calls).toHaveLength(SYNC_MAX_LOCKS + 1)
   })
 
-  // R33's premise: assign passes 5s and assignments 20s, so the budget is a
-  // parameter and the default is the contract's 8.
-  it('takes the budget from its caller and defaults to 8 seconds', async () => {
-    mockFetch([LOGIN_OK, page([])])
-    const { SYNC_BUDGET_MS } = await load()
+  // R56 — the default is GONE, and that is the assertion. 8 seconds was smaller
+  // than one request (15s), so it silently read page 1 and nothing else; with the
+  // sweep removed from assign there was no production caller left to notice. A
+  // required argument makes the next caller choose instead of inherit.
+  it('exports no default budget: the caller must choose one', async () => {
+    const mod = await load()
 
-    expect(SYNC_BUDGET_MS).toBe(8_000)
+    expect('SYNC_BUDGET_MS' in mod).toBe(false)
+  })
+
+  // R56 — a truncated walk that matched nothing is "unknown", and it has its own
+  // token: without it a busy locker simply never releases, in silence (R30).
+  // `sync_failed` is the other animal — nothing read at all.
+  it('counts a truncated read that found no pickup as partial', async () => {
+    const noise = (pageNo: number) =>
+      page([record({ recordId: 900 + pageNo, keyboardPwd: '90000000' })], { pageNo, pages: 9 })
+    mockFetch([LOGIN_OK, noise(1), noise(2), noise(3), noise(4), noise(5)])
+    const { syncLockerPickups } = await load()
+
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
+
+    expect(out.partial).toBe(1)
+    expect(out.unreadable).toBe(0)
+    expect(out.released).toBe(0)
+  })
+
+  // And the boundary from the other side: a walk that READ everything and found
+  // nothing is a fact, not a doubt. Counting it as partial would cry wolf on every
+  // quiet sweep and train the owner to ignore the warning.
+  it('a complete read with no pickup is not partial', async () => {
+    mockFetch([LOGIN_OK, page([record({ keyboardPwd: '90000000' })])])
+    const { syncLockerPickups } = await load()
+
+    const out = await syncLockerPickups({ budgetMs: WIDE_BUDGET })
+
+    expect(out.partial).toBe(0)
+    expect(out.released).toBe(0)
   })
 
   it('never logs the code, the token or the password', async () => {
@@ -516,7 +553,7 @@ describe('syncLockerPickups — bounds and fairness', () => {
     mockFetch([LOGIN_OK, { reject: new Error('network down') }])
     const { syncLockerPickups } = await load()
 
-    await syncLockerPickups()
+    await syncLockerPickups({ budgetMs: WIDE_BUDGET })
 
     const logged = spy.mock.calls.flat().map(String).join(' ')
     expect(logged).not.toContain(CODE_A)

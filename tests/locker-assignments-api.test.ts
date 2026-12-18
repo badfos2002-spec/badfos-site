@@ -34,10 +34,13 @@ vi.mock('@/lib/firebase-admin', () => ({
 vi.mock('@/lib/locker-sync', () => ({
   syncLockerPickups: h.syncLockerPickups,
   SYNC_MAX_LOCKS: 10,
-  SYNC_BUDGET_MS: 8_000,
 }))
 
-import { GET as assignments, maxDuration } from '@/app/api/admin/ttlock/assignments/route'
+import {
+  GET as assignments,
+  maxDuration,
+  SWEEP_BUDGET_MS,
+} from '@/app/api/admin/ttlock/assignments/route'
 
 const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 const LOCK_A = 532_323
@@ -155,7 +158,7 @@ describe('GET assignments — the sync', () => {
   // reach are first in line next time, so the page is answered normally. Warning
   // on truncation would cry wolf on every busy day.
   it('answers normally when the sweep was truncated — truncated is not failed', async () => {
-    h.syncLockerPickups.mockResolvedValue({ checked: 10, released: 2, failed: 0, truncated: true })
+    h.syncLockerPickups.mockResolvedValue({ checked: 10, released: 2, failed: 0, truncated: true, unreadable: 0, partial: 0 })
 
     const res = await assignments(req())
     const payload = await res.json()
@@ -177,6 +180,7 @@ describe('GET assignments — the sync', () => {
       failed: 0,
       truncated: true,
       unreadable: 2,
+      partial: 0,
     })
 
     const res = await assignments(req())
@@ -198,11 +202,48 @@ describe('GET assignments — the sync', () => {
       failed: 0,
       truncated: true,
       unreadable: 0,
+      partial: 0,
     })
 
     const payload = await (await assignments(req())).json()
 
     expect(payload.syncWarning).toBeUndefined()
+  })
+
+  // R56 — the partial token is its own: a locker whose history could not be read
+  // to the end, with no pickup found, is UNKNOWN. Without a word for it the busy
+  // locker simply never releases and nobody is told why — R30 at the one point
+  // where silence costs the whole feature.
+  it('reports sync_partial when a locker history could not be read to the end', async () => {
+    h.syncLockerPickups.mockResolvedValue({
+      checked: 2,
+      released: 0,
+      failed: 0,
+      truncated: false,
+      unreadable: 0,
+      partial: 1,
+    })
+
+    const payload = await (await assignments(req())).json()
+
+    expect(payload.syncWarning).toBe('sync_partial')
+  })
+
+  // Reading nothing at all outranks reading part: an outage is the louder fact,
+  // and two warnings on one answer would make the owner pick.
+  it('prefers sync_failed over sync_partial when both happened', async () => {
+    h.syncLockerPickups.mockResolvedValue({
+      checked: 4,
+      released: 0,
+      failed: 0,
+      truncated: true,
+      unreadable: 1,
+      partial: 3,
+    })
+
+    const payload = await (await assignments(req())).json()
+
+    expect(payload.syncWarning).toBe('sync_failed')
   })
 
   it('carries no syncWarning when the sync worked', async () => {
@@ -238,16 +279,36 @@ describe('GET assignments — the sync', () => {
 // gateway delete. Hence the last order may start at 19.999s and run on well past
 // the request's own limit.
 describe('GET assignments — the request budget (R48)', () => {
-  const REQUEST_TIMEOUT_MS = 15_000
-  const MAX_RECORD_PAGES = 5
-  const SWEEP_BUDGET_MS = 20_000
-  const WORST_CASE_MS =
-    SWEEP_BUDGET_MS + REQUEST_TIMEOUT_MS * (1 /* token */ + MAX_RECORD_PAGES + 1) /* delete */
+  // R57 — the budget is a DECISION, not a leftover, and the number is asserted so
+  // it cannot drift unnoticed:
+  //
+  //   20s  the gate: another page starts only while a whole request still fits
+  // + 45s  one callV3's worst case — a page that started, then an auth errcode,
+  //        login and resend, three serial requests that nothing cancels
+  //   ────
+  //   65s  past maxDuration, deliberately.
+  //
+  // Multiple pages and a hard 60-second promise rule each other out while one
+  // callV3 can take 45 seconds. Choosing the promise would mean reading a single
+  // page, which disables the automatic release on exactly the busy lockers this
+  // feature exists for. A 504 costs one page load and no correctness at all: the
+  // debt is written in the release transaction (R9), and the retry route plus the
+  // next sweep still hold the delete. So the overrun is the chosen side.
+  //
+  // R36 on budgets: the constants are IMPORTED. A later bump of REQUEST_TIMEOUT_MS
+  // or of the sweep budget must move this arithmetic with it, not leave a stale
+  // green claiming a bound that no longer holds.
+  it('answers in 65 seconds in the worst case — over maxDuration, by decision', async () => {
+    const { REQUEST_TIMEOUT_MS } = await vi.importActual<typeof import('@/lib/ttlock')>(
+      '@/lib/ttlock'
+    )
+    const AUTH_TAIL_MS = REQUEST_TIMEOUT_MS * 3 // the page, then login, then resend
 
-  it('the worst case is 125 seconds, which is more than twice maxDuration', () => {
-    expect(WORST_CASE_MS).toBe(125_000)
-    // This assertion is expected to INVERT once the deadline is settled — the
-    // decision is the Lead's, and the number is here so it cannot be forgotten.
-    expect(WORST_CASE_MS).toBeGreaterThan(maxDuration * 1_000)
+    expect(SWEEP_BUDGET_MS + AUTH_TAIL_MS).toBe(65_000)
+    expect(SWEEP_BUDGET_MS + AUTH_TAIL_MS).toBeGreaterThan(maxDuration * 1_000)
+    // R57 — the awaited gateway delete is NOT in this sum, because the sweep from
+    // this route no longer waits for it. That is the one part that could be
+    // removed without losing anything.
+    expect(h.syncLockerPickups.mock.calls[0]?.[0]?.awaitDelete).toBe(false)
   })
 })
