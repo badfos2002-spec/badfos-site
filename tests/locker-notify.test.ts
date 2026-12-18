@@ -54,7 +54,8 @@ import { LockerReadyEmail } from '@/lib/email-templates/locker-ready'
 const ROOT = join(__dirname, '..')
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8')
 
-const CODE = '0563456'
+/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+const CODE = '80000001'
 const PASSCODE_ID = 10236
 const START = 1_766_000_000_000
 const END_72H = START + 72 * 3_600_000
@@ -357,6 +358,39 @@ describe('notifyLockerCustomer — the two legs', () => {
     await notifyLockerCustomer({ orderId: 'o1', expectedPasscodeId: PASSCODE_ID })
 
     expect(loggedText(spies)).not.toContain(CODE)
+  })
+})
+
+// --- R27. a broken window stops BOTH legs, not just the WhatsApp one -------
+
+describe('notifyLockerCustomer — a broken locker window (R27)', () => {
+  it('sends neither leg, and records why, when no duration can be read', async () => {
+    patchOrder('o1', { locker: { ...LOCKER, end: LOCKER.start } })
+    spyOnConsole()
+
+    const result = await notifyLockerCustomer({ orderId: 'o1', expectedPasscodeId: PASSCODE_ID })
+
+    // The email renders the same duration sentence, so letting it through would
+    // put «NaN שעות» / «0 שעות» in front of the customer.
+    expect(h.sendLockerReadyWhatsApp).not.toHaveBeenCalled()
+    expect(h.sendEmail).not.toHaveBeenCalled()
+    expect(result.whatsapp).toStrictEqual({ sent: false, reason: 'bad_locker_window', at: expect.any(Number) })
+    expect(result.email).toStrictEqual({ sent: false, reason: 'bad_locker_window', at: expect.any(Number) })
+    // Recorded, unlike a release: the order does hold this locker, and the card is
+    // the only place the owner can learn why the customer heard nothing.
+    expect((h.fake.order('o1')?.locker as { notify?: unknown }).notify).toBeDefined()
+  })
+
+  it('still sends for a one-time code whose six hours are not derived from the document', async () => {
+    patchOrder('o1', { locker: { ...LOCKER, type: 'one_time', end: LOCKER.start } })
+
+    const result = await notifyLockerCustomer({ orderId: 'o1', expectedPasscodeId: PASSCODE_ID })
+
+    expect(result.whatsapp.sent).toBe(true)
+    expect(result.email.sent).toBe(true)
+    const html = (h.sendEmail.mock.calls[0] as [string, string, string])[2]
+    expect(html).toContain('6 שעות (לשימוש אחד)')
+    expect(html).not.toContain('NaN')
   })
 })
 

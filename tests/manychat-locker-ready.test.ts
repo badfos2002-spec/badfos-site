@@ -20,7 +20,8 @@ const API = 'https://api.manychat.com'
 const TOKEN = 'mc-token'
 const FLOW_NS = 'content20260101000000_000000'
 
-const CODE = '0563456'
+/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+const CODE = '80000001'
 /** A one-time window: TTLock fixes it at 6 hours from the start. */
 const ONE_TIME_START = 1_766_000_000_000
 const ONE_TIME_END = ONE_TIME_START + 6 * 3_600_000
@@ -281,12 +282,57 @@ describe('locker_valid_until — a duration, not a date (user decision 18.12.202
     expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe('2 שעות')
   })
 
+  it.each([
+    ['one hour', 'שעה אחת', 1],
+    ['two hours', 'שעתיים', 2],
+    ['three hours', '3 שעות', 3],
+    ['the default', '72 שעות', 72],
+  ])('R26 — %s reads «%s» and is grammatical on its own', async (_label, expected, hours) => {
+    // The approved template says «הקוד תקף ל-{{locker_valid_until}} מרגע קבלת
+    // ההודעה», so the variable has to stand alone: «1 שעות» would reach a customer.
+    const server = fakeManychat()
+
+    await sendLockerReadyWhatsApp(input({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + hours * 3_600_000 }))
+
+    expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe(expected)
+  })
+
   it('is the one wording, shared with the email leg', () => {
     // Exported so the email says the same thing; «<N> שעות» exactly as dictated,
     // with N taken from the stored window and never from a caller's string.
     expect(lockerValidUntilText({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + 72 * 3_600_000 })).toBe('72 שעות')
     expect(lockerValidUntilText({ type: 'period', start: ONE_TIME_START, end: ONE_TIME_START + 24 * 3_600_000 })).toBe('24 שעות')
     expect(lockerValidUntilText({ type: 'one_time', start: ONE_TIME_START, end: ONE_TIME_END })).toBe('6 שעות (לשימוש אחד)')
+  })
+})
+
+// --- R27. a window no duration can be read from --------------------------
+
+describe('sendLockerReadyWhatsApp — a broken locker window (R27)', () => {
+  it.each([
+    ['zero length', { start: ONE_TIME_START, end: ONE_TIME_START }],
+    ['end before start', { start: ONE_TIME_START, end: ONE_TIME_START - 3_600_000 }],
+    ['a non-finite end', { start: ONE_TIME_START, end: Number.NaN }],
+    ['a non-finite start', { start: Number.NaN, end: ONE_TIME_START + 72 * 3_600_000 }],
+    ['under an hour', { start: ONE_TIME_START, end: ONE_TIME_START + 59 * 60_000 }],
+  ])('refuses to send for %s, and calls nothing', async (_label, window) => {
+    // «NaN שעות» or «0 שעות» inside an approved template is worse than no message
+    // at all, and a quiet refusal leaves the corruption underneath visible.
+    const server = fakeManychat()
+
+    const result = await sendLockerReadyWhatsApp(input({ type: 'period', ...window }))
+
+    expect(result).toEqual({ sent: false, reason: 'bad_locker_window' })
+    expect(server.calls).toEqual([])
+  })
+
+  it('still sends a one-time code, whose six hours are not derived from the document', async () => {
+    const server = fakeManychat()
+
+    const result = await sendLockerReadyWhatsApp(input({ type: 'one_time', start: ONE_TIME_START, end: ONE_TIME_START }))
+
+    expect(result).toEqual({ sent: true })
+    expect(server.fieldWrites().find((w) => w.field_id === 203)?.field_value).toBe('6 שעות (לשימוש אחד)')
   })
 })
 

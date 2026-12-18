@@ -54,7 +54,8 @@ import { POST as pickupReady } from '@/app/api/pickup-ready/route'
 
 const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 
-const CODE = '0563456'
+/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+const CODE = '80000001'
 const PASSCODE_ID = 10236
 const START = 1_766_000_000_000
 
