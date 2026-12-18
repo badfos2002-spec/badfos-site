@@ -624,6 +624,11 @@ function liveDebt(lockId: number) {
   return { lockId, end: Date.now() + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' }
 }
 
+/** A settled record on the same lock, owed by a DIFFERENT order. */
+function settledDebtOf(lockId: number, orderId: string) {
+  return { lockId, end: Date.now() + 3_600_000, reason: 'cleanup_failed', orderId }
+}
+
 describe('/admin/lockers — the two sync warnings (TICKET-046D)', () => {
   it('maps sync_failed to its settled Hebrew', async () => {
     assignmentsResponse = () =>
@@ -775,6 +780,59 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
     const asked = new URL(assignmentsCalls[0].url, 'https://badfos.co.il')
     const ids = (asked.searchParams.get('lockIds') ?? '').split(',').filter(Boolean)
     expect(ids.sort()).toEqual(['532323', '773300', '991100'])
+  })
+})
+
+describe('/admin/lockers — one order\'s clear must not erase another\'s (TICKET-046D, F3)', () => {
+  it('leaves the other order\'s record standing after clearing this one', async () => {
+    // Reachable today: a `cleanup_failed` row does NOT block assignment
+    // (locker-release counts it settled), so one lock can carry order o2's LIVE
+    // debt beside order o1's settled record. Keyed on lockId alone, clearing the
+    // live one wipes BOTH from the screen — and o1's row comes back on reload,
+    // because the server never cleared it. The screen would be discarding a row
+    // on its own authority.
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            { ...liveDebt(532_323), orderId: 'o2' },
+            settledDebtOf(532_323, 'o1'),
+          ],
+        })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: true }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+
+    // o1's record survives, and the row now speaks for IT.
+    expect(
+      await within(card(532_323)).findByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
+  })
+
+  it('clears only the row it acted on when both belong to the same order', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [liveDebt(532_323), settledDebtOf(991_100, 'o1')],
+        })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: true }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+
+    await waitFor(() =>
+      expect(within(card(532_323)).queryByText(/עדיין תקף/)).toBeNull()
+    )
+    expect(
+      within(card(991_100)).getByText('הקוד כבר נמחק מהמנעול — נשאר רישום אצלנו שלא נוקה')
+    ).toBeInTheDocument()
   })
 })
 
