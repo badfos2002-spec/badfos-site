@@ -279,36 +279,47 @@ describe('GET assignments — the sync', () => {
 // gateway delete. Hence the last order may start at 19.999s and run on well past
 // the request's own limit.
 describe('GET assignments — the request budget (R48)', () => {
-  // R57 — the budget is a DECISION, not a leftover, and the number is asserted so
-  // it cannot drift unnoticed:
+  // R57 — the budget is a DECISION, not a leftover, and it is asserted as a
+  // DERIVED EXPRESSION so that raising any constant moves it instead of leaving a
+  // stale green (R36/R52 on budgets).
   //
-  //   20s  the gate: another page starts only while a whole request still fits
-  // + 45s  one callV3's worst case — a page that started, then an auth errcode,
-  //        login and resend, three serial requests that nothing cancels
-  //   ────
-  //   65s  past maxDuration, deliberately.
+  // One callV3 is FIVE serial requests in the worst case, each capped separately
+  // and none cancellable — derived from the client, not assumed:
+  //   accessTokenFor tries refresh; its catch drops the cache and falls through to
+  //   a full login (lib/ttlock.ts) → refresh, login, send; then an auth errcode in
+  //   the answer makes callV3 login and resend → login, send. 5 × 15s = 75s.
+  //
+  // And the gate that binds is the SWEEP's, not the page walk's: an order is
+  // admitted while elapsed < budget — so as late as 19.999s — and that order's
+  // FIRST page is deliberately ungated (a walk that read nothing would answer like
+  // "no records"). The page gate's 5-second last start never comes into it.
+  //   worst = SWEEP_BUDGET_MS + 5 × REQUEST_TIMEOUT_MS = 95s.
   //
   // Multiple pages and a hard 60-second promise rule each other out while one
-  // callV3 can take 45 seconds. Choosing the promise would mean reading a single
-  // page, which disables the automatic release on exactly the busy lockers this
+  // callV3 can take 75 seconds. Choosing the promise would mean a single page per
+  // sweep, which disables the automatic release on exactly the busy lockers this
   // feature exists for. A 504 costs one page load and no correctness at all: the
   // debt is written in the release transaction (R9), and the retry route plus the
-  // next sweep still hold the delete. So the overrun is the chosen side.
-  //
-  // R36 on budgets: the constants are IMPORTED. A later bump of REQUEST_TIMEOUT_MS
-  // or of the sweep budget must move this arithmetic with it, not leave a stale
-  // green claiming a bound that no longer holds.
-  it('answers in 65 seconds in the worst case — over maxDuration, by decision', async () => {
+  // next sweep still hold the delete. The overrun is the chosen side.
+  it('overruns maxDuration by decision, and the number is derived, not typed', async () => {
     const { REQUEST_TIMEOUT_MS } = await vi.importActual<typeof import('@/lib/ttlock')>(
       '@/lib/ttlock'
     )
-    const AUTH_TAIL_MS = REQUEST_TIMEOUT_MS * 3 // the page, then login, then resend
+    const ONE_CALL_MS = REQUEST_TIMEOUT_MS * 5 // refresh, login, send, login, send
+    const WORST_CASE_MS = SWEEP_BUDGET_MS + ONE_CALL_MS
 
-    expect(SWEEP_BUDGET_MS + AUTH_TAIL_MS).toBe(65_000)
-    expect(SWEEP_BUDGET_MS + AUTH_TAIL_MS).toBeGreaterThan(maxDuration * 1_000)
-    // R57 — the awaited gateway delete is NOT in this sum, because the sweep from
-    // this route no longer waits for it. That is the one part that could be
-    // removed without losing anything.
+    expect(WORST_CASE_MS).toBeGreaterThan(maxDuration * 1_000)
+    // The page gate is the looser bound here and must not be mistaken for the
+    // binding one: its last admitted start is budget − one request.
+    expect(SWEEP_BUDGET_MS - REQUEST_TIMEOUT_MS + ONE_CALL_MS).toBeLessThan(WORST_CASE_MS)
+  })
+
+  // R57 — the one part of that sum that could be removed without losing anything:
+  // the sweep from this route no longer waits for the gateway delete. R9 has
+  // already written the debt, and the retry route plus the next sweep hold it.
+  it('does not wait for the gateway delete', async () => {
+    await assignments(req())
+
     expect(h.syncLockerPickups.mock.calls[0]?.[0]?.awaitDelete).toBe(false)
   })
 })
