@@ -75,7 +75,21 @@ export type ReleaseOutcome = {
  * gone at the lock can hold a debt until the code's `end`.
  */
 function failureReason(error: unknown): string {
-  return error instanceof TTLockError ? String(error.errcode) : 'ttlock_delete_failed'
+  if (error instanceof TTLockError) {
+    // R39 — errcode 0 is TTLock's own "succeeded", and lib/ttlock.ts throws it on
+    // purpose for the failures WE detect: a timeout, and an answer whose envelope
+    // is not there (R21). '0' on the debt would record the opposite of what
+    // happened, and would make those two indistinguishable. The errmsg at those
+    // sites is already a token.
+    return error.errcode === 0 ? error.errmsg : String(error.errcode)
+  }
+  // The one Error whose message is a token by design, and the only way the owner
+  // learns the env is missing: the release itself succeeded, so nothing else
+  // would say it.
+  if (error instanceof Error && error.message === 'ttlock_not_configured') {
+    return error.message
+  }
+  return 'ttlock_delete_failed'
 }
 
 function debtsOf(data: FirebaseFirestore.DocumentData | undefined): LockerPendingDelete[] {
