@@ -701,6 +701,53 @@ describe('retryPendingDelete', () => {
 
   // Nothing blocks any more — somebody else got there first. The card refreshes
   // as free, which is the truth, instead of showing the owner an error.
+  // R41 — the same write-back releaseLocker does. Without it a cleanup that
+  // failed leaves the debt saying 'delete_pending', and the NEXT press burns a
+  // gateway call on a code that is already gone while the locker stays blocked
+  // until `end` — the stuck locker R29 case 2 exists to free. (Found by תמר from
+  // the path, and by me from comparing the two functions.)
+  it('marks the debt cleanup_failed when the delete worked but the cleanup did not', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+    let calls = 0
+    wrapTransactions(async (real, fn) => {
+      calls++
+      // 1..3 = the three cleanup attempts, 4 = the marking.
+      if (calls <= 3) throw new Error('firestore unavailable')
+      return real(fn)
+    })
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: 'cleanup_failed' })
+    expect(h.deletePasscode).toHaveBeenCalledTimes(1)
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ passcodeId: 777, reason: 'cleanup_failed' }),
+    ])
+  })
+
+  // R39 + R41 — the errcode is the evidence, and losing it in the very path whose
+  // job is to try again would be the worst place to lose it.
+  it('records the real errcode on the debt when the lock refuses', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [
+        { ...OLD_DEBT, lockId: LOCK_A, passcodeId: 777, end: LIVE_END, reason: 'delete_pending' },
+      ],
+      lockerPendingLockIds: [LOCK_A],
+    })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(0, 'timeout'))
+
+    const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
+
+    expect(result).toEqual({ cleared: false, reason: 'timeout' })
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ passcodeId: 777, reason: 'timeout', lastTriedAt: expect.any(Number) }),
+    ])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
+  })
+
   it('answers cleared: true without touching the lock when nothing blocks', async () => {
     patchOrder('o1', { lockerPendingDeletes: [OLD_DEBT], lockerPendingLockIds: [LOCK_B] })
 
