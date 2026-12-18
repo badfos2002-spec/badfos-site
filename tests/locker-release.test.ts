@@ -54,6 +54,7 @@ import {
   clearExpiredDebts,
   pendingDebtQuery,
   blockingPendingDelete,
+  MAX_DEBTORS,
 } from '@/lib/locker-release'
 
 const LOCK_A = 532323
@@ -577,8 +578,8 @@ describe('pendingDebtQuery', () => {
   // gateway signal on lock «1», debtors accumulate; a cap of 5 would stop being a
   // guard and become a promise to miss the blocking debt behind lapsed ones.
   // clearExpiredDebts is what keeps the set small enough for this cap to hold.
-  it('reads at most 20 orders', async () => {
-    for (let i = 0; i < 25; i++) {
+  it('reads at most MAX_DEBTORS orders', async () => {
+    for (let i = 0; i < MAX_DEBTORS + 5; i++) {
       h.fake.orders().set(`debtor${i}`, {
         orderNumber: 2000 + i,
         lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 900 + i }],
@@ -587,7 +588,16 @@ describe('pendingDebtQuery', () => {
     }
 
     const docs = (await pendingDebtQuery(LOCK_A).get()).docs
-    expect(docs).toHaveLength(20)
+    expect(docs).toHaveLength(MAX_DEBTORS)
+  })
+
+  // R36 — the cap is exported because assign has to be able to RECOGNISE it:
+  // Firestore cannot sort by a field inside an array element, so a lock owing
+  // more live debts than one page holds could leave the blocking one off the
+  // page entirely. A full page therefore counts as blocked over there, and that
+  // test cannot be written against a number nobody can import.
+  it('publishes the cap, so a full page is recognisable', () => {
+    expect(MAX_DEBTORS).toBe(20)
   })
 })
 
