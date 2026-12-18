@@ -3,10 +3,14 @@ import type { DocumentSnapshot, QuerySnapshot } from 'firebase-admin/firestore'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
 import { createPasscode, listLocks, TTLockError, type PasscodeType } from '@/lib/ttlock'
 import { lockerNumberFromName } from '@/lib/lockers'
+import { blockingPendingDelete, clearExpiredDebts, pendingDebtQuery, MAX_DEBTORS } from '@/lib/locker-release'
 import type { OrderLocker } from '@/lib/types'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+// R48 — not exported before TICKET-046C. The platform default is shorter than the
+// 15 seconds lib/ttlock gives ONE request, and this route makes several.
+export const maxDuration = 60
 
 const TYPES: PasscodeType[] = ['one_time', 'period']
 
@@ -30,9 +34,15 @@ class Refusal extends Error {
 /**
  * Throws a Refusal unless this order may take this locker, and returns its order
  * number (the passcode's name in the TTLock app). The order of the checks is the
- * contract's: missing → not pickup → already holds a locker → locker taken.
+ * contract's: missing → not pickup → already holds a locker → locker taken →
+ * an old code still live on the lock (§3).
  */
-function orderNumberOrRefuse(order: DocumentSnapshot, holders: QuerySnapshot): number {
+function orderNumberOrRefuse(
+  order: DocumentSnapshot,
+  holders: QuerySnapshot,
+  debtors: QuerySnapshot,
+  lockId: number
+): number {
   if (!order.exists) {
     throw new Refusal(404, { error: 'order_not_found' })
   }
@@ -50,6 +60,27 @@ function orderNumberOrRefuse(order: DocumentSnapshot, holders: QuerySnapshot): n
   if (holder) {
     const held = holder.data() as { orderNumber?: number } | undefined
     throw new Refusal(409, { error: 'locker_taken', orderNumber: held?.orderNumber })
+  }
+  // §3 — a lock is also unavailable while an old code of a previous order can
+  // still open it. Past `end` the entry stops blocking even before anybody
+  // cleans it up, which is what blockingPendingDelete decides.
+  const blocking = blockingPendingDelete(debtors.docs, lockId, Date.now())
+  if (blocking) {
+    // Only when it dies and whose it is. `blocking.pending` also carries the old
+    // CODE, so it is never spread into a response.
+    throw new Refusal(409, {
+      error: 'locker_code_pending',
+      pendingUntil: blocking.pending.end,
+      orderNumber: blocking.orderNumber,
+    })
+  }
+  // R36 — Firestore cannot order by a field inside an array element, so a page
+  // that came back exactly full is not evidence that no blocker exists: the
+  // blocking entry may simply not be in it. Treating that as "free" would hand
+  // out a locker a live code still opens, so the invariant is not allowed to
+  // depend on the page size. Pruning (R28, above) is what keeps this unseen.
+  if (debtors.docs.length >= MAX_DEBTORS) {
+    throw new Refusal(409, { error: 'locker_code_pending_unverified' })
   }
   return Number(data.orderNumber)
 }
@@ -121,6 +152,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'lock_not_numeric' }, { status: 400 })
     }
 
+    // R55 — there is NO pickup sweep in this route, and the arithmetic is why.
+    // Every remote call is capped at REQUEST_TIMEOUT_MS and a request already in
+    // flight is never cancelled, so this handler's own code path — token,
+    // listLocks, createPasscode — is three serial requests, 45 seconds. One sync
+    // page is the smallest sweep there is and brings the total to exactly
+    // maxDuration with nothing to spare; one auth retry inside any single call
+    // (login + resend) puts it past. There is no budget that fits, and shrinking
+    // one until the claim is technically true would only move the failure.
+    //
+    // So the sweep lives entirely in GET assignments, where nobody is standing at
+    // the locker waiting. The cost is a locker still shown as taken until that
+    // page is next loaded; the cost of keeping the convenience here would be a 504
+    // while the owner waits for a code. The occupancy decision does not depend on
+    // the sweep: R9 writes the debt in the same transaction as the release, so
+    // what the checks below read from Firestore is already correct.
+    //
+    // R28 — prune lapsed debts before reading them, so a lock with many old
+    // debtors cannot fill the query's page and hide the blocking one. This is a
+    // Firestore write with no gateway call in it, which is why it stays.
+    await clearExpiredDebts(lockId)
+
     const orderRef = adminDb.collection('orders').doc(orderId)
     // A locker is occupied iff some order document holds its lockId. There is no
     // claim document and no second collection, so an order deleted in the admin
@@ -129,7 +181,13 @@ export async function POST(request: NextRequest) {
     const occupancy = adminDb.collection('orders').where('locker.lockId', '==', lockId).limit(1)
 
     // --- Pre-check, before any passcode is created ---
-    const orderNumber = orderNumberOrRefuse(await orderRef.get(), await occupancy.get())
+    const debts = pendingDebtQuery(lockId)
+    const orderNumber = orderNumberOrRefuse(
+      await orderRef.get(),
+      await occupancy.get(),
+      await debts.get(),
+      lockId
+    )
 
     // createPasscode is deliberately OUTSIDE the transaction. The Firestore server
     // client libraries retry a contended transaction on their own, so a passcode
@@ -164,7 +222,10 @@ export async function POST(request: NextRequest) {
       // refused: it adds a second source of truth that can drift from the order,
       // and it leaves a locker claimed when an order is deleted while holding one.
       const holders = await t.get(occupancy)
-      orderNumberOrRefuse(fresh, holders)
+      // The debt is re-read inside the transaction for the same reason the
+      // occupancy is: a release elsewhere can write one while TTLock answers.
+      const debtors = await t.get(debts)
+      orderNumberOrRefuse(fresh, holders, debtors, lockId)
       t.update(orderRef, { locker })
     })
 

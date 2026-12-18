@@ -25,7 +25,8 @@ const DAY_MS = 24 * HOUR_MS
  * TICKET-036 — every request gets this budget. Without it the owner stands at the
  * locker watching «מייצר…» until the platform's own limit cuts the function off.
  */
-const REQUEST_TIMEOUT_MS = 15_000
+/** R52 — a caller sizing its own request budget imports this; it never retypes 15_000. */
+export const REQUEST_TIMEOUT_MS = 15_000
 
 /** Doc, passcode type 1: "only valid for once within 6 hours from the Start Time." */
 const ONE_TIME_WINDOW_MS = 6 * HOUR_MS
@@ -379,7 +380,26 @@ export type UnlockRecord = {
  * passcode-opens since the assignment is already far past anything real, and
  * hitting it is not an error.
  */
-const MAX_RECORD_PAGES = 5
+/** R52 — exported for the same reason: a budget must move when this does. */
+export const MAX_RECORD_PAGES = 5
+
+/**
+ * R53c — how many requests ONE `callV3` can issue in the worst case, each capped
+ * separately by `REQUEST_TIMEOUT_MS` and none of them cancellable:
+ *
+ *   refresh → login → send → login → send
+ *
+ * `accessTokenFor` tries the refresh token and its catch drops the cache and falls
+ * through to a full login; `callV3` then logs in once more and resends when the
+ * answer carries an auth errcode. A caller sizing a request budget multiplies THIS
+ * by the timeout.
+ *
+ * **It is not MAX_RECORD_PAGES.** The two are equal today by coincidence; this one
+ * is the shape of the auth code above, that one is the page ceiling of a single
+ * records walk. Collapsing them would make every budget follow the wrong number
+ * with nothing going red.
+ */
+export const MAX_AUTH_CHAIN_FETCHES = 5
 
 /** One record, with the doc's field names normalised. [] means "drop it". */
 function normaliseRecord(raw: Record<string, unknown>): UnlockRecord[] {
@@ -409,26 +429,69 @@ function normaliseRecord(raw: Record<string, unknown>): UnlockRecord[] {
   ]
 }
 
-/** TICKET-046 — כל פתיחות-הקוד של המנעול מאז `since` (ms). זורק TTLockError. */
-export async function listUnlockRecords({
+/**
+ * TICKET-046C / R52–R54 — לולאת העמודים היחידה. `deadlineAt` (חותמת מוחלטת ב-ms)
+ * נאכף **כאן בלבד**, בשתי דרכים: עמוד נוסף מתחיל רק אם בקשה שלמה עוד נכנסת לפני
+ * הדדליין, ו-timeout שהדדליין שלנו גרם לו מומר לקטיעה. אין שום קיצוץ של בקשה:
+ * `timedFetch` הוא המקום היחיד שקובע timeout, ו-retry האימות יושב בתוך `callV3`,
+ * ולכן קיצוץ היה בהכרח נגיעה בליבת הפיילוט (R22/R53c).
+ *
+ * המחיר, בכתב: זנב 45 השניות בתוך עמוד בודד (רענון → login → שליחה) אינו נקטע.
+ * הוא חסום בכך שעוצרים **אחריו**, לא בכך שהוא נקטע.
+ *
+ * `truncated` פירושו **לא ידוע**: תת-קבוצה שרירותית של הרשומות, לא «האחרונות»,
+ * כי שום עמוד תיעוד לא קובע סדר מיון (ולכן R2 קיים מלכתחילה). קורא שמתרגם
+ * «אין התאמה + truncated» ל«הלקוח לא אסף» ישתיק את השחרור האוטומטי בדיוק במקרה
+ * הלוקר העמוס שבשבילו R2 נכתב.
+ */
+async function walkUnlockRecords({
   lockId,
   since,
+  deadlineAt,
 }: {
   lockId: number
   since: number
-}): Promise<UnlockRecord[]> {
+  deadlineAt?: number
+}): Promise<{ records: UnlockRecord[]; truncated: boolean; pagesRead: number }> {
   const records: UnlockRecord[] = []
   let pageNo = 1
+  let pagesRead = 0
+  let truncated = false
   for (;;) {
-    const body = await callV3(
-      '/v3/lockRecord/list',
-      // startDate in ms — the page says "timestamp in millisecond". endDate is
-      // optional and deliberately not sent: an upper bound buys nothing and a
-      // clock skew could hide the very record we came for. recordType narrows
-      // server-side only; this function does not filter (§2).
-      { lockId, startDate: since, recordType: 4, pageNo, pageSize: 200 },
-      'GET'
-    )
+    // The first page always runs: a call that read nothing would answer exactly
+    // like "no records". Whether to skip the work altogether is the route's
+    // decision, not this function's. For every page after it the question is
+    // whether a WHOLE request still fits — a page that has started is never cut
+    // off, so up to REQUEST_TIMEOUT_MS of it may still be ahead.
+    if (pageNo > 1 && deadlineAt !== undefined && Date.now() + REQUEST_TIMEOUT_MS > deadlineAt) {
+      truncated = true
+      break
+    }
+    let body: Record<string, unknown>
+    try {
+      body = await callV3(
+        '/v3/lockRecord/list',
+        // startDate in ms — the page says "timestamp in millisecond". endDate is
+        // optional and deliberately not sent: an upper bound buys nothing and a
+        // clock skew could hide the very record we came for. recordType narrows
+        // server-side only; this function does not filter (§2).
+        { lockId, startDate: since, recordType: 4, pageNo, pageSize: 200 },
+        'GET'
+      )
+    } catch (error) {
+      // R53c — a timeout our own budget caused is TRUNCATION, not an error: a
+      // tight budget must not turn a healthy sync into a 502. The test is local
+      // and needs no plumbing — if the deadline has passed, the wait was ours.
+      // With budget to spare it stays an error, because then it is TTLock failing
+      // and silence there would be the very thing R30 forbids.
+      const timedOut =
+        error instanceof TTLockError && error.errcode === 0 && error.errmsg === 'timeout'
+      if (timedOut && deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        truncated = true
+        break
+      }
+      throw error
+    }
     // Same spirit as TICKET-036 F1: a body without the documented list is a
     // failure, not an empty answer. Reading it as [] would make a broken API
     // look exactly like "nobody has collected the parcel yet".
@@ -436,8 +499,46 @@ export async function listUnlockRecords({
       throw new TTLockError(0, 'malformed_records_response')
     }
     records.push(...(body.list as Record<string, unknown>[]).flatMap(normaliseRecord))
+    pagesRead += 1
     const pages = finiteNumber(body.pages) ?? 1
-    if (pageNo >= pages || pageNo >= MAX_RECORD_PAGES) return records
+    // Finished first, deadline second: a budget that ran out after the last page
+    // truncated nothing.
+    if (pageNo >= pages) break
+    if (pageNo >= MAX_RECORD_PAGES) {
+      truncated = true
+      break
+    }
     pageNo += 1
   }
+  return { records, truncated, pagesRead }
+}
+
+/**
+ * TICKET-046 — כל פתיחות-הקוד של המנעול מאז `since` (ms). זורק TTLockError.
+ *
+ * R54 — עטיפה דקה שנשארת בדיוק מה שהייתה: מערך חשוף, בלי שעון ובלי תקציב.
+ */
+export async function listUnlockRecords(input: {
+  lockId: number
+  since: number
+}): Promise<UnlockRecord[]> {
+  return (await walkUnlockRecords(input)).records
+}
+
+/**
+ * TICKET-046C — אותה קריאה כשלקורא יש תקציב (R54). מחזיר גם את `truncated`, כי
+ * סריקה שנעצרה מוקדם נראית אחרת בדיוק כמו «אף אחד לא אסף», וזה המקום היחיד שבו
+ * שתיקה נקראת כעובדה (R30/R52).
+ *
+ * `pagesRead` מפריד שתי חיות שאחרי ההמרה נראות זהות: קטיעה אחרי שלושה עמודים היא
+ * קריאה חלקית, וקטיעה אחרי **אפס** היא השבתה מלאה אצל TTLock. לשחרור האוטומטי
+ * שתיהן «לא ידוע» וזה בטוח, אבל השנייה חייבת להגיע למסך — ולכן הראוט ממפה אותה
+ * ל-`syncWarning`.
+ */
+export async function readUnlockRecords(input: {
+  lockId: number
+  since: number
+  deadlineAt: number
+}): Promise<{ records: UnlockRecord[]; truncated: boolean; pagesRead: number }> {
+  return await walkUnlockRecords(input)
 }

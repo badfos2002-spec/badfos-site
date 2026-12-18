@@ -251,7 +251,7 @@ describe.each([
     new h.TTLockError(0, 'malformed_delete_response'),
     'malformed_delete_response',
   ],
-  // R43 — `unwrap` puts the HTTP STATUS in the errcode slot here, and this throw
+  // R39 — `unwrap` puts the HTTP STATUS in the errcode slot here, and this throw
   // is not conditioned on the status: ליאור's comment is "a CDN challenge page or
   // an empty 200". A dead API answering 200 with HTML would be stored as '200',
   // which a future reader takes for a healthy request. Same family as '0'.
@@ -323,6 +323,46 @@ describe.each([
 })
 
 // --- 3. R5: the one exception to the debt ---------------------------------
+
+// R48 — a release that comes from `assign` cannot wait for the gateway: four
+// serial 15-second cloud calls do not fit in one request. Only the gateway TAIL
+// is detached; the release transaction is still awaited, because the occupancy
+// decision depends on its result and because R16 has it propagate.
+// Nothing here asserts the tail COMPLETED — a frozen debt after the answer is the
+// normal state, not a fault, and R9 is what makes it safe: the debt is already
+// written, so the locker blocks correctly even if the delete never ran.
+describe('releaseLocker — awaitDelete: false (R48)', () => {
+  it('answers while the gateway call is still in flight, with the debt standing', async () => {
+    patchOrder('o1', { locker: HELD })
+    // A delete that never settles: if the answer waited for the tail, this test
+    // would hang instead of failing.
+    h.deletePasscode.mockImplementation(() => new Promise(() => {}))
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin', awaitDelete: false })
+
+    expect(outcome).toEqual({
+      released: true,
+      codeDeleted: false,
+      reason: 'delete_pending',
+      pendingUntil: HELD.end,
+    })
+    // The release itself happened and the debt is on the document already, which
+    // is what keeps the locker blocked until somebody deletes the code.
+    const order = h.fake.order('o1')
+    expect(order?.locker).toBeUndefined()
+    expect(order?.lockerPendingDeletes).toEqual([
+      expect.objectContaining({ passcodeId: HELD.passcodeId, reason: 'delete_pending' }),
+    ])
+  })
+
+  it('still awaits the gateway by default', async () => {
+    patchOrder('o1', { locker: HELD })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: true })
+  })
+})
 
 describe('releaseLocker — codeAlreadyUsed', () => {
   it('a spent one-time code owes nothing and is not deleted', async () => {

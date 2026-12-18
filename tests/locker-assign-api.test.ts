@@ -38,6 +38,14 @@ const h = vi.hoisted(() => {
     // TICKET-046 — the release route now deletes the code at the lock through
     // lib/locker-release.ts, so this module needs the whole surface it uses.
     deletePasscode: vi.fn(),
+    syncLockerPickups: vi.fn(),
+    clearExpiredDebts: vi.fn(),
+    /** The real prune, kept so the recorder can wrap it instead of replacing it. */
+    actualClearExpiredDebts: (async () => ({ cleared: 0 })) as (
+      lockId: number
+    ) => Promise<{ cleared: number }>,
+    /** The order in which assign's stages ran, for the ordering rule. */
+    stages: [] as string[],
     TTLockError,
   }
 })
@@ -57,7 +65,40 @@ vi.mock('@/lib/ttlock', () => ({
   TTLockError: h.TTLockError,
 }))
 
-import { POST as assign } from '@/app/api/admin/ttlock/assign/route'
+// The ttlock mock in this file has no `listUnlockRecords`, so a REAL sync here
+// would throw inside assign's own swallow and this suite would stay green while
+// the sync did nothing at all — the empty green this ticket keeps meeting. The
+// sync is therefore mocked and its arguments asserted; what it does is measured
+// in tests/locker-sync.test.ts against the real client.
+vi.mock('@/lib/locker-sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-sync')>()
+  // PARTIAL: only the sweep is stubbed and every constant comes from the real
+  // module. A full factory threw as soon as the route imported a constant it did
+  // not list — "No SWEEP_BUDGET_MS export is defined on the mock" — which the
+  // route then swallowed into syncWarning, so two 045 tests failed with a warning
+  // nobody asked for. Listing constants by hand invites that again.
+  return {
+    ...actual,
+    syncLockerPickups: h.syncLockerPickups,
+  }
+})
+
+// A PARTIAL mock: clearExpiredDebts keeps doing the real pruning — the recorder
+// WRAPS it — and only records that it ran, so the prune → check ordering is
+// observable without replacing behaviour other cases here depend on. The wrap is
+// the point: a recorder that merely returned { cleared: 0 } would make this
+// comment false, and a later test that depended on entries actually being removed
+// would pass while measuring nothing.
+vi.mock('@/lib/locker-release', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-release')>()
+  h.actualClearExpiredDebts = actual.clearExpiredDebts
+  return {
+    ...actual,
+    clearExpiredDebts: h.clearExpiredDebts,
+  }
+})
+
+import { POST as assign, maxDuration as assignMaxDuration } from '@/app/api/admin/ttlock/assign/route'
 import { POST as release, maxDuration as releaseMaxDuration } from '@/app/api/admin/ttlock/release/route'
 import { GET as assignments } from '@/app/api/admin/ttlock/assignments/route'
 
@@ -200,6 +241,186 @@ beforeEach(() => {
   h.createPasscode.mockResolvedValue(PASSCODE)
   h.deletePasscode.mockReset()
   h.deletePasscode.mockResolvedValue(undefined)
+  h.stages = []
+  h.syncLockerPickups.mockReset()
+  h.syncLockerPickups.mockImplementation(async () => {
+    h.stages.push('sync')
+    return { checked: 1, released: 0, failed: 0, truncated: false }
+  })
+  h.clearExpiredDebts.mockReset()
+  h.clearExpiredDebts.mockImplementation(async (lockId: number) => {
+    h.stages.push('prune')
+    // Wraps the real prune rather than standing in for it: the comment on the
+    // partial mock says the pruning still happens, and a recorder that returned a
+    // bare { cleared: 0 } made that claim false. A future test that depends on
+    // entries actually being removed would then have gone green measuring nothing.
+    return await h.actualClearExpiredDebts(lockId)
+  })
+})
+
+// --- TICKET-046C: the pickup sync and the stale-code block -----------------
+
+/** A live debt owed by ANOTHER order on the lock being assigned. */
+const NOW_C = Date.now()
+const LIVE_DEBT = {
+  lockId: LOCK_A,
+  number: 1,
+  passcodeId: 701,
+  code: '27700155',
+  end: NOW_C + 4 * 3600 * 1000,
+  lastTriedAt: NOW_C - 1_000,
+  reason: '-3003',
+}
+
+function owes(debt: Record<string, unknown>, orderNumber = 1009) {
+  return {
+    orderNumber,
+    status: 'paid',
+    shipping: { method: 'pickup', cost: 0 },
+    lockerPendingDeletes: [debt],
+    lockerPendingLockIds: [debt.lockId],
+  }
+}
+
+describe('POST assign — no sweep here at all (R55)', () => {
+  // The arithmetic, loaded as an assertion rather than described in a comment.
+  // Every remote call is capped at REQUEST_TIMEOUT_MS and an in-flight request is
+  // never cancelled, so assign's own code path — token, listLocks, createPasscode
+  // — is already three serial requests. One sync page is the smallest sweep there
+  // is, and it brings the total to exactly maxDuration with nothing to spare;
+  // a single auth retry inside any one call (login + resend) pushes it past.
+  //
+  // So there is no budget B for which assign can sweep and still answer in time.
+  // The resolution is not to shrink B until the claim is technically true: assign
+  // does not sweep, and the whole sweep lives in `assignments`, where nobody is
+  // standing at the locker waiting for a code. The price is one locker shown as
+  // taken until the next load of that page; the price of keeping the convenience
+  // is a 504 while the owner waits for a code that may already exist on the lock.
+  it('cannot afford a sweep: the code path alone fills the request budget', async () => {
+    // R52 — the number is imported, never retyped: if the client's timeout moves,
+    // this arithmetic moves with it. importActual because this suite mocks ttlock.
+    const { REQUEST_TIMEOUT_MS } = await vi.importActual<typeof import('@/lib/ttlock')>(
+      '@/lib/ttlock'
+    )
+    const CODE_PATH_MS = REQUEST_TIMEOUT_MS * 3 // token + listLocks + createPasscode
+    const ONE_SYNC_PAGE_MS = REQUEST_TIMEOUT_MS
+    const AUTH_RETRY_MS = REQUEST_TIMEOUT_MS * 2 // login + resend, inside one call
+
+    expect(CODE_PATH_MS).toBe(45_000)
+    expect(CODE_PATH_MS + ONE_SYNC_PAGE_MS).toBe(assignMaxDuration * 1_000)
+    expect(CODE_PATH_MS + ONE_SYNC_PAGE_MS + AUTH_RETRY_MS).toBeGreaterThan(
+      assignMaxDuration * 1_000
+    )
+  })
+
+  // §8.3 — without it the route inherits a platform default shorter than the
+  // 15 seconds lib/ttlock.ts gives one request. It lives here because this is
+  // where the request budget is reasoned about now.
+  it('exports maxDuration = 60', () => {
+    expect(assignMaxDuration).toBe(60)
+  })
+
+  it('never calls the sweep', async () => {
+    await assignReq(VALID)
+
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+    expect(h.createPasscode).toHaveBeenCalledTimes(1)
+  })
+
+  // The blocking itself does not depend on the sweep: R9 writes the debt in the
+  // same transaction as the release, so what assign reads from Firestore is
+  // already correct without any gateway call. A skipped sweep costs freshness,
+  // never correctness — and that is why skipping is safe.
+  it('still blocks correctly with no sweep: the stored state is enough', async () => {
+    patchOrder('o2', { locker: HELD })
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'locker_taken', orderNumber: 1002 })
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  // Pruning stays: it is a Firestore write with no gateway call in it, and it is
+  // what keeps a lapsed debt from blocking a locker for ever.
+  it('still prunes lapsed debts before deciding', async () => {
+    await assignReq(VALID)
+
+    expect(h.stages).toEqual(['prune'])
+    expect(h.clearExpiredDebts).toHaveBeenCalledWith(LOCK_A)
+  })
+})
+
+describe('POST assign — a stale code still blocks the locker (§3)', () => {
+  it('refuses with locker_code_pending, carrying when the old code dies and whose it is', async () => {
+    h.fake.orders().set('debtor', owes(LIVE_DEBT, 1009))
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'locker_code_pending',
+      pendingUntil: LIVE_DEBT.end,
+      orderNumber: 1009,
+    })
+    // No passcode is created for a refused assign, and the OLD code never
+    // reaches the response — `pending` carries it and must not be spread.
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  it('a debt on a different lock does not block this one', async () => {
+    h.fake.orders().set('debtor', owes({ ...LIVE_DEBT, lockId: LOCK_B }))
+
+    expect((await assignReq(VALID)).status).toBe(200)
+  })
+
+  it('a lapsed debt does not block: past `end` the code opens nothing', async () => {
+    h.fake.orders().set('debtor', owes({ ...LIVE_DEBT, end: NOW_C - 60_000 }))
+
+    expect((await assignReq(VALID)).status).toBe(200)
+  })
+
+  // R36 — Firestore cannot order by a field inside an array element, so a full
+  // page is not evidence that the blocker is absent: it may simply not be in it.
+  // The reachable shape of that is a skew between the parallel id list and the
+  // entries (the R23 trap), which is exactly why the invariant must not depend
+  // on the page size.
+  it('a debt query that returns exactly its limit counts as blocked', async () => {
+    for (let i = 0; i < 20; i++) {
+      h.fake.orders().set(`d${i}`, {
+        orderNumber: 2000 + i,
+        status: 'paid',
+        shipping: { method: 'pickup', cost: 0 },
+        // The id list says "owes something on LOCK_A"; the entries do not show it.
+        lockerPendingDeletes: [{ ...LIVE_DEBT, lockId: LOCK_B }],
+        lockerPendingLockIds: [LOCK_A],
+      })
+    }
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'locker_code_pending_unverified' })
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  it('the block is re-checked inside the transaction, not only before it', async () => {
+    // The debt appears while TTLock is answering — the same race the occupancy
+    // check is doubled for.
+    h.createPasscode.mockImplementation(async () => {
+      h.fake.orders().set('debtor', owes(LIVE_DEBT, 1009))
+      return PASSCODE
+    })
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'locker_code_pending' })
+    // The order did not get the locker: the loser of a race leaves an unused
+    // passcode at the lock, which is the accepted cost stated in the route.
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+  })
 })
 
 // --- 9. the copied auth block, on all three routes -------------------------
