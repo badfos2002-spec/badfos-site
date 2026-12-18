@@ -56,17 +56,24 @@ const CLEANUP_FAILED = 'cleanup_failed'
 export const MAX_DEBTORS = 20
 
 /**
- * TICKET-046D / R62b — how many debt rows the LOCKERS PAGE reads, across every
- * lock at once. Deliberately not `MAX_DEBTORS`: that 20 is justified, in its own
- * comment above, as one lock's query for the BLOCKING decision, and it assumes
- * pruning keeps the set small. Neither holds here. This query spans eight locks,
- * `debtPatch` writes `[]` rather than deleting the fields so an order that ever
- * owed keeps matching, and `clearExpiredDebts` runs event-driven and per-lock, so
- * it cannot keep a collection-wide set clean. Reusing the 20 would have imported a
- * reason that does not apply and pushed a LIVE debt off the page behind lapsed
- * ones — the amber line missing on the very card the owner is deciding on.
- * A full page still lights `sync_failed`, whose Hebrew already says the list may
- * be out of date.
+ * TICKET-046D / R62b — how many debtor DOCUMENTS the LOCKERS PAGE reads, across
+ * every lock at once. Documents, not rows: one order can owe on several locks and
+ * carry several debts.
+ *
+ * Deliberately not `MAX_DEBTORS`: that 20 is justified, in its own comment above,
+ * as one lock's query for the BLOCKING decision, and it assumes pruning keeps the
+ * set small. Neither holds here. This query spans eight locks, and
+ * `clearExpiredDebts` runs event-driven and per-lock, so it cannot keep a
+ * collection-wide set clean — lapsed-but-uncleared debts are what crowds the cap.
+ * (An order that cleared its last debt does NOT crowd it: `debtPatch` writes `[]`,
+ * and per R62b an empty array contains nothing, so it drops out of an
+ * `array-contains-any` query by itself. That was the reason for choosing it.)
+ *
+ * Reusing the 20 would have imported a reason that does not apply and pushed a
+ * LIVE debt off the page behind lapsed ones — the amber line missing on the very
+ * card the owner is deciding on. A full page lights `sync_failed`, whose Hebrew
+ * already says the list may be out of date (the route checks
+ * `debtors.docs.length === MAX_DEBT_ROWS`).
  */
 export const MAX_DEBT_ROWS = 200
 
