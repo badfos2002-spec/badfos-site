@@ -287,6 +287,29 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     expect(fake.order('o1')?.pickedUpAt).toBe(PICKED_AT)
   })
 
+  // R51 part 2 — the safety direction of a truncated page walk, asserted and not
+  // described. lib/ttlock.ts stops at MAX_RECORD_PAGES = 5 even when the server
+  // says there are more, so a pickup sitting on page 6 is simply never seen. The
+  // only possible consequence is that the locker STAYS occupied and the owner
+  // releases it by hand — never a release on partial evidence. That asymmetry is
+  // what makes a truncated walk acceptable rather than dangerous.
+  it('a truncated page walk can only fail to find a pickup, never invent one', async () => {
+    const noise = (pageNo: number) =>
+      page([record({ recordId: 600 + pageNo, keyboardPwd: '90000000' })], { pageNo, pages: 9 })
+    // Five pages are read; the matching record would be on the sixth.
+    mockFetch([LOGIN_OK, noise(1), noise(2), noise(3), noise(4), noise(5)])
+    const { syncLockerPickups } = await load()
+
+    const out = await syncLockerPickups()
+
+    expect(out).toMatchObject({ checked: 1, released: 0, failed: 0 })
+    // Still held, still showing the order — the safe side.
+    expect(fake.order('o1')?.locker).toMatchObject({ lockId: LOCK_A, code: CODE_A })
+    expect(fake.order('o1')?.pickedUpAt).toBeUndefined()
+    // Exactly the documented cap: no sixth page was requested.
+    expect(calls.filter((c) => c.url.endsWith('/v3/lockRecord/list'))).toHaveLength(5)
+  })
+
   // R40 — releaseLocker's third branch. An old assignment whose code lapsed, and
   // then a pickup record is read: the release must still happen, with no debt and
   // no pendingUntil. A caller shaped as "either deleted or owing" misses this.
