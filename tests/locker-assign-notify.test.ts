@@ -16,9 +16,12 @@ import type { LockerNotify, OrderLocker } from '@/lib/types'
 // stop:
 //  * A healthy-looking 200 that never told anybody. notifyLockerCustomer not
 //    being called at all is the failure a green screen actively conceals: the
-//    owner sees a locker and a code, and the customer simply never gets it.
-//    Every case here therefore fails when the call is MISSING, not only when its
-//    arguments are wrong (R68).
+//    owner sees a locker and a code, and the customer simply never gets it. Every
+//    case that claims a send HAPPENED therefore asserts the call count, so it
+//    fails when the call is MISSING and not only when its arguments are wrong
+//    (R68). The cases that claim a send must NOT happen — the refusals — and the
+//    three budget cases are green on a tree with no implementation by their
+//    nature; they guard forward, and each names its mutant where it sits.
 //  * The §6 zombie. expectedPasscodeId is THIS allocation's `passcode.id` and
 //    never a re-read of the document: after a parallel re-assign a re-read
 //    carries the NEW code, and the record would then claim a send that never
@@ -55,10 +58,12 @@ vi.mock('@/lib/firebase-admin', () => ({
 
 // PARTIAL: only the two gateway calls are stubbed. A full factory throws the
 // moment the route — or anything it imports — reads a constant the factory did
-// not enumerate, and this route swallows that throw into its own catch, so the
-// suite would go green over a route that did nothing. It is also what keeps
-// REQUEST_TIMEOUT_MS and MAX_AUTH_CHAIN_FETCHES real for the budget case, and
-// the real TTLockError class for the route's `instanceof` branch.
+// not enumerate; this route has no inner swallow (R55 removed the sync, so there
+// is no syncWarning here), so such a throw reaches the outer catch and answers
+// 500 — loud, not silent. The partial mock is what keeps REQUEST_TIMEOUT_MS and
+// MAX_AUTH_CHAIN_FETCHES real for the budget case below, and the real TTLockError
+// class for the route's `instanceof` branch, instead of a listed-by-hand copy
+// that drifts.
 vi.mock('@/lib/ttlock', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ttlock')>()),
   listLocks: h.listLocks,
@@ -304,12 +309,19 @@ describe('POST assign — a failed send never undoes a saved assignment (047 §3
     expect(h.fake.order('o1')?.locker).toMatchObject({ passcodeId: PASSCODE.id })
   })
 
+  // The mutant this one exists for: `error.name` → `error.message` in the notify
+  // catch. A sender's error message can carry the code itself — a provider's
+  // response body, a URL with parameters — so the log says the class and nothing
+  // else (R34). The call count is asserted too: without it the case passes on a
+  // route that never calls notify at all, which is a green that testifies to
+  // nothing.
   it('a rejected notify is logged by class name only — never the code', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     h.notifyLockerCustomer.mockRejectedValue(new Error(`boom ${PASSCODE.code}`))
 
     await assignReq(VALID)
 
+    expect(h.notifyLockerCustomer).toHaveBeenCalledTimes(1)
     const logged = spy.mock.calls.flat().map((a) => String(a)).join(' | ')
     expect(logged).not.toContain(PASSCODE.code)
   })
