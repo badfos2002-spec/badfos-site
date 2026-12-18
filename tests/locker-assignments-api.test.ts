@@ -266,6 +266,10 @@ describe('GET assignments — the sync', () => {
       orderId: 'o1',
       orderNumber: 1601,
       customerName: 'דנה לוי',
+      // TICKET-048B — `end` joined the row so the lockers page can say «הקוד פג».
+      // It stays `toEqual`: relaxing it to `toMatchObject` would let the code or the
+      // passcodeId back into the response without a single test noticing (R17).
+      end: NOW + 3_600_000,
     })
   })
 

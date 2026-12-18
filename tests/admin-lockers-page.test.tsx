@@ -42,8 +42,16 @@ const NUMERIC_LOCKS = [
   { lockId: 1002, name: '2', battery: 70, mac: '22:22:22:22:22:22' },
   { lockId: 1003, name: 'מנעול לוקר 1', battery: 60, mac: '33:33:33:33:33:33' },
 ]
+/**
+ * TICKET-048B — `end` joined the row (contract §4 still holds: no code, no
+ * passcodeId). R38 — relative to the clock and in the SAFE direction: a fixed future
+ * stamp silently becomes a past one, and this fixture's whole meaning is «not
+ * expired», so it would come to assert the opposite of what it was written for and
+ * fail against a CORRECT implementation.
+ */
+const LIVE_END = Date.now() + 6 * 3_600_000
 const ASSIGNMENTS = [
-  { lockId: 1001, number: 1, orderId: 'o1', orderNumber: 1601, customerName: 'ישראל ישראלי' },
+  { lockId: 1001, number: 1, orderId: 'o1', orderNumber: 1601, customerName: 'ישראל ישראלי', end: LIVE_END },
 ]
 
 type Posted = { url: string; body: Record<string, unknown>; auth?: string }
@@ -115,6 +123,13 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  // TICKET-048B — `vi.setSystemTime` is NOT undone by `restoreAllMocks`; measured,
+  // not assumed: with the two lines above and without this one, a test that pins the
+  // clock leaves `Date.now()` frozen for every test after it in this file. The
+  // boundary case below pins the clock on purpose, and today the freeze is invisible
+  // because it pins it to roughly now — which is exactly what makes it a trap rather
+  // than a bug: it goes off for whoever adds a time-dependent test after it (R38).
+  vi.useRealTimers()
 })
 
 describe('/admin/lockers — the lock list', () => {
@@ -434,6 +449,105 @@ describe('TICKET-045C — מי יושב בכל לוקר', () => {
       name: 'הזמנה #1601 · ישראל ישראלי',
     })
     expect(link).toHaveAttribute('href', '/admin/orders?q=1601')
+  })
+
+  describe('TICKET-048B — a code that expired on a locker the order still holds', () => {
+    const expired = (end: number) =>
+      new Response(JSON.stringify({ assignments: [{ ...ASSIGNMENTS[0], end }] }))
+
+    it('says «הקוד פג» on that lock card, beside the holder and not instead of it', async () => {
+      assignmentsResponse = () => expired(Date.now() - 1)
+      await renderNumeric()
+
+      // Expiry releases nothing — the parcel is physically inside and the order still
+      // holds the locker — so the locker is NOT «פנוי» and the holder stays.
+      await waitFor(() => expect(within(card(1001)).getByText('הקוד פג')).toBeInTheDocument())
+      expect(within(card(1001)).getByRole('link')).toBeInTheDocument()
+      expect(within(card(1001)).queryByText('פנוי')).not.toBeInTheDocument()
+    })
+
+    it('and the holder link keeps its own accessible name', async () => {
+      assignmentsResponse = () => expired(Date.now() - 1)
+      await renderNumeric()
+
+      await waitFor(() => expect(within(card(1001)).getByText('הקוד פג')).toBeInTheDocument())
+      // The killer for rendering «הקוד פג» INSIDE the <Link>: a screen reader would
+      // then read one run — «הזמנה #1601 · ישראל ישראלי הקוד פג» — which is a false
+      // claim about the order's name, and it would silently break every assertion in
+      // this file that matches the holder by that name.
+      expect(
+        within(card(1001)).getByRole('link', { name: 'הזמנה #1601 · ישראל ישראלי' })
+      ).toBeInTheDocument()
+    })
+
+    it('is absent while the code is still live', async () => {
+      assignmentsResponse = held
+      await renderNumeric()
+
+      await waitFor(() => expect(within(card(1001)).getByRole('link')).toBeInTheDocument())
+      expect(within(card(1001)).queryByText('הקוד פג')).not.toBeInTheDocument()
+    })
+
+    it('treats `end` exactly now as expired, like the order card does', async () => {
+      const now = Date.now()
+      assignmentsResponse = () => expired(now)
+      vi.setSystemTime(now)
+      await renderNumeric()
+
+      // One boundary, two screens, both `<=`: a code must not read as live here and
+      // expired on the order card at the very same instant (R66).
+      await waitFor(() => expect(within(card(1001)).getByText('הקוד פג')).toBeInTheDocument())
+    })
+
+    it('ומשאיר את השעון חי לבדיקות שאחריו', async () => {
+      // The detector for the `vi.useRealTimers()` in this file's afterEach. Measured:
+      // removing that line reddened NOTHING before this case existed — a fix the
+      // suite did not enforce, which is the same family as the defect it repairs.
+      //
+      // `setSystemTime` is not undone by `restoreAllMocks`, and real timers keep
+      // firing while `Date.now()` stays pinned — so «did the clock advance?» is the
+      // question that separates a restored clock from a frozen one. Pinning to «now»
+      // makes the freeze invisible to every other assertion, which is why it needs
+      // its own.
+      const before = Date.now()
+      await new Promise((r) => setTimeout(r, 25))
+
+      expect(Date.now()).toBeGreaterThan(before)
+    })
+
+    it('says nothing at all when the row carries no `end`', async () => {
+      assignmentsResponse = () => {
+        const { end: _end, ...withoutEnd } = ASSIGNMENTS[0]
+        return new Response(JSON.stringify({ assignments: [withoutEnd] }))
+      }
+      await renderNumeric()
+
+      // An old document, or a route that stopped sending the field: unknown is not
+      // expired. `!holder.end` or `(holder.end ?? 0)` would turn silence into a red
+      // claim about every locker on the page — exactly the 045C rule that an unknown
+      // state must not read as a known one.
+      await waitFor(() => expect(within(card(1001)).getByRole('link')).toBeInTheDocument())
+      expect(within(card(1001)).queryByText('הקוד פג')).not.toBeInTheDocument()
+    })
+
+    it('marks only the lock whose own holder expired', async () => {
+      assignmentsResponse = () =>
+        new Response(
+          JSON.stringify({
+            assignments: [
+              { ...ASSIGNMENTS[0], end: Date.now() - 1 },
+              { lockId: 1002, number: 2, orderId: 'o2', orderNumber: 1602, customerName: 'דנה לוי', end: LIVE_END },
+            ],
+          })
+        )
+      await renderNumeric()
+
+      // Per holder, not per page: one flag hoisted out of the per-card render would
+      // mark the live holder too.
+      await waitFor(() => expect(within(card(1001)).getByText('הקוד פג')).toBeInTheDocument())
+      expect(within(card(1002)).queryByText('הקוד פג')).not.toBeInTheDocument()
+      expect(within(card(1002)).getByRole('link', { name: 'הזמנה #1602 · דנה לוי' })).toBeInTheDocument()
+    })
   })
 
   it('shows «פנוי» on a numeric lock that no order holds', async () => {

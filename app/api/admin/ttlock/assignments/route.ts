@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
       const data = doc.data() as {
         orderNumber?: number
         customer?: { firstName?: string; lastName?: string }
-        locker?: { lockId?: number; number?: number }
+        locker?: { lockId?: number; number?: number; end?: number }
       }
       return {
         lockId: data.locker?.lockId,
@@ -94,16 +94,26 @@ export async function GET(request: NextRequest) {
         // Both names can be missing on an old document, so this is '' and not
         // 'undefined undefined'.
         customerName: `${data.customer?.firstName ?? ''} ${data.customer?.lastName ?? ''}`.trim(),
+        // TICKET-048B — the holder's window, so the lockers page can say «הקוד פג».
+        // It cannot be derived on the page from either of its two fetches: the locks
+        // list carries no order, and the debts carry only locks whose code is OWED.
+        // A timestamp and not the code, so the rule below survives the addition.
+        end: data.locker?.end,
       }
       // No `code` and no `passcodeId`: the lockers page does not need them, and
       // the code must be exposed in as few places as possible.
     })
 
-    // TICKET-046D — the debts, for the locks the page is showing. A locker owing a
-    // code is by definition NOT in `assignments`: releaseLocker deletes the whole
-    // `locker` field in the very patch that records the debt, and the range filter
-    // above excludes documents without it. So this is a second read, keyed by lock
-    // and not by assignment — the debt belongs to the lock.
+    // TICKET-046D — the debts, for the locks the page is showing. A second read,
+    // keyed by lock and not by assignment, because the debt belongs to the LOCK.
+    //
+    // TICKET-048B — this used to say a locker owing a code is by definition NOT in
+    // `assignments`, because releaseLocker deleted the whole `locker` field in the
+    // very patch that recorded the debt. That was true until 048A and is now false:
+    // `renewLockerCode` appends a debt for the old code while the order KEEPS the
+    // locker, so one lock can appear in both lists at once. Keying by lock is what
+    // makes that case work; do not "optimize" it back into one pass over this
+    // snapshot, and do not treat membership in one list as excluding the other.
     //
     // R67 — with no lockIds there is no query at all: `array-contains-any` rejects
     // an empty list, and a placeholder like [0] would be a question about a lock

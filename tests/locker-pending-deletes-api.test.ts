@@ -65,6 +65,35 @@ function debtor(lockId: number, reason = 'ttlock_delete_failed', end = NOW + 3_6
   }
 }
 
+/**
+ * TICKET-048B — an order that HOLDS a locker. This file had no such fixture: every
+ * fixture here is a debtor with no `locker` field, and `expect(body.assignments)
+ * .toEqual([])` was the only mention of the rows — so the row surface was asserted
+ * nowhere, and adding a field to it reddened nothing.
+ *
+ * It carries `code` and `passcodeId` **in the document on purpose**: without them
+ * their absence from the response proves nothing. `end` differs from `start` and
+ * from `assignedAt` so that answering the wrong field goes red instead of matching
+ * by coincidence.
+ */
+function holder(lockId: number) {
+  return {
+    orderNumber: 1601,
+    customer: { firstName: 'דנה', lastName: 'לוי' },
+    locker: {
+      lockId,
+      number: 1,
+      // R34 — synthetic, and here precisely BECAUSE it must not reach the response.
+      code: '14418730',
+      passcodeId: 777,
+      type: 'period',
+      start: NOW - 7_200_000,
+      end: NOW + 5_400_000,
+      assignedAt: NOW - 3_600_000,
+    },
+  }
+}
+
 /** One order owing a code on TWO locks — the shape that makes a list a list. */
 function debtorOnBoth() {
   return {
@@ -232,6 +261,59 @@ describe('GET assignments — pendingDeletes, the producer the screen reads', ()
 
     expect(Object.keys(body)).not.toContain('pendingDeletes')
     expect(body.assignments).toEqual([])
+  })
+
+  it('the holder row carries `end`, and still no code and no passcodeId (TICKET-048B)', async () => {
+    h.fake = createFakeOrdersDb({ orders: { o1: holder(LOCK_A) } })
+
+    const res = await assignments(req(String(LOCK_A)))
+    const body = await res.json()
+
+    // `toEqual` and not `toMatchObject`: the lockers page cannot tell «הקוד פג» from
+    // «no information» without `end`, and a UI suite cannot catch its absence at all
+    // — it mocks `adminFetch`, so a field nobody writes looks exactly like a field
+    // written correctly (R68). This is the only layer that can testify to it.
+    expect(body.assignments).toEqual([
+      {
+        lockId: LOCK_A,
+        number: 1,
+        orderId: 'o1',
+        orderNumber: 1601,
+        customerName: 'דנה לוי',
+        end: NOW + 5_400_000,
+      },
+    ])
+  })
+
+  it('and the holder row leaks neither the code nor the passcodeId (§4)', async () => {
+    h.fake = createFakeOrdersDb({ orders: { o1: holder(LOCK_A) } })
+
+    const text = await (await assignments(req(String(LOCK_A)))).text()
+
+    // `end` is a timestamp, not the code: the narrow-exposure principle survives the
+    // addition whole, and this case is what keeps it surviving.
+    expect(text).not.toContain('14418730')
+    expect(text).not.toContain('777')
+  })
+
+  it('a holder that also owes on the SAME lock appears in both lists (TICKET-048B)', async () => {
+    // Green by design, and declared as such: it is the killer for the comment at
+    // route:102-104, which said a locker owing a code is «by definition NOT in
+    // assignments». True until 048A — releaseLocker deleted `locker` in the same
+    // patch that wrote the debt — and false since renew, which writes a live debt on
+    // the very lock the order keeps.
+    h.fake = createFakeOrdersDb({
+      orders: {
+        o1: { ...holder(LOCK_A), ...debtor(LOCK_A) },
+      },
+    })
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(body.assignments).toHaveLength(1)
+    expect(body.pendingDeletes).toHaveLength(1)
+    expect(body.assignments[0].lockId).toBe(LOCK_A)
+    expect(body.pendingDeletes[0].lockId).toBe(LOCK_A)
   })
 
   it('builds no query at all without lockIds, because Firestore rejects an empty list (R67)', async () => {
