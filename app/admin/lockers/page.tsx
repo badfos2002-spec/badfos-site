@@ -63,6 +63,19 @@ const UNKNOWN_SYNC_WARNING = 'תקלת סנכרון'
 /** R62 — our own record that the delete succeeded and only the cleanup write failed. */
 const CLEANUP_FAILED = 'cleanup_failed'
 
+/**
+ * R71 — the words follow the ACTION, not the record. On a live row the press
+ * deletes a code at the lock; on a settled row it clears our own bookkeeping.
+ * «הרישום לא נוקה» on a live row would hide the only thing the owner must know:
+ * that the code may still open the locker.
+ */
+const RETRY_WORDS = {
+  live: { busy: 'מוחק…', act: 'נסה שוב למחוק', failed: 'המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח' },
+  settled: { busy: 'מנקה…', act: 'נקה את הרישום', failed: 'לא הצלחנו לנקות את הרישום — נסו שוב' },
+} as const
+
+const wordsFor = (isLive: boolean) => (isLive ? RETRY_WORDS.live : RETRY_WORDS.settled)
+
 function syncWarningText(token: unknown): string | null {
   if (typeof token !== 'string' || token.trim() === '') return null
   // Own keys only, exactly as errorText guards below: a token like 'toString' would
@@ -195,7 +208,7 @@ function StaleCodeLine({
         disabled={busy}
         className="h-11 w-full rounded-lg border border-amber-300 bg-white px-4 text-sm font-semibold text-amber-900 disabled:opacity-60 sm:w-auto"
       >
-        {busy ? 'מנקה…' : isLive ? 'נסה שוב למחוק' : 'נקה את הרישום'}
+        {busy ? wordsFor(isLive).busy : wordsFor(isLive).act}
       </button>
       {error && (
         <p role="alert" className="break-words text-sm font-medium text-red-700">
@@ -330,12 +343,12 @@ export default function AdminLockersPage() {
       }
       setDebtState((prev) => ({
         ...prev,
-        [debt.lockId]: { error: 'הרישום לא נוקה — נסו שוב' },
+        [debt.lockId]: { error: wordsFor(debt.reason !== CLEANUP_FAILED).failed },
       }))
     } catch {
       setDebtState((prev) => ({
         ...prev,
-        [debt.lockId]: { error: 'לא הצלחנו לנקות את הרישום' },
+        [debt.lockId]: { error: wordsFor(debt.reason !== CLEANUP_FAILED).failed },
       }))
     }
   }

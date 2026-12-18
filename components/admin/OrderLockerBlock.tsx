@@ -124,6 +124,16 @@ function notifyReasonText(whichLeg: 'whatsapp' | 'email', reason?: string): stri
 
 const CLEANUP_FAILED = 'cleanup_failed'
 
+/**
+ * R71 — the words follow the ACTION, not the record: a live row deletes a code at
+ * the lock, a settled row clears our own bookkeeping. Same table as the lockers
+ * page, because §7 asks for one wording per state in both screens.
+ */
+const RETRY_WORDS = {
+  live: { busy: 'מוחק…', act: 'נסה שוב למחוק', failed: 'המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח' },
+  settled: { busy: 'מנקה…', act: 'נקה את הרישום', failed: 'לא הצלחנו לנקות את הרישום — נסו שוב' },
+} as const
+
 type Props = {
   order: Order
   /** רשימת המנעולים של העמוד; null = עוד לא נטענה */
@@ -159,6 +169,7 @@ const FIELD = 'h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-
 function DebtLine({ order }: { order: Order }) {
   const [busy, setBusy] = useState(false)
   const [cleared, setCleared] = useState<number[]>([])
+  const [failed, setFailed] = useState<string | null>(null)
 
   const open = (order.lockerPendingDeletes ?? []).filter(
     (d) => d.end > Date.now() && !cleared.includes(d.lockId)
@@ -175,9 +186,11 @@ function DebtLine({ order }: { order: Order }) {
 
   const debt = shown.reduce((a, b) => (b.end > a.end ? b : a), shown[0])
   const isLive = live.length > 0
+  const words = isLive ? RETRY_WORDS.live : RETRY_WORDS.settled
 
   async function clearDebt() {
     setBusy(true)
+    setFailed(null)
     try {
       const res = await adminFetch('/api/admin/ttlock/locker-delete-retry', {
         method: 'POST',
@@ -188,10 +201,14 @@ function DebtLine({ order }: { order: Order }) {
       })
       const body = await res.json().catch(() => ({}))
       // Only a confirmed clear removes the row. Anything else leaves the warning
-      // standing, because the code may still be live.
+      // standing, because the code may still be live — and SAYS so: R71. This card
+      // used to swallow the failure, so the owner pressed, nothing moved, and
+      // nothing explained why, on the one row that means a door still opens.
       if (res.ok && body?.cleared === true) setCleared((prev) => [...prev, debt.lockId])
+      else setFailed(words.failed)
     } catch {
       // The row stays. A failure to reach the server is not evidence the code is gone.
+      setFailed(words.failed)
     } finally {
       setBusy(false)
     }
@@ -210,8 +227,13 @@ function DebtLine({ order }: { order: Order }) {
         disabled={busy}
         className="h-11 rounded-lg border border-amber-400 bg-white px-4 text-sm font-semibold text-amber-900 disabled:opacity-60"
       >
-        {busy ? 'מנקה…' : isLive ? 'נסה שוב למחוק' : 'נקה את הרישום'}
+        {busy ? words.busy : words.act}
       </button>
+      {failed && (
+        <p role="alert" className="break-words text-sm font-medium text-red-700">
+          {failed}
+        </p>
+      )}
     </div>
   )
 }
