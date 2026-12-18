@@ -50,8 +50,10 @@ const SINCE = NOW - 2 * 3_600_000
 
 let calls: Array<{ url: string; params: URLSearchParams }>
 let savedEnv: NodeJS.ProcessEnv
+/** Moved by fixtures that model a slow call; see the auth-tail test. */
+let clockOffset = 0
 
-type Reply = Record<string, unknown> | { timeout: true }
+type Reply = (Record<string, unknown> & { advanceMs?: number }) | { timeout: true; advanceMs?: number }
 
 function mockFetch(queue: Reply[], onServed?: (path: string) => void) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
@@ -62,6 +64,7 @@ function mockFetch(queue: Reply[], onServed?: (path: string) => void) {
       url: u.origin + u.pathname,
       params: init?.body ? new URLSearchParams(String(init.body)) : u.searchParams,
     })
+    if (next?.advanceMs) clockOffset += next.advanceMs
     if (next && 'timeout' in next) {
       // What the runtime raises when timedFetch's own AbortSignal.timeout fires;
       // the client turns it into TTLockError(0, 'timeout'). Raised immediately so
@@ -108,6 +111,7 @@ beforeEach(() => {
   savedEnv = { ...process.env }
   Object.assign(process.env, ENV)
   calls = []
+  clockOffset = 0
 })
 
 afterEach(() => {
@@ -200,19 +204,30 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
   })
 
   // A timeout caused by our own budget must not reach the screen as a 502: a
-  // tight budget would turn a healthy sync into an error.
+  // tight budget would turn a healthy sync into an error. The case this exists
+  // for is the in-page auth tail — page 2 starts with a whole request's room to
+  // spare, then errcode 10003 makes it login and resend, and THAT is what runs
+  // past the deadline. Each leg below takes its full 15 seconds, which is the
+  // 45-second tail the ruling accepts rather than cuts.
   it('a timeout past the deadline becomes truncation, not an error', async () => {
     const start = Date.now()
-    vi.spyOn(Date, 'now').mockImplementation(() => start + 60_000)
-    mockFetch([LOGIN_OK, page(1, 4, 101), { timeout: true }])
+    vi.spyOn(Date, 'now').mockImplementation(() => start + clockOffset)
+    mockFetch([
+      LOGIN_OK,
+      page(1, 4, 101),
+      { errcode: 10003, errmsg: 'invalid token', advanceMs: 15_000 },
+      { ...LOGIN_OK, advanceMs: 15_000 },
+      { timeout: true, advanceMs: 15_000 },
+    ])
     const { readUnlockRecords } = await load()
 
-    // The deadline is already behind us when the second page times out, so the
-    // cut was ours. (It is reached because the gate uses the clock at entry.)
-    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 90_000 })
+    // 40s of budget: page 2 is allowed to start (0 + 15 ≤ 40), and the tail ends
+    // at 45s — past the deadline, so the wait was ours.
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 40_000 })
 
     expect(out.truncated).toBe(true)
     expect(out.records.map((r) => r.recordId)).toEqual([101])
+    expect(out.pagesRead).toBe(1)
   })
 
   // The other half of the same rule, and the one that keeps R30 intact: with
