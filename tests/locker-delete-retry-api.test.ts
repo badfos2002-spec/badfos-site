@@ -54,13 +54,21 @@ const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 const LOCK_A = 532323
 const LOCK_B = 532324
 
+/** Relative to the real clock: R29 decides what this button does by comparing
+ *  `end` to Date.now(), so a hard-coded epoch would quietly become a lapsed debt
+ *  that is cleared locally, and the gateway path would stop being tested. */
+const NOW = Date.now()
+const LIVE_END = NOW + 6 * 3600 * 1000
+const LAPSED_END = NOW - 6 * 3600 * 1000
+
+/** A debt whose code still opens the lock — the only case that calls the lock. */
 const DEBT = {
   lockId: LOCK_A,
   number: 1,
   passcodeId: 777,
   code: '0563456',
-  end: 1_764_021_600_000,
-  lastTriedAt: 1_764_000_000_000,
+  end: LIVE_END,
+  lastTriedAt: NOW - 1_000,
   reason: '-3003',
 }
 
@@ -258,13 +266,34 @@ describe('POST /api/admin/ttlock/locker-delete-retry', () => {
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
   })
 
-  it('answers cleared: false when the order owes nothing on that lock', async () => {
+  // R29 — nothing blocks this lock, so there is nothing to clear and the card
+  // refreshes as free. Answering an error about a locker that is actually fine
+  // would make the button look broken.
+  it('answers cleared: true without touching the lock when nothing blocks', async () => {
     const res = await retryReq({ orderId: 'o1', lockId: LOCK_B })
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ cleared: false, reason: 'no_pending_delete' })
+    expect(await res.json()).toEqual({ cleared: true })
     expect(h.deletePasscode).not.toHaveBeenCalled()
     expect(h.fake.writes).toEqual([])
+  })
+
+  // R29 case 1 — the owner presses retry on a code whose window has passed. It
+  // opens nothing, so the debt goes without a single gateway call.
+  it('clears a lapsed debt without calling the lock', async () => {
+    h.fake.orders().set('o1', {
+      ...(h.fake.order('o1') ?? {}),
+      lockerPendingDeletes: [{ ...DEBT, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+
+    const res = await retryReq(VALID)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ cleared: true })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([])
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
   })
 
   it('never puts the passcode in the answer or in a log line', async () => {
