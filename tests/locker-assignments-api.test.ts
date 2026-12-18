@@ -1,0 +1,176 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { createFakeOrdersDb } from './helpers/fake-orders-db'
+
+// TICKET-046C — GET /api/admin/ttlock/assignments. The page must show reality
+// and not memory, so the pickup sync runs before the assignments are read. What
+// these cases exist to stop:
+//  * The sync quietly not running at all — the whole point of the route change.
+//  * A sync failure taking the page down with it (§5): the owner still gets the
+//    stored assignments, with a warning token.
+//  * The sweep's budget drifting from R33's 20 seconds, or the route growing an
+//    `onlyLockId` that would turn the sweep into a single-order check.
+//  * maxDuration going missing (R48): it is not exported today, and the platform
+//    default is shorter than the 15 seconds lib/ttlock gives ONE request.
+//  * The code or passcodeId reaching the response.
+
+const h = vi.hoisted(() => ({
+  fake: null as unknown as ReturnType<typeof createFakeOrdersDb>,
+  verifyIdToken: vi.fn(),
+  adminSdkUnavailable: vi.fn(() => null as string | null),
+  syncLockerPickups: vi.fn(),
+  calls: [] as string[],
+}))
+
+vi.mock('@/lib/firebase-admin', () => ({
+  adminAuth: { verifyIdToken: h.verifyIdToken },
+  adminSdkUnavailable: h.adminSdkUnavailable,
+  get adminDb() {
+    return h.fake.db
+  },
+}))
+
+vi.mock('@/lib/locker-sync', () => ({
+  syncLockerPickups: h.syncLockerPickups,
+  SYNC_MAX_LOCKS: 10,
+  SYNC_BUDGET_MS: 8_000,
+}))
+
+import { GET as assignments, maxDuration } from '@/app/api/admin/ttlock/assignments/route'
+
+const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
+const LOCK_A = 532_323
+const NOW = Date.now()
+
+function seed() {
+  return createFakeOrdersDb({
+    orders: {
+      o1: {
+        orderNumber: 1601,
+        customer: { firstName: 'דנה', lastName: 'לוי' },
+        locker: {
+          lockId: LOCK_A,
+          number: 1,
+          code: '14418730',
+          passcodeId: 777,
+          type: 'one_time',
+          start: NOW - 3_600_000,
+          end: NOW + 3_600_000,
+          assignedAt: NOW - 3_600_000,
+        },
+      },
+    },
+  })
+}
+
+function req(token = 'good') {
+  return new NextRequest('https://badfos.co.il/api/admin/ttlock/assignments', {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+}
+
+beforeEach(() => {
+  h.fake = seed()
+  h.calls = []
+  h.verifyIdToken.mockReset().mockResolvedValue(ADMIN)
+  h.adminSdkUnavailable.mockReset().mockReturnValue(null)
+  h.syncLockerPickups.mockReset().mockImplementation(async () => {
+    h.calls.push('sync')
+    return { checked: 1, released: 0, failed: 0, truncated: false }
+  })
+})
+
+describe('GET assignments — the auth ladder is the same one, unchanged', () => {
+  it('401 without a Bearer header, and nothing is synced', async () => {
+    const res = await assignments(
+      new NextRequest('https://badfos.co.il/api/admin/ttlock/assignments')
+    )
+    expect(res.status).toBe(401)
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+  })
+
+  it('503 admin_sdk_unavailable when the Admin SDK is down, not 401', async () => {
+    h.verifyIdToken.mockRejectedValue(new Error('no app'))
+    h.adminSdkUnavailable.mockReturnValue('no credentials')
+    const res = await assignments(req())
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'admin_sdk_unavailable' })
+  })
+
+  it('401 for a bad token', async () => {
+    h.verifyIdToken.mockRejectedValue(new Error('bad token'))
+    expect((await assignments(req())).status).toBe(401)
+  })
+
+  it('403 for a verified token that is not the owner', async () => {
+    h.verifyIdToken.mockResolvedValue({ email: 'someone@else.com', email_verified: true })
+    expect((await assignments(req())).status).toBe(403)
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET assignments — the sync', () => {
+  it('sweeps before reading, with R33 budget of 20s and no single-order narrowing', async () => {
+    const res = await assignments(req())
+
+    expect(res.status).toBe(200)
+    expect(h.syncLockerPickups).toHaveBeenCalledTimes(1)
+    const arg = h.syncLockerPickups.mock.calls[0]?.[0]
+    expect(arg?.budgetMs).toBe(20_000)
+    // R47 — the single-order narrowing belongs to assign. A sweep that narrowed
+    // here would silently stop syncing every other locker.
+    expect(arg?.onlyLockId).toBeUndefined()
+  })
+
+  it('reads the assignments AFTER the sync, so a release in it is already gone', async () => {
+    // The sync releases o1 exactly as the real one would: the locker field goes.
+    h.syncLockerPickups.mockImplementation(async () => {
+      h.calls.push('sync')
+      h.fake.orders().set('o1', { orderNumber: 1601 })
+      return { checked: 1, released: 1, failed: 0, truncated: false }
+    })
+
+    const res = await assignments(req())
+
+    expect(await res.json()).toEqual({ assignments: [] })
+  })
+
+  // §5 — a sync failure never blocks the page.
+  it('still answers with the stored assignments when the sync throws', async () => {
+    h.syncLockerPickups.mockRejectedValue(new Error('ttlock down'))
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await assignments(req())
+
+    expect(res.status).toBe(200)
+    const payload = await res.json()
+    expect(payload.assignments).toHaveLength(1)
+    expect(payload.syncWarning).toBe('sync_failed')
+    // Only the error's name, never a TTLock or Firestore message.
+    expect(spy.mock.calls.flat().map(String).join(' ')).not.toContain('ttlock down')
+  })
+
+  it('carries no syncWarning when the sync worked', async () => {
+    const payload = await (await assignments(req())).json()
+    expect(payload.syncWarning).toBeUndefined()
+  })
+
+  it('never returns the code or the passcodeId', async () => {
+    const payload = await (await assignments(req())).json()
+    const text = JSON.stringify(payload)
+    expect(text).not.toContain('14418730')
+    expect(text).not.toContain('777')
+    expect(payload.assignments[0]).toEqual({
+      lockId: LOCK_A,
+      number: 1,
+      orderId: 'o1',
+      orderNumber: 1601,
+      customerName: 'דנה לוי',
+    })
+  })
+
+  it('exports maxDuration = 60', () => {
+    expect(maxDuration).toBe(60)
+  })
+})
