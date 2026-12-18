@@ -140,6 +140,20 @@ export interface DesignUpscale {
   completedAt?: Timestamp | Date
 }
 
+/** TICKET-047 — רגל אחת של השליחה ללקוח (וואטסאפ או מייל) */
+export interface LockerNotifyLeg {
+  sent: boolean
+  /** למה לא נשלח; מוצג בכרטיס, ולכן נשמר גם כשהכל הצליח הוא פשוט חסר */
+  reason?: string
+  at: number
+}
+
+/** TICKET-047 — תוצאת השליחה ללקוח ברגע השיוך או ב«שלח שוב» */
+export interface LockerNotify {
+  whatsapp: LockerNotifyLeg
+  email: LockerNotifyLeg
+}
+
 /**
  * TICKET-045 — השיוך הפעיל של הזמנה ללוקר. מספר הלוקר הוא שם המנעול ב-TTLock
  * בזמן השיוך. כל הזמנים כאן הם ms epoch (כמו ב-lib/ttlock.ts) ולא Timestamp.
@@ -153,6 +167,24 @@ export interface OrderLocker {
   start: number
   end: number
   assignedAt: number
+  /** TICKET-047 — נכתב אך ורק בטרנזקציה ששומרת על passcodeId (ראו §6) */
+  notify?: LockerNotify
+}
+
+/**
+ * TICKET-046 — קוד ישן שהשחרור לא הצליח למחוק מהמנעול. קיומו חוסם שיוך חדש
+ * ללוקר הזה עד שהוא נמחק או פוקע, כי עד אז הקוד של הלקוח הקודם עדיין פותח.
+ */
+export interface LockerPendingDelete {
+  lockId: number
+  number: number
+  passcodeId: number
+  code: string
+  /** ms epoch; אחרי המועד הזה הקוד כבר לא פותח והחסימה מתבטלת מעצמה */
+  end: number
+  lastTriedAt: number
+  /** errcode או טוקן של הכישלון האחרון — לתצוגה ולאבחון, לא לקוד */
+  reason: string
 }
 
 export interface Order {
@@ -191,6 +223,19 @@ export interface Order {
   locker?: OrderLocker
   /** TICKET-045 — ms epoch של השחרור האחרון; נשאר אחרי שהשדה locker נמחק */
   lockerReleasedAt?: number
+  /** TICKET-046 — קודים שעדיין לא נמחקו מהמנעול; חסר או ריק = אין חוב */
+  lockerPendingDeletes?: LockerPendingDelete[]
+  /**
+   * TICKET-046 — ה-lockId-ים של lockerPendingDeletes, במקביל אליהם.
+   * קיים כי Firestore לא יודעת לשאול על תת-שדה של איבר במערך: את
+   * «למי יש חוב על המנעול הזה» אפשר לשאול רק דרך array-contains על רשימת מספרים.
+   * כל כתיבה ל-lockerPendingDeletes מעדכנת גם אותו, באותה טרנזקציה.
+   */
+  lockerPendingLockIds?: number[]
+  /** TICKET-046 — ms epoch של האיסוף מהלוקר (recordType 4) כששוחרר אוטומטית */
+  pickedUpAt?: number
+  /** TICKET-046 — מי שחרר: ידנית מהאדמין, או זיהוי פתיחה במנעול */
+  releasedBy?: 'admin' | 'pickup'
   createdAt: Timestamp
   updatedAt: Timestamp
 }
