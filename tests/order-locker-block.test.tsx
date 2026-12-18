@@ -549,6 +549,28 @@ describe('שטחי לחיצה במובייל', () => {
       expect(screen.getByRole('button', { name }).className).toMatch(/\bh-11\b|\bmin-h-\[44px\]/)
     }
   })
+
+  it('«קוד חדש» ושני כפתורי דיאלוג החידוש גם הם (TICKET-048B)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }) })
+    await renderExpanded([holderOrder()], 1601)
+
+    // The three buttons this ticket ADDED were the only ones in the block with no
+    // floor pinned anywhere: the two cases above cover the assign fields, «שחרר
+    // לוקר» and the RELEASE dialog, and stop there. The floor could have been
+    // deleted from all three without a single test going red.
+    //
+    // Same regex and same shape as the case above on purpose: jsdom does not lay
+    // out, so a class pin is all this layer can witness — but the floor and the
+    // 4px vertical overflow are two different claims, and only the second one is
+    // beyond what a test can reach.
+    const renewBtn = screen.getByRole('button', { name: RENEW_BUTTON })
+    expect(renewBtn.className).toMatch(/\bh-11\b|\bmin-h-\[44px\]/)
+
+    fireEvent.click(renewBtn)
+    for (const name of [RENEW_CONFIRM, 'ביטול']) {
+      expect(screen.getByRole('button', { name }).className).toMatch(/\bh-11\b|\bmin-h-\[44px\]/)
+    }
+  })
 })
 
 

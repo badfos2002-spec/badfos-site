@@ -123,6 +123,13 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  // TICKET-048B — `vi.setSystemTime` is NOT undone by `restoreAllMocks`; measured,
+  // not assumed: with the two lines above and without this one, a test that pins the
+  // clock leaves `Date.now()` frozen for every test after it in this file. The
+  // boundary case below pins the clock on purpose, and today the freeze is invisible
+  // because it pins it to roughly now — which is exactly what makes it a trap rather
+  // than a bug: it goes off for whoever adds a time-dependent test after it (R38).
+  vi.useRealTimers()
 })
 
 describe('/admin/lockers — the lock list', () => {
@@ -490,6 +497,22 @@ describe('TICKET-045C — מי יושב בכל לוקר', () => {
       // One boundary, two screens, both `<=`: a code must not read as live here and
       // expired on the order card at the very same instant (R66).
       await waitFor(() => expect(within(card(1001)).getByText('הקוד פג')).toBeInTheDocument())
+    })
+
+    it('ומשאיר את השעון חי לבדיקות שאחריו', async () => {
+      // The detector for the `vi.useRealTimers()` in this file's afterEach. Measured:
+      // removing that line reddened NOTHING before this case existed — a fix the
+      // suite did not enforce, which is the same family as the defect it repairs.
+      //
+      // `setSystemTime` is not undone by `restoreAllMocks`, and real timers keep
+      // firing while `Date.now()` stays pinned — so «did the clock advance?» is the
+      // question that separates a restored clock from a frozen one. Pinning to «now»
+      // makes the freeze invisible to every other assertion, which is why it needs
+      // its own.
+      const before = Date.now()
+      await new Promise((r) => setTimeout(r, 25))
+
+      expect(Date.now()).toBeGreaterThan(before)
     })
 
     it('says nothing at all when the row carries no `end`', async () => {
