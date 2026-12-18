@@ -255,7 +255,6 @@ async function callV3(
   return unwrap(raw)
 }
 
-
 export async function listLocks(): Promise<LockSummary[]> {
   const body = await callV3('/v3/lock/list', { pageNo: 1, pageSize: 100 }, 'GET')
   const list = Array.isArray(body.list) ? (body.list as Record<string, unknown>[]) : []
