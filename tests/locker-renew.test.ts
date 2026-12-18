@@ -481,9 +481,16 @@ describe('renewLockerCode — the refusals, all of them before the gateway', () 
   })
 
   it('refuses a debt page that came back exactly full, because the blocker may not be in it', async () => {
+    // The precedent fixture, tests/locker-assign-api.test.ts:424-430: the id list
+    // says «owes something on LOCK_A», so the document matches the query, while
+    // the entries themselves are on another lock — so no blocker is VISIBLE in
+    // the page. Live `end`s on purpose: R28's prune (which runs before this read)
+    // clears lapsed rows, and a fixture built from lapsed debts would empty the
+    // page and measure nothing. This is the state R36 is about — a full page is
+    // not evidence that no blocker exists.
     const rows = Array.from({ length: MAX_DEBTORS }, (_, i) => ({
       orderNumber: 2000 + i,
-      lockerPendingDeletes: [debtRow({ lockId: LOCK_A, passcodeId: 600 + i, end: OLD_END_LAPSED })],
+      lockerPendingDeletes: [debtRow({ passcodeId: 600 + i })],
       lockerPendingLockIds: [LOCK_A],
     }))
     h.fake = createFakeOrdersDb({
