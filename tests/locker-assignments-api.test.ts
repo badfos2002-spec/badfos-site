@@ -151,6 +151,20 @@ describe('GET assignments — the sync', () => {
     expect(spy.mock.calls.flat().map(String).join(' ')).not.toContain('ttlock down')
   })
 
+  // A truncated sweep is not a failure: R25 guarantees the orders it did not
+  // reach are first in line next time, so the page is answered normally. Warning
+  // on truncation would cry wolf on every busy day.
+  it('answers normally when the sweep was truncated — truncated is not failed', async () => {
+    h.syncLockerPickups.mockResolvedValue({ checked: 10, released: 2, failed: 0, truncated: true })
+
+    const res = await assignments(req())
+    const payload = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(payload.assignments).toHaveLength(1)
+    expect(payload.syncWarning).toBeUndefined()
+  })
+
   it('carries no syncWarning when the sync worked', async () => {
     const payload = await (await assignments(req())).json()
     expect(payload.syncWarning).toBeUndefined()
