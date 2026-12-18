@@ -76,7 +76,7 @@ export type ReleaseOutcome = {
  */
 function failureReason(error: unknown): string {
   if (error instanceof TTLockError) {
-    // R39 + R43 — the reason on a debt is never a bare number that a later reader
+    // R39 — the reason on a debt is never a bare number that a later reader
     // could take for a success code or a healthy HTTP status. Two sites in
     // lib/ttlock.ts produce exactly that: errcode 0, which is TTLock's own
     // "succeeded" and is thrown on purpose for the failures WE detect (a timeout,
