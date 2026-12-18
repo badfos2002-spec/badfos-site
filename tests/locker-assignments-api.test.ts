@@ -174,3 +174,26 @@ describe('GET assignments — the sync', () => {
     expect(maxDuration).toBe(60)
   })
 })
+
+// The budget, asserted rather than described (R48). The sweep's 20 seconds gate
+// when an order may START, not how long it then takes: lib/ttlock.ts:28 gives one
+// request 15s (REQUEST_TIMEOUT_MS), and lib/ttlock.ts:382 lets ONE
+// listUnlockRecords walk up to MAX_RECORD_PAGES = 5 pages — five serial requests
+// inside a single call, which no deadline here can see. Unlike assign, this route
+// does NOT pass awaitDelete: false (R50), so a release it makes also waits for the
+// gateway delete. Hence the last order may start at 19.999s and run on well past
+// the request's own limit.
+describe('GET assignments — the request budget (R48)', () => {
+  const REQUEST_TIMEOUT_MS = 15_000
+  const MAX_RECORD_PAGES = 5
+  const SWEEP_BUDGET_MS = 20_000
+  const WORST_CASE_MS =
+    SWEEP_BUDGET_MS + REQUEST_TIMEOUT_MS * (1 /* token */ + MAX_RECORD_PAGES + 1) /* delete */
+
+  it('the worst case is 125 seconds, which is more than twice maxDuration', () => {
+    expect(WORST_CASE_MS).toBe(125_000)
+    // This assertion is expected to INVERT once the deadline is settled — the
+    // decision is the Lead's, and the number is here so it cannot be forgotten.
+    expect(WORST_CASE_MS).toBeGreaterThan(maxDuration * 1_000)
+  })
+})
