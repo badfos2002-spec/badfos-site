@@ -102,11 +102,16 @@ async function recordAttempt(
     const fresh = await t.get(orderRef)
     const debts = debtsOf(fresh.data())
     if (!debts.some((d) => d.passcodeId === passcodeId)) return
-    t.update(orderRef, {
-      lockerPendingDeletes: debts.map((d) =>
-        d.passcodeId === passcodeId ? { ...d, lastTriedAt: Date.now(), reason } : d
-      ),
-    })
+    // Through debtPatch, so that R23's invariant is structural: no write of the
+    // debts array ever leaves the parallel id list behind.
+    t.update(
+      orderRef,
+      debtPatch(
+        debts.map((d) =>
+          d.passcodeId === passcodeId ? { ...d, lastTriedAt: Date.now(), reason } : d
+        )
+      )
+    )
   })
 }
 
