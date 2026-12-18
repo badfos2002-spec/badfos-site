@@ -720,6 +720,50 @@ describe('order card — a code we could not delete (§7, R62)', () => {
     expect(within(block()).queryByText(/נשאר רישום אצלנו שלא נוקה/)).toBeNull()
   })
 
+  it('says «מוחק…» on a live row and «מנקה…» on a settled one (R71)', async () => {
+    const pendingRetry = { ok: true, status: 200, json: () => new Promise(() => {}) }
+
+    routes({ locks: res(200, { locks: LOCKS }), retry: pendingRetry })
+    await renderExpanded([debtorOrder()], 1592)
+    fireEvent.click(within(block()).getByRole('button', { name: 'נסה שוב למחוק' }))
+    await act(async () => {})
+    expect(within(block()).getByText('מוחק…')).toBeTruthy()
+
+    cleanup()
+    routes({ locks: res(200, { locks: LOCKS }), retry: pendingRetry })
+    await renderExpanded([debtorOrder('cleanup_failed')], 1592)
+    fireEvent.click(within(block()).getByRole('button', { name: 'נקה את הרישום' }))
+    await act(async () => {})
+    expect(within(block()).getByText('מנקה…')).toBeTruthy()
+  })
+
+  it('tells the owner the code may still open when the delete fails (R71)', async () => {
+    // The card swallowed failures silently: the owner pressed, nothing moved, and
+    // nothing said why — on the one row that means a door can still be opened.
+    routes({
+      locks: res(200, { locks: LOCKS }),
+      retry: res(200, { cleared: false, reason: 'ttlock_delete_failed' }),
+    })
+    await renderExpanded([debtorOrder()], 1592)
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'נסה שוב למחוק' }))
+    await act(async () => {})
+
+    expect(within(block()).getByText('המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח')).toBeTruthy()
+    // and the row itself stays, because the code is still live
+    expect(within(block()).getByText(/ועדיין תקף עד/)).toBeTruthy()
+  })
+
+  it('tells the owner the record is still there when the clear fails (R71)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }), retry: res(200, { cleared: false }) })
+    await renderExpanded([debtorOrder('cleanup_failed')], 1592)
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'נקה את הרישום' }))
+    await act(async () => {})
+
+    expect(within(block()).getByText('לא הצלחנו לנקות את הרישום — נסו שוב')).toBeTruthy()
+  })
+
   it('sends the retry with the order and the lock it belongs to', async () => {
     routes({ locks: res(200, { locks: LOCKS }), retry: res(200, { cleared: true }) })
     await renderExpanded([debtorOrder()], 1592)

@@ -783,6 +783,65 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
   })
 })
 
+describe('/admin/lockers — the words match the ACTION, not the record (R71)', () => {
+  /** A retry that never answers, so the in-flight wording can be read. */
+  const pending = () => new Promise(() => {}) as unknown as Response
+
+  it('says «מוחק…» while deleting a live code at the lock', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = pending
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    expect(await within(card(532_323)).findByText('מוחק…')).toBeInTheDocument()
+  })
+
+  it('says «מנקה…» while clearing a settled record', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({ assignments: [], pendingDeletes: [settledDebtOf(532_323, 'o1')] })
+      )
+    retryResponse = pending
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    expect(await within(card(532_323)).findByText('מנקה…')).toBeInTheDocument()
+  })
+
+  it('a failed DELETE says the code may still open — not that a record went uncleaned', async () => {
+    // The whole point of R71: on a live row the action is deleting a code at the
+    // lock, and «הרישום לא נוקה» hides the one thing the owner has to know.
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = () => new Response(JSON.stringify({ cleared: false, reason: 'ttlock_delete_failed' }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    expect(
+      await within(card(532_323)).findByText('המחיקה לא הצליחה — הקוד עדיין עשוי לפתוח')
+    ).toBeInTheDocument()
+  })
+
+  it('a failed CLEAR says the record is still there', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({ assignments: [], pendingDeletes: [settledDebtOf(532_323, 'o1')] })
+      )
+    retryResponse = () => new Response(JSON.stringify({ cleared: false }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    expect(
+      await within(card(532_323)).findByText('לא הצלחנו לנקות את הרישום — נסו שוב')
+    ).toBeInTheDocument()
+  })
+})
+
 describe('/admin/lockers — one order\'s clear must not erase another\'s (TICKET-046D, F3)', () => {
   it('leaves the other order\'s record standing after clearing this one', async () => {
     // Reachable today: a `cleanup_failed` row does NOT block assignment
