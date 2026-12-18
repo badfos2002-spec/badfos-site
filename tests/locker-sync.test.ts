@@ -123,6 +123,12 @@ function holder(over: Record<string, unknown> = {}) {
   }
 }
 
+/** Every patch that wrote the debt array, so "was a debt recorded at all" can be
+ *  asked even when a successful delete clears it again a moment later. */
+function debtWrites() {
+  return fake.writes.filter((w) => 'lockerPendingDeletes' in w.patch)
+}
+
 async function load() {
   vi.resetModules()
   return await import('@/lib/locker-sync')
@@ -156,7 +162,10 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     expect(order?.releasedBy).toBe('pickup')
     // A one-time code that was used is spent, so nothing is owed and the gateway
     // is never called (R5/R14). Only the login and the records read happened.
-    expect(order?.lockerPendingDeletes ?? []).toEqual([])
+    // R46, half one: the record carries the CURRENT code, so `codeAlreadyUsed` is
+    // true, the one-time code is spent, and no debt is ever written — not merely
+    // cleared again afterwards.
+    expect(debtWrites()).toEqual([])
     expect(calls).toHaveLength(2)
   })
 
@@ -187,6 +196,14 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     // open to a live code.
     expect(calls[2]?.url).toBe('https://euapi.ttlock.com/v3/keyboardPwd/delete')
     expect(calls[2]?.params.get('keyboardPwdId')).toBe('777')
+    // R46, half two — the hole itself: a debt WAS recorded for the current
+    // passcode before the delete was attempted. Passing `true` here would have
+    // skipped both, leaving a locker shown as free that a live one-time code
+    // still opens.
+    expect(debtWrites().length).toBeGreaterThan(0)
+    expect(debtWrites()[0]?.patch.lockerPendingDeletes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ passcodeId: 777 })])
+    )
   })
 
   // R24 — the records endpoint can answer with keyboardPwd as a NUMBER, and JSON
