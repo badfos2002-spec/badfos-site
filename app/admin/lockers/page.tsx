@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { adminFetch } from '@/lib/admin-fetch'
 import { copyToClipboard } from '@/lib/clipboard'
+import { lockerNumberFromName } from '@/lib/lockers'
 import type { LockSummary, Passcode, PasscodeType } from '@/lib/ttlock'
 
 // TICKET-035 — the TTLock pilot screen. One padlock, no gateway, no order linkage:
@@ -25,6 +27,15 @@ type LockState = {
 }
 
 const EMPTY: LockState = { type: 'one_time', hours: 72 }
+
+/** TICKET-045C — a row of GET /api/admin/ttlock/assignments (contract §4: no code, no passcodeId). */
+type LockerAssignment = {
+  lockId: number
+  number: number
+  orderId: string
+  orderNumber: number
+  customerName: string
+}
 
 /** TICKET-036 — the client's own failure tokens, which carry no TTLock errcode. */
 const CLIENT_FAILURES: Record<string, string> = {
@@ -60,9 +71,43 @@ function formatWindowEnd(end: number): string {
   })
 }
 
+/**
+ * TICKET-045C — the one line of information per lock card. `assignments === null`
+ * means unknown (in flight, or the request failed): the line is then absent, because
+ * an unknown state must not read as an empty locker.
+ */
+function HolderLine({
+  lock,
+  assignments,
+}: {
+  lock: LockSummary
+  assignments: Map<number, LockerAssignment> | null
+}) {
+  // A lock whose name is not a locker number can never hold an order (contract §2),
+  // so it is neither «פנוי» nor occupied.
+  if (lockerNumberFromName(lock.name) === null) {
+    return <p className="text-sm text-gray-500">לא משויך</p>
+  }
+  if (assignments === null) return null
+  const holder = assignments.get(lock.lockId)
+  if (!holder) return <p className="text-sm text-gray-500">פנוי</p>
+  return (
+    <Link
+      href={`/admin/orders?q=${holder.orderNumber}`}
+      className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline"
+    >
+      {'הזמנה '}
+      <bdi dir="ltr">#{holder.orderNumber}</bdi>
+      {holder.customerName ? ` · ${holder.customerName}` : ''}
+    </Link>
+  )
+}
+
 export default function AdminLockersPage() {
   const [locks, setLocks] = useState<LockSummary[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [assignments, setAssignments] = useState<Map<number, LockerAssignment> | null>(null)
+  const [assignmentsError, setAssignmentsError] = useState<string | null>(null)
   const [state, setState] = useState<Record<number, LockState>>({})
 
   useEffect(() => {
@@ -83,6 +128,21 @@ export default function AdminLockersPage() {
           setLoadError('לא הצלחנו לטעון את רשימת המנעולים')
           setLocks([])
         }
+      }
+    })()
+    ;(async () => {
+      try {
+        const res = await adminFetch('/api/admin/ttlock/assignments')
+        const body = await res.json().catch(() => ({}))
+        if (!alive) return
+        if (!res.ok) {
+          setAssignmentsError(errorText(res.status, body))
+          return
+        }
+        const rows: LockerAssignment[] = Array.isArray(body.assignments) ? body.assignments : []
+        setAssignments(new Map(rows.map((row) => [row.lockId, row])))
+      } catch {
+        if (alive) setAssignmentsError('לא הצלחנו לטעון את השיוכים ללוקרים')
       }
     })()
     return () => {
@@ -147,6 +207,12 @@ export default function AdminLockersPage() {
         </p>
       )}
 
+      {!loadError && assignmentsError && (
+        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+          {assignmentsError}
+        </p>
+      )}
+
       {locks === null && <p className="text-sm text-gray-500">טוען מנעולים…</p>}
 
       {locks !== null && locks.length === 0 && !loadError && (
@@ -168,6 +234,7 @@ export default function AdminLockersPage() {
                 <p className="text-sm text-gray-500">
                   סוללה: {lock.battery === null ? 'לא ידוע' : `${lock.battery}%`} · מזהה: {lock.lockId}
                 </p>
+                <HolderLine lock={lock} assignments={assignments} />
               </div>
 
               <div className="space-y-3">
