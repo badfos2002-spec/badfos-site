@@ -272,10 +272,14 @@ describe('GET assignments — pendingDeletes, the producer the screen reads', ()
     h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
     const many = [LOCK_A, ...Array.from({ length: 30 }, (_, i) => 900_000 + i)]
 
-    const body = await (await assignments(req(many.join(',')))).json()
+    const res = await assignments(req(many.join(',')))
+    const body = await res.json()
 
     expect(body.syncWarning).toBe('sync_failed')
-    // It still answers for the locks it could ask about — a warning, not a dead page.
+    // R69(d) — BOTH must hold, and the 200 is what proves the second: the fake
+    // throws on 31 values exactly as Firestore does, so a 500 here would mean the
+    // request went out illegal. A truncated query DID go out, and it answered.
+    expect(res.status).toBe(200)
     expect(body.pendingDeletes).toEqual([
       { lockId: LOCK_A, end: NOW + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' },
     ])
