@@ -123,6 +123,13 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
     if (op === '>') {
       return actual !== undefined && (actual as number) > (value as number)
     }
+    // TICKET-046 — 'array-contains' is how "who owes a code on this lock" is
+    // asked: Firestore cannot query a sub-field of an array element, so the
+    // lockIds of lockerPendingDeletes are kept in a parallel array of numbers
+    // (R3). A document without the field matches nothing, as in Firestore.
+    if (op === 'array-contains') {
+      return Array.isArray(actual) && actual.includes(value)
+    }
     return actual === value
   }
 

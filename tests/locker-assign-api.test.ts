@@ -35,6 +35,9 @@ const h = vi.hoisted(() => {
     adminSdkUnavailable: vi.fn(() => null as string | null),
     listLocks: vi.fn(),
     createPasscode: vi.fn(),
+    // TICKET-046 — the release route now deletes the code at the lock through
+    // lib/locker-release.ts, so this module needs the whole surface it uses.
+    deletePasscode: vi.fn(),
     TTLockError,
   }
 })
@@ -50,11 +53,12 @@ vi.mock('@/lib/firebase-admin', () => ({
 vi.mock('@/lib/ttlock', () => ({
   listLocks: h.listLocks,
   createPasscode: h.createPasscode,
+  deletePasscode: h.deletePasscode,
   TTLockError: h.TTLockError,
 }))
 
 import { POST as assign } from '@/app/api/admin/ttlock/assign/route'
-import { POST as release } from '@/app/api/admin/ttlock/release/route'
+import { POST as release, maxDuration as releaseMaxDuration } from '@/app/api/admin/ttlock/release/route'
 import { GET as assignments } from '@/app/api/admin/ttlock/assignments/route'
 
 const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
@@ -70,7 +74,7 @@ const LOCKS = [
   { lockId: LOCK_UNNAMED, name: 'מנעול לוקר 3', battery: 90, mac: 'C5:40:E0:9C:8C:C3' },
 ]
 
-const PASSCODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
+const PASSCODE = { id: 10236, code: '1234567', start: 1_764_000_000_000, end: 1_764_021_600_000 }
 
 function seed() {
   return {
@@ -163,7 +167,20 @@ function patchOrder(id: string, patch: Record<string, unknown>) {
   h.fake.orders().set(id, { ...(h.fake.order(id) ?? {}), ...patch })
 }
 
-const HELD = { lockId: LOCK_A, number: 1, code: 'OLDCODE', passcodeId: 777, type: 'period', start: 1, end: 2, assignedAt: 3 }
+/** TICKET-046 (R38/R40) — `end` must be LIVE and relative to the clock. With the
+ *  old `end: 2` the release path now reads this locker as lapsed (R40), and the
+ *  debt assertion below would pin «הקוד תקף עד 1.1.1970». */
+const HELD_END = Date.now() + 6 * 3600 * 1000
+const HELD = {
+  lockId: LOCK_A,
+  number: 1,
+  code: 'OLDCODE',
+  passcodeId: 777,
+  type: 'period',
+  start: Date.now() - 1_000,
+  end: HELD_END,
+  assignedAt: Date.now() - 1_000,
+}
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -181,6 +198,8 @@ beforeEach(() => {
   h.listLocks.mockResolvedValue(LOCKS)
   h.createPasscode.mockReset()
   h.createPasscode.mockResolvedValue(PASSCODE)
+  h.deletePasscode.mockReset()
+  h.deletePasscode.mockResolvedValue(undefined)
 })
 
 // --- 9. the copied auth block, on all three routes -------------------------
@@ -651,16 +670,41 @@ describe('POST /api/admin/ttlock/assign — two assigns for one locker', () => {
 // --- 10. release ----------------------------------------------------------
 
 describe('POST /api/admin/ttlock/release', () => {
-  it('clears the locker field, records lockerReleasedAt, and calls no lock', async () => {
+  // TICKET-046 (R17) — the response shape changed under this suite: the route
+  // now deletes the code at the lock and says whether it managed to. The exact
+  // shape is asserted, not a subset: a regression in `codeDeleted` must bite.
+  it('clears the locker field, records lockerReleasedAt, and deletes the code', async () => {
     patchOrder('o1', { locker: HELD })
     const res = await releaseReq({ orderId: 'o1' })
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ released: true })
+    expect(await res.json()).toEqual({ released: true, codeDeleted: true })
     expect(h.fake.order('o1')?.locker).toBeUndefined()
     expect(h.fake.order('o1')?.lockerReleasedAt).toEqual(expect.any(Number))
+    expect(h.fake.order('o1')?.releasedBy).toBe('admin')
+    expect(h.deletePasscode).toHaveBeenCalledWith({ lockId: LOCK_A, passcodeId: 777 })
     expect(h.createPasscode).not.toHaveBeenCalled()
     expect(h.listLocks).not.toHaveBeenCalled()
+  })
+
+  // R7 — the release must work when the delete cannot, and the answer must carry
+  // enough for the amber line: `pendingUntil` is what says a live code still
+  // opens this locker (R15).
+  it('still releases, and reports the debt, when the lock refuses the delete', async () => {
+    patchOrder('o1', { locker: HELD })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    const res = await releaseReq({ orderId: 'o1' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      released: true,
+      codeDeleted: false,
+      reason: '-3003',
+      pendingUntil: HELD.end,
+    })
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+    expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
   })
 
   it('a second release is not an error and writes nothing more', async () => {
@@ -670,15 +714,22 @@ describe('POST /api/admin/ttlock/release', () => {
 
     const res = await releaseReq({ orderId: 'o1' })
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ released: false })
+    expect(await res.json()).toEqual({ released: false, codeDeleted: false })
     expect(h.fake.writes).toHaveLength(writesAfterFirst)
   })
 
   it('released: false for an order that never had a locker', async () => {
     const res = await releaseReq({ orderId: 'o1' })
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ released: false })
+    expect(await res.json()).toEqual({ released: false, codeDeleted: false })
     expect(h.fake.writes).toEqual([])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+  })
+
+  // §8.3 — without it the route inherits a platform default shorter than the
+  // 15-second budget lib/ttlock.ts gives one request.
+  it('declares maxDuration = 60', () => {
+    expect(releaseMaxDuration).toBe(60)
   })
 
   it('404 order_not_found for an unknown order', async () => {
