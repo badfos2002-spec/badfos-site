@@ -81,7 +81,7 @@ const LOCKER = {
   assignedAt: Date.parse('2026-12-18T10:00:00Z'),
 }
 
-function order(over: Record<string, unknown> = {}) {
+function order(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'o1',
     orderNumber: 1592,
@@ -132,8 +132,10 @@ function dialog(): HTMLElement {
   return screen.getByRole('dialog')
 }
 
-function releaseCalls(): unknown[][] {
-  return h.adminFetch.mock.calls.filter(c => c[0] === RELEASE_URL)
+type FetchCall = [string, { method?: string; body?: string }]
+
+function releaseCalls(): FetchCall[] {
+  return h.adminFetch.mock.calls.filter(c => c[0] === RELEASE_URL) as FetchCall[]
 }
 
 beforeEach(() => {
@@ -164,21 +166,30 @@ describe('מעבר ל«הושלם» בהזמנה עם לוקר', () => {
     expect(within(dialog()).getByText(DIALOG_TEXT)).toBeInTheDocument()
   })
 
-  it('הדיאלוג מודאלי ואין לו דרך סגירה חוץ משני הכפתורים', async () => {
+  // R8 (חוזה §8): הדיאלוג הוא div משלנו עם role="dialog" ו-aria-modal, ולא
+  // <dialog> נייטיב ולא ספרייה — לאלה יש Esc ו-backdrop ש-jsdom לא מריץ, ואז
+  // הבדיקה הזאת הייתה עוברת בגלל שתיקת jsdom ולא בגלל שהכלל מתקיים.
+  it('הדיאלוג מודאלי, ולחיצה על הרקע או Escape לא סוגרות אותו', async () => {
     renderPage([order()])
     expand()
     await complete(cardStatusSelect())
 
     const d = dialog()
     expect(d).toHaveAttribute('aria-modal', 'true')
+    expect(d.tagName).toBe('DIV')
     const buttons = within(d).getAllByRole('button')
     expect(buttons.map(b => b.textContent)).toEqual(['שחרר', 'השאר משויך'])
 
-    // לחיצה על הרקע ו-Escape לא סוגרות
-    fireEvent.click(d)
-    fireEvent.keyDown(d, { key: 'Escape', code: 'Escape' })
+    // הרקע הוא ההורה של תיבת הדיאלוג — הלחיצה עליו היא הלחיצה ש«סוגרת» במודאל רגיל
+    const backdrop = d.parentElement as HTMLElement
+    expect(backdrop.className).toContain('fixed')
+    fireEvent.click(backdrop)
+    fireEvent.keyDown(backdrop, { key: 'Escape', code: 'Escape' })
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
     await act(async () => {})
+
     expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getByText(DIALOG_TEXT)).toBeInTheDocument()
   })
 
   it('גם התפריט שבשורת הכותרת פותח את אותו דיאלוג', async () => {

@@ -87,7 +87,7 @@ function routes(map: Routes) {
   })
 }
 
-function pickupOrder(over: Record<string, unknown> = {}) {
+function pickupOrder(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'o1',
     orderNumber: 1592,
@@ -105,7 +105,7 @@ function pickupOrder(over: Record<string, unknown> = {}) {
 }
 
 /** ההזמנה שמחזיקה את לוקר 3 — התפוסה מגיעה ממנה, לא מהשרת. */
-function holderOrder(over: Record<string, unknown> = {}) {
+function holderOrder(over: Record<string, unknown> = {}): Record<string, unknown> {
   return pickupOrder({
     id: 'o2',
     orderNumber: 1601,
@@ -123,7 +123,7 @@ function holderOrder(over: Record<string, unknown> = {}) {
   })
 }
 
-function deliveryOrder(over: Record<string, unknown> = {}) {
+function deliveryOrder(over: Record<string, unknown> = {}): Record<string, unknown> {
   return pickupOrder({
     shipping: { method: 'delivery', cost: 35, address: { street: 'הרצל', number: '12', city: 'תל אביב' } },
     ...over,
@@ -153,6 +153,9 @@ function formatEnd(end: number): string {
     minute: '2-digit',
   })
 }
+
+/** ה-end השמור של קוד חד-פעמי — 6 שעות מרגע השיוך, כפי שהשרת כתב אותו. */
+const ONE_TIME_END = Date.parse('2026-12-18T16:00:00Z')
 
 function urlsCalled(): string[] {
   return h.adminFetch.mock.calls.map(c => c[0] as string)
@@ -190,10 +193,12 @@ describe('הבלוק מוצג רק בהזמנת איסוף עצמי', () => {
     expect(screen.getByRole('button', { name: ASSIGN_BUTTON })).toBeInTheDocument()
   })
 
-  it('רשימת המנעולים נטענת פעם אחת לעמוד גם אחרי פתיחה וסגירה של הכרטיס', async () => {
-    await renderExpanded([pickupOrder()])
+  // שומר-ה-ref של העמוד, ולא memoization של הכרטיס: העמוד מרחיב כרטיס אחד בכל
+  // רגע, ולכן כרטיס שני שפותח קריאה משלו ייראה כאן מיד.
+  it('רשימת המנעולים נטענת פעם אחת לביקור — בשני כרטיסים ואחרי פתיחה מחדש', async () => {
+    await renderExpanded([pickupOrder(), pickupOrder({ id: 'o3', orderNumber: 1777 })])
 
-    fireEvent.click(screen.getByText('הזמנה #1592'))
+    fireEvent.click(screen.getByText('הזמנה #1777'))
     await act(async () => {})
     fireEvent.click(screen.getByText('הזמנה #1592'))
     await act(async () => {})
@@ -307,6 +312,27 @@ describe('«שייך לוקר וצור קוד»', () => {
     expect(screen.queryByLabelText(SELECT_LABEL)).toBeNull()
   })
 
+  it('בזמן הבקשה הכפתור קורא «משייך…» וחסום', async () => {
+    let resolveAssign: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === ASSIGN_URL) return new Promise(resolve => { resolveAssign = resolve })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([pickupOrder()])
+    fireEvent.change(screen.getByLabelText(SELECT_LABEL), { target: { value: '111' } })
+    fireEvent.click(screen.getByRole('button', { name: ASSIGN_BUTTON }))
+    await act(async () => {})
+
+    expect(screen.getByRole('button', { name: 'משייך…' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: ASSIGN_BUTTON })).toBeNull()
+
+    await act(async () => {
+      resolveAssign(res(200, { locker: NEW_LOCKER }))
+    })
+    expect(within(block()).getByText('לוקר 1')).toBeInTheDocument()
+  })
+
   it('409 locker_taken — ההודעה בעברית עם מספר ההזמנה המחזיקה, ושום דבר לא שויך', async () => {
     await assignLock(res(409, { error: 'locker_taken', orderNumber: 1601 }))
 
@@ -355,6 +381,9 @@ describe('«שחרר לוקר»', () => {
   it('«ביטול» לא משנה כלום ולא קורא לשרת', async () => {
     routes({ locks: res(200, { locks: LOCKS }) })
     await renderExpanded([holderOrder()], 1601)
+
+    // כרטיס שכבר משויך לא מבקש את רשימת המנעולים בכלל
+    expect(urlsCalled()).not.toContain(LOCKS_URL)
 
     fireEvent.click(screen.getByRole('button', { name: 'שחרר לוקר' }))
     expect(screen.getByText('לשחרר את לוקר 3?')).toBeInTheDocument()
@@ -422,15 +451,21 @@ describe('סוג הקוד', () => {
     ).toBeInTheDocument()
   })
 
-  it('לוקר משויך בקוד חד-פעמי — משפט 6 השעות במקום «תקף עד»', async () => {
+  it('לוקר משויך בקוד חד-פעמי — «לשימוש אחד, עד …» מתוך ה-end השמור', async () => {
     const order = holderOrder({
-      locker: { ...(holderOrder().locker as Record<string, unknown>), type: 'one_time' },
+      locker: {
+        ...(holderOrder().locker as Record<string, unknown>),
+        type: 'one_time',
+        end: ONE_TIME_END,
+      },
     })
     await renderExpanded([order], 1601)
 
     const scope = within(block())
+    // R3 (חוזה §8): הכרטיס נקרא גם יומיים אחרי השיוך, ולכן הוא נוקב ב-end
+    // השמור ולא אומר «מעכשיו» — הניסוח ההוא נשאר רק בעמוד הלוקרים.
     expect(
-      scope.getByText('קוד חד-פעמי — תקף לשימוש אחד בתוך 6 שעות מעכשיו')
+      scope.getByText(`קוד חד-פעמי — לשימוש אחד, עד ${formatEnd(ONE_TIME_END)}`)
     ).toBeInTheDocument()
     expect(scope.queryByText(/תקף עד/)).toBeNull()
   })
