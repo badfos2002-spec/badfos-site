@@ -250,14 +250,18 @@ describe.each([
 // --- R1: orderId on every route that takes one ----------------------------
 
 describe('R1 — orderId is validated before any Firestore or TTLock call', () => {
+  // Built without orderId instead of spread over VALID: spreading `{}` over VALID
+  // leaves orderId: 'o1' in place, so the "missing" row was not missing at all.
+  const NO_ORDER_ID = { lockId: LOCK_A, type: 'period', hours: 72 }
+
   it.each([
-    ['missing', {}],
-    ['not a string', { orderId: 17 }],
-    ['null', { orderId: null }],
-    ['empty', { orderId: '' }],
-    ['whitespace only', { orderId: '   ' }],
-  ])('assign 400 bad_params when orderId is %s', async (_label, patch) => {
-    const res = await assignReq({ ...VALID, ...patch })
+    ['missing', NO_ORDER_ID],
+    ['not a string', { ...NO_ORDER_ID, orderId: 17 }],
+    ['null', { ...NO_ORDER_ID, orderId: null }],
+    ['empty', { ...NO_ORDER_ID, orderId: '' }],
+    ['whitespace only', { ...NO_ORDER_ID, orderId: '   ' }],
+  ])('assign 400 bad_params when orderId is %s', async (_label, body) => {
+    const res = await assignReq(body)
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'bad_params' })
     expect(h.listLocks).not.toHaveBeenCalled()
