@@ -136,6 +136,23 @@ function wrapTransactions(impl: (real: (fn: TxFn) => Promise<unknown>, fn: TxFn)
   vi.spyOn(target, 'runTransaction').mockImplementation((fn: TxFn) => impl(real, fn))
 }
 
+/** Makes the debt QUERY fail, as a dead Firestore would — not the transactions. */
+function failTheDebtQuery() {
+  const db = h.fake.db as unknown as { collection: (name: string) => Record<string, unknown> }
+  const realCollection = db.collection
+  vi.spyOn(db, 'collection').mockImplementation((name: string) => ({
+    ...realCollection(name),
+    where: () => ({
+      __query: true,
+      limit: () => ({
+        async get(): Promise<never> {
+          throw new Error('firestore unavailable')
+        },
+      }),
+    }),
+  }))
+}
+
 function docOf(id: string) {
   return {
     id,
@@ -829,6 +846,20 @@ describe('clearExpiredDebts', () => {
     expect(await clearExpiredDebts(LOCK_A)).toEqual({ cleared: 2 })
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([])
     expect(h.fake.order('o2')?.lockerPendingLockIds).toEqual([])
+  })
+
+  // R42 — the docstring says «לא זורק», and 046C calls this from INSIDE assign.
+  // A query that threw would fail an assignment that could have gone ahead on
+  // what is already stored: fail-closed where the design is fail-safe. A pruning
+  // that did not happen changes no decision — a lapsed debt blocks nothing.
+  it('answers cleared: 0 instead of throwing when the query itself fails', async () => {
+    patchOrder('o1', {
+      lockerPendingDeletes: [{ ...OLD_DEBT, lockId: LOCK_A, passcodeId: 701, end: LAPSED_END }],
+      lockerPendingLockIds: [LOCK_A],
+    })
+    failTheDebtQuery()
+
+    await expect(clearExpiredDebts(LOCK_A)).resolves.toEqual({ cleared: 0 })
   })
 
   it('does not touch an order that owes only another lock', async () => {
