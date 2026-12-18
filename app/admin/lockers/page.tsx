@@ -45,6 +45,8 @@ const CLIENT_FAILURES: Record<string, string> = {
 }
 
 const HOURS_RANGE_ERROR = 'שעות תוקף: בין 1 ל-168'
+/** TICKET-045C — the assignments request could not be read: occupancy stays unknown. */
+const ASSIGNMENTS_LOAD_ERROR = 'לא הצלחנו לטעון את השיוכים ללוקרים'
 
 function errorText(status: number, body: { error?: string; errcode?: number; errmsg?: string }): string {
   if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
@@ -139,10 +141,17 @@ export default function AdminLockersPage() {
           setAssignmentsError(errorText(res.status, body))
           return
         }
-        const rows: LockerAssignment[] = Array.isArray(body.assignments) ? body.assignments : []
+        // A 200 whose body carries no assignments array says nothing about occupancy.
+        // Reading it as an empty list would mark every locker «פנוי» — the one mistake
+        // here that costs a customer's parcel — so it stays unknown, like a failure.
+        if (!Array.isArray(body.assignments)) {
+          setAssignmentsError(ASSIGNMENTS_LOAD_ERROR)
+          return
+        }
+        const rows: LockerAssignment[] = body.assignments
         setAssignments(new Map(rows.map((row) => [row.lockId, row])))
       } catch {
-        if (alive) setAssignmentsError('לא הצלחנו לטעון את השיוכים ללוקרים')
+        if (alive) setAssignmentsError(ASSIGNMENTS_LOAD_ERROR)
       }
     })()
     return () => {
