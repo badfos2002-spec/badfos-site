@@ -1704,3 +1704,168 @@ describe('TICKET-049A — נעילה בזמן הקריאה (TDD 6)', () => {
     expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
   })
 })
+
+// ---------------------------------------------------------------------------
+// TICKET-049A — שני פגמים שנתפסו אחרי קומיט המימוש הראשון
+// ---------------------------------------------------------------------------
+//
+// שניהם נתפסו בקריאת הצילום, לא בבדיקה: אימות המרקאפ בהארנס משווה **מחרוזות
+// מחלקה**, ולא סדר אלמנטים ולא תוויות־מצב — ולכן שניהם עברו אותו.
+
+describe('TICKET-049A — ההודעה מצביעה לאן שהיא אומרת', () => {
+  it('יושבת מעל שתי השורות, כי היא מפנה «למטה»', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+
+    const scope = within(block())
+    const notice = scope.getByText(RESEND_SOME)
+    const waRow = scope.getByText('וואטסאפ: התבנית יצאה')
+
+    // המשפט אומר «הפירוט בשורות למטה». כשההודעה מרונדרת **אחרי** השורות, «למטה»
+    // מצביע על שלושת הכפתורים, והמשפט נעשה שקרי על המסך — בדיוק המחלקה שהטיקט
+    // הזה קיים בשבילה. הסדר ב-DOM הוא הטענה, ולא המרחק בפיקסלים.
+    expect(notice.compareDocumentPosition(waRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('והקשר בין הניסוח לסדר נעול: מי שיהפוך את הכיוון חייב לעבור כאן', () => {
+    // בלי השורה הזאת אפשר «לתקן» את הפגם בכיוון השני — לשנות את המילה ל«למעלה»
+    // ולהשאיר את הסדר — והבדיקה שמעליה הייתה מאדימה בלי שאיש יבין למה.
+    expect(RESEND_SOME).toContain('למטה')
+  })
+})
+
+describe('TICKET-049A — תווית העסוק שייכת לפעולה שלה (R71)', () => {
+  /** פעולה אחרת של הכרטיס תלויה באוויר, בזמן שבלוק ה-notify מורכב מעליה. */
+  async function releaseInFlight() {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === RELEASE_URL)
+        return new Promise(resolve => {
+          finish = resolve
+        })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר לוקר' }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר' }))
+    await act(async () => {})
+    return () => finish(res(200, {}))
+  }
+
+  it('שחרור באוויר אינו הופך את כפתור השליחה ל«שולח שוב…»', async () => {
+    const done = await releaseInFlight()
+
+    // `busy` משותף לשיוך, לשחרור, לחידוש ולשליחה. עד הטיקט הזה ארבע התוויות היו
+    // סותרות זו את זו — דיאלוג פתוח הסתיר את הכפתורים האחרים — ולכן השיתוף לא
+    // הזיק. בלוק ה-notify מורכב מעל הטרנרי, והוא הראשון שנראה יחד עם דיאלוג פתוח.
+    expect(within(block()).queryByRole('button', { name: RESEND_BUSY })).toBeNull()
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
+
+    await act(async () => {
+      done()
+    })
+  })
+
+  it('אבל הכפתור עדיין חסום בזמן אותו שחרור — הנעילה נשמרת, רק הטקסט נגמל', async () => {
+    const done = await releaseInFlight()
+
+    // הקוטל של התיקון עצמו: `disabled={resending}` במקום `disabled={busy || resending}`
+    // היה מרפא את התווית ופותח לחיצה על שליחה חוזרת באמצע שחרור.
+    const btn = within(block()).getByRole('button', { name: RESEND_BUTTON }) as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+
+    await act(async () => {
+      done()
+    })
+  })
+
+  it('ושליחה חוזרת באוויר אינה הופכת את «שחרר» ל«משחרר…»', async () => {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === NOTIFY_URL)
+        return new Promise(resolve => {
+          finish = resolve
+        })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RESEND_BUTTON }))
+    await act(async () => {})
+
+    // «שחרר לוקר» אינו נושא `disabled`, ולכן הבעלים באמת מגיע לדיאלוג בזמן הזה.
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר לוקר' }))
+    await act(async () => {})
+
+    expect(within(block()).getByRole('button', { name: 'שחרר' })).toBeTruthy()
+    expect(within(block()).queryByRole('button', { name: 'משחרר…' })).toBeNull()
+
+    await act(async () => {
+      finish(notifyRes(leg(true), leg(true)))
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-049A — קוד שפג אינו ניתן לשליחה חוזרת (הכרעת יואב, 19.12)
+// ---------------------------------------------------------------------------
+//
+// `isUsableLockerWindow` (manychat.ts:396-404) בודק **משך בלבד**: `one_time` מחזיר
+// true ללא תנאי, ו-`period` דורש `end - start >= שעה`. **אף ענף אינו בודק אם ה-end
+// עבר.** כלומר שליחה חוזרת על קוד שפג יוצאת באמת, והמייל נושא קוד שאינו פותח —
+// מתחת לשורה שהכרטיס עצמו מדפיס ואומרת שהקוד פג. כפתור ששולח קוד מת גרוע מהיעדר
+// כפתור: הלקוח מקבל משהו שנראה כמו עזרה ואינו.
+describe('TICKET-049A — קוד שפג אינו ניתן לשליחה חוזרת', () => {
+  const NOW_049 = Date.parse('2026-12-19T09:00:00Z')
+  const LAPSED_049 = Date.parse('2026-12-19T08:00:00Z')
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(NOW_049)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** הזמנה עם רישום שליחה **וקוד שפג** — שני התנאים שהכפתור היה נשען עליהם. */
+  function lapsedWithNotify() {
+    const o = withNotify()
+    ;(o.locker as Record<string, unknown>).end = LAPSED_049
+    return o
+  }
+
+  it('אין כפתור, אף שיש גם לוקר וגם notify', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    expect(within(block()).queryByRole('button', { name: RESEND_BUTTON })).toBeNull()
+  })
+
+  it('ואין בור לבעלים: הכרטיס אומר שהקוד פג ומציע «קוד חדש»', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    // המסלול הנכון כבר קיים ואינו דורש עברית חדשה — «קוד חדש ושלח ללקוח» עושה את
+    // שתי הפעולות יחד. בלי ה-`it` הזה, «פשוט להסתיר» היה עובר את הבדיקה שמעליו.
+    const scope = within(block())
+    expect(scope.getByText(`הקוד פג ב-${formatEnd(LAPSED_049)} — ההזמנה עדיין בלוקר 3`)).toBeTruthy()
+    expect(scope.getByRole('button', { name: 'קוד חדש' })).toBeTruthy()
+  })
+
+  it('ושתי שורות הרישום נשארות — מה שנשלח פעם עדיין מדווח', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    // הסתרת הכפתור אינה הסתרת ההיסטוריה: §7 מדווח על השליחה שכן קרתה, והיא עדיין
+    // המידע היחיד שיש לבעלים על מה שהלקוח קיבל.
+    const scope = within(block())
+    expect(scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')).toBeTruthy()
+    expect(scope.getByText('מייל: הקוד נשלח')).toBeTruthy()
+  })
+
+  it('וקוד חי באותה פיקסצ\'רה כן נושא כפתור — אחרת «אל תרכיב לעולם» היה עובר', async () => {
+    const live = withNotify()
+    ;(live.locker as Record<string, unknown>).end = NOW_049 + 3_600_000
+    await renderExpanded([live], 1601)
+
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
+  })
+})
