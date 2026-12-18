@@ -838,6 +838,20 @@ const RENEW_CONFIRM = 'צור קוד חדש ושלח ללקוח'
  *  `CLIENT_FAILURES.malformed_passcode_response` rather than grow a second copy,
  *  and these literals are what goes red if a copy drifts from either. */
 const HOURS_RANGE_ERROR_TEXT = 'שעות תוקף: בין 1 ל-168'
+/**
+ * B2 — **past tense, and that is the whole point.** Two earlier wordings were
+ * withdrawn for the same reason, both of them text that reality overtakes:
+ *  - «שורת המחיקה תופיע אחרי רענון» — a promise about the future, and false the
+ *    moment it is written: the orders page carries a LIVE snapshot
+ *    (`lib/db.ts:298` → `setOrders(updatedOrders)`), so the amber row arrives by
+ *    itself, beside the sentence saying it had not.
+ *  - «הקוד הישן עדיין לא נמחק» — a claim about the PRESENT, which expires inside
+ *    the same card: the owner presses «נסה שוב למחוק», the row clears, and the
+ *    sentence above it still says «עדיין לא».
+ * Phrased as evidence about THIS call, it can never go stale — no mechanism, no
+ * binding, no clearing. Same fact, different tense.
+ */
+const PENDING_NOTICE = 'מחיקת הקוד הישן לא הצליחה במהלך החידוש'
 const MALFORMED_TEXT = 'TTLock לא החזיר קוד'
 
 /** The renewed locker the route answers with — a DIFFERENT passcodeId and code
@@ -933,6 +947,22 @@ describe('TICKET-048B — «קוד חדש»: הכפתור ומשטח הבקשה'
     expect(within(block()).queryByRole('button', { name: RENEW_CONFIRM })).toBeNull()
   })
 
+  it('«לתקופה» שולח את ערך השדה עצמו, ולא את ברירת המחדל (F7, הכיוון השני)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }), renew: res(200, { locker: RENEWED, oldCode: 'deleted' }) })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.change(within(block()).getByLabelText('שעות תוקף'), { target: { value: '24' } })
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    // Without this, «always send 72» would satisfy the one_time case and silently
+    // ignore every window the owner ever chooses.
+    expect(renewBodies).toEqual([
+      { orderId: 'o2', expectedPasscodeId: 7, type: 'period', hours: 24 },
+    ])
+  })
+
   it('ה-expectedPasscodeId נלכד בפתיחת הדיאלוג ואינו נקרא מחדש באישור (TDD 11 / R75)', async () => {
     routes({ locks: res(200, { locks: LOCKS }), renew: res(200, { locker: RENEWED, oldCode: 'deleted' }) })
     await renderExpanded([holderOrder()], 1601)
@@ -955,21 +985,41 @@ describe('TICKET-048B — «קוד חדש»: הכפתור ומשטח הבקשה'
     ])
   })
 
-  it('טווח השעות נבדק לשני הסוגים, ובלי לפנות לרשת', async () => {
+  it('«לתקופה» עם ערך מחוץ לטווח → נעצר בדיאלוג, בלי לפנות לרשת', async () => {
     routes({ locks: res(200, { locks: LOCKS }) })
     await renderExpanded([holderOrder()], 1601)
     fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
     await act(async () => {})
     fireEvent.change(within(block()).getByLabelText('שעות תוקף'), { target: { value: '0' } })
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    expect(within(block()).getByText(HOURS_RANGE_ERROR_TEXT)).toBeTruthy()
+    expect(urlsCalled()).not.toContain(RENEW_URL)
+  })
+
+  it('«חד-פעמי» נושא תמיד את ברירת המחדל 72, גם אם בשדה נשאר ערך פסול (F7)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }), renew: res(200, { locker: RENEWED, oldCode: 'deleted' }) })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    // The stale remainder, and it IS the original defect: 200 typed while «לתקופה»
+    // was selected, then the type switched. Without this fixture the remainder rides
+    // along into the request and brings back the very 400-on-a-disabled-field the
+    // ruling removes.
+    fireEvent.change(within(block()).getByLabelText('שעות תוקף'), { target: { value: '200' } })
     fireEvent.change(within(block()).getByLabelText('סוג קוד'), { target: { value: 'one_time' } })
     fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
     await act(async () => {})
 
-    // The route validates `hours` for one_time too («one rule, one error»), so a
-    // stale out-of-range value would come back as «הפרמטרים לא תקינים», which tells
-    // the owner nothing about the field that caused it.
-    expect(within(block()).getByText(HOURS_RANGE_ERROR_TEXT)).toBeTruthy()
-    expect(urlsCalled()).not.toContain(RENEW_URL)
+    // The route validates `hours` for one_time as well and then ignores the value,
+    // so an always-valid value removes the 400 instead of explaining it — and the
+    // owner is never asked to fix a field whose value does not matter.
+    expect(renewBodies).toEqual([
+      { orderId: 'o2', expectedPasscodeId: 7, type: 'one_time', hours: 72 },
+    ])
+    expect(within(block()).queryByText(HOURS_RANGE_ERROR_TEXT)).toBeNull()
+    expect(within(block()).getByText('907241')).toBeTruthy()
   })
 })
 
@@ -1027,15 +1077,59 @@ describe('TICKET-048B — הטוקנים של החידוש בעברית (TDD 2ב
 })
 
 describe('TICKET-048B — `oldCode` כהודעה רגעית בלבד (TDD 9 / B2)', () => {
-  it("'pending' → נאמר שהשורה תופיע רק אחרי רענון", async () => {
+  it("'pending' → נאמר לבעלים שהקוד הישן לא נמחק", async () => {
     await renew(res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }))
 
-    // B2 — `onLockerChange` carries the locker alone, so `lockerPendingDeletes` on
-    // the in-memory order is NOT refreshed by this call. The gap is said out loud
-    // instead of being closed by wiring the amber row to the response (R62).
-    expect(
-      within(block()).getByText('הקוד הישן עדיין לא נמחק — שורת המחיקה תופיע אחרי רענון')
-    ).toBeTruthy()
+    // B2, as corrected — the amber row arrives by itself through the live snapshot,
+    // so there is no refresh to announce. What IS worth saying at the moment of the
+    // click is which of the three things happened to the old code, and this is the
+    // only surface that can say it if the listener is delayed or dropped. The row
+    // itself still comes from the DOCUMENT and never from this response (R62).
+    expect(within(block()).getByText(PENDING_NOTICE)).toBeTruthy()
+  })
+
+  it("'pending' — ההודעה אינה מבטיחה דבר על רענון או על עתיד", async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }))
+
+    // The live listener may be delayed or dropped, so the sentence must stand on its
+    // own as a statement about what just happened — and must not tell the owner to
+    // wait for something that may already have arrived.
+    const text = within(block()).getByText(PENDING_NOTICE).textContent ?? ''
+    expect(text).not.toContain('רענון')
+    expect(text).not.toContain('תופיע')
+    // And not the present tense either: «עדיין לא» is a claim about the world that
+    // the very next click can falsify.
+    expect(text).not.toContain('עדיין')
+  })
+
+  it('וההודעה אינה מתיישנת גם אחרי שהמחיקה החוזרת הצליחה והשורה נעלמה', async () => {
+    const owing = holderOrder({
+      lockerPendingDeletes: [
+        { lockId: 532323, number: 3, passcodeId: 7, code: '14418730', end: Date.now() + 3_600_000, lastTriedAt: stamp, reason: 'ttlock_delete_failed' },
+      ],
+      lockerPendingLockIds: [532323],
+    })
+    routes({
+      locks: res(200, { locks: LOCKS }),
+      renew: res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }),
+      retry: res(200, { cleared: true }),
+    })
+    await renderExpanded([owing], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'נסה שוב למחוק' }))
+    await act(async () => {})
+
+    // The row is gone — the delete finally worked — and the sentence is STILL true,
+    // because it reports what happened during the renewal and not what is the case
+    // now. Both surfaces are correct at the same time, which is exactly what the
+    // past tense buys and what no amount of clearing logic would have bought.
+    expect(within(block()).queryByText(/לא נמחק מהמנעול ועדיין תקף עד/)).toBeNull()
+    expect(within(block()).queryByText(/הקוד הקודם לא נמחק/)).toBeNull()
+    expect(within(block()).getByText(PENDING_NOTICE)).toBeTruthy()
   })
 
   it("'pending' אינו מייצר שורה כתומה מהתשובה (R62)", async () => {
@@ -1050,8 +1144,51 @@ describe('TICKET-048B — `oldCode` כהודעה רגעית בלבד (TDD 9 / B2
   it.each(['deleted', 'lapsed'])("'%s' → בלי משפט אישור כלל", async (oldCode) => {
     await renew(res(200, { locker: RENEWED, oldCode }))
 
-    expect(within(block()).queryByText(/שורת המחיקה תופיע אחרי רענון/)).toBeNull()
+    expect(within(block()).queryByText(PENDING_NOTICE)).toBeNull()
     expect(within(block()).getByText('907241')).toBeTruthy()
+  })
+
+  it('ההודעה נעלמת ברגע שהלוקר שעל הכרטיס אינו הקוד שעליו היא מדברת (F6)', async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }))
+    expect(within(block()).getByText(PENDING_NOTICE)).toBeTruthy()
+
+    // The same live snapshot that falsified the «after a refresh» wording: the card
+    // learns the locker moved on. The sentence is about RENEWED's predecessor, so it
+    // must not survive a card that no longer holds RENEWED.
+    const moved = holderOrder({
+      locker: { ...(holderOrder().locker as Record<string, unknown>), passcodeId: 4242, code: '111111' },
+    })
+    await act(async () => { h.emit!([moved]) })
+
+    expect(within(block()).queryByText(PENDING_NOTICE)).toBeNull()
+  })
+
+  it('ולא שורדת את הרצף «חידוש pending → שחרור → שיוך חדש» (F6)', async () => {
+    routes({
+      locks: res(200, { locks: LOCKS }),
+      renew: res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }),
+      release: res(200, { released: true }),
+      assign: res(200, { locker: { ...RENEWED, lockId: 111, number: 1, code: '735160', passcodeId: 99 } }),
+    })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+    expect(within(block()).getByText(PENDING_NOTICE)).toBeTruthy()
+
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר לוקר' }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר' }))
+    await act(async () => {})
+    fireEvent.change(within(block()).getByLabelText(SELECT_LABEL), { target: { value: '111' } })
+    fireEvent.click(within(block()).getByRole('button', { name: ASSIGN_BUTTON }))
+    await act(async () => {})
+
+    // Two assignments later, beside a brand-new code, the sentence would be about a
+    // code the owner can no longer act on at all.
+    expect(within(block()).getByText('735160')).toBeTruthy()
+    expect(within(block()).queryByText(PENDING_NOTICE)).toBeNull()
   })
 
   it("'deleted' עם חוב חי במסמך → השורה כן מופיעה, כי מקורה המסמך (הכיוון השני)", async () => {
