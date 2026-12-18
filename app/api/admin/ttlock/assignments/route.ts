@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
 import { syncLockerPickups, SWEEP_BUDGET_MS } from '@/lib/locker-sync'
+import { MAX_DEBT_ROWS } from '@/lib/locker-release'
+import type { LockerPendingDelete } from '@/lib/types'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 // R48 — the platform default is shorter than the 15 seconds lib/ttlock gives ONE
 // request, and this route now sweeps up to SYNC_MAX_LOCKS of them.
 export const maxDuration = 60
+/** R63 — Firestore rejects an `array-contains-any` list longer than this. */
+const MAX_LOCKS_PER_DEBT_QUERY = 30
 
 /** R33 — the owner is loading a page here, so a thorough sweep is worth the wait.
  *  `assign`, where the owner is standing at the locker, passes its own budget. */
@@ -95,10 +99,59 @@ export async function GET(request: NextRequest) {
       // the code must be exposed in as few places as possible.
     })
 
+    // TICKET-046D — the debts, for the locks the page is showing. A locker owing a
+    // code is by definition NOT in `assignments`: releaseLocker deletes the whole
+    // `locker` field in the very patch that records the debt, and the range filter
+    // above excludes documents without it. So this is a second read, keyed by lock
+    // and not by assignment — the debt belongs to the lock.
+    //
+    // R67 — with no lockIds there is no query at all: `array-contains-any` rejects
+    // an empty list, and a placeholder like [0] would be a question about a lock
+    // that does not exist, dressed up as defensive code.
+    const asked = (request.nextUrl.searchParams.get('lockIds') ?? '')
+      .split(',')
+      .map((raw) => Number(raw))
+      .filter((lockId) => Number.isFinite(lockId) && lockId > 0)
+      .slice(0, MAX_LOCKS_PER_DEBT_QUERY)
+    const now = Date.now()
+    const pendingDeletes: { lockId: number; end: number; reason: string; orderId: string }[] = []
+    if (asked.length > 0) {
+      const debtors = await adminDb
+        .collection('orders')
+        .where('lockerPendingLockIds', 'array-contains-any', asked)
+        // R62b — the page's own cap, not the single-lock blocking one.
+        .limit(MAX_DEBT_ROWS)
+        .get()
+      for (const doc of debtors.docs) {
+        const debts = (doc.data() as { lockerPendingDeletes?: LockerPendingDelete[] })
+          .lockerPendingDeletes
+        if (!Array.isArray(debts)) continue
+        for (const debt of debts) {
+          // R12/R15 — `end` is the truth about validity and a lapsed code opens
+          // nothing, so it never reaches the screen. `reason` DOES: `cleanup_failed`
+          // means the delete succeeded and only our bookkeeping write failed, and
+          // only the screen can decide what to claim about that (R62).
+          if (!asked.includes(debt.lockId) || !(debt.end > now)) continue
+          // No code and no passcodeId, exactly as the assignment rows above (§4).
+          pendingDeletes.push({
+            lockId: debt.lockId,
+            end: debt.end,
+            reason: debt.reason,
+            orderId: doc.id,
+          })
+        }
+      }
+    }
+
     // Absent and not `undefined` when the sync worked: lib/firebase-admin does
     // not set ignoreUndefinedProperties, and an explicit undefined would also
-    // show up as a key in the JSON (R20's spirit).
-    return NextResponse.json(syncWarning ? { assignments, syncWarning } : { assignments })
+    // show up as a key in the JSON (R20's spirit). The same for `pendingDeletes`:
+    // absent, never an empty array.
+    return NextResponse.json({
+      assignments,
+      ...(syncWarning ? { syncWarning } : {}),
+      ...(pendingDeletes.length > 0 ? { pendingDeletes } : {}),
+    })
   } catch (error) {
     // Only the error's class name — a Firestore message can carry document data.
     console.error('[TTLOCK] assignments failed:', error instanceof Error ? error.name : 'unknown error')

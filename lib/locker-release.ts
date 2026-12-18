@@ -55,6 +55,21 @@ const CLEANUP_FAILED = 'cleanup_failed'
  */
 export const MAX_DEBTORS = 20
 
+/**
+ * TICKET-046D / R62b — how many debt rows the LOCKERS PAGE reads, across every
+ * lock at once. Deliberately not `MAX_DEBTORS`: that 20 is justified, in its own
+ * comment above, as one lock's query for the BLOCKING decision, and it assumes
+ * pruning keeps the set small. Neither holds here. This query spans eight locks,
+ * `debtPatch` writes `[]` rather than deleting the fields so an order that ever
+ * owed keeps matching, and `clearExpiredDebts` runs event-driven and per-lock, so
+ * it cannot keep a collection-wide set clean. Reusing the 20 would have imported a
+ * reason that does not apply and pushed a LIVE debt off the page behind lapsed
+ * ones — the amber line missing on the very card the owner is deciding on.
+ * A full page still lights `sync_failed`, whose Hebrew already says the list may
+ * be out of date.
+ */
+export const MAX_DEBT_ROWS = 200
+
 export type ReleaseOutcome = {
   released: boolean
   codeDeleted: boolean
