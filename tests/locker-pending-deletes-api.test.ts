@@ -65,6 +65,19 @@ function debtor(lockId: number, reason = 'ttlock_delete_failed', end = NOW + 3_6
   }
 }
 
+/** One order owing a code on TWO locks — the shape that makes a list a list. */
+function debtorOnBoth() {
+  return {
+    orderNumber: 1603,
+    customer: { firstName: 'דנה', lastName: 'לוי' },
+    lockerPendingDeletes: [
+      { lockId: LOCK_A, number: 1, passcodeId: 777, code: '14418730', end: NOW + 3_600_000, lastTriedAt: NOW, reason: 'ttlock_delete_failed' },
+      { lockId: LOCK_B, number: 2, passcodeId: 778, code: '26630011', end: NOW + 7_200_000, lastTriedAt: NOW, reason: 'cleanup_failed' },
+    ],
+    lockerPendingLockIds: [LOCK_A, LOCK_B],
+  }
+}
+
 function req(lockIds?: string) {
   const qs = lockIds === undefined ? '' : `?lockIds=${lockIds}`
   return new NextRequest(`https://badfos.co.il/api/admin/ttlock/assignments${qs}`, {
@@ -183,6 +196,35 @@ describe('GET assignments — pendingDeletes, the producer the screen reads', ()
 
     expect(body.pendingDeletes).toHaveLength(1)
     expect(body.pendingDeletes[0].lockId).toBe(LOCK_A)
+  })
+
+  it('parses a LIST of locks and answers every one of them', async () => {
+    // F4 — every other case here sends one lockId, which leaves three mutations
+    // invisible: `.slice(0, 1)` for the 30-cap, `split(';')` for the separator, and
+    // dropping the `asked` filter. A list that must come back whole closes all three.
+    h.fake = createFakeOrdersDb({ orders: { o1: debtorOnBoth() } })
+
+    const body = await (await assignments(req(`${LOCK_A},${LOCK_B}`))).json()
+
+    expect(body.pendingDeletes).toHaveLength(2)
+    expect(body.pendingDeletes.map((d: { lockId: number }) => d.lockId).sort()).toEqual(
+      [LOCK_A, LOCK_B].sort()
+    )
+  })
+
+  it('answers ONLY the lock asked about, even when the document owes on another', async () => {
+    // The sibling of the case above, and the one that fails if `asked.includes` goes:
+    // the document MATCHES the query through LOCK_B, so its rows are in hand and
+    // only the filter keeps LOCK_B's row off the answer. The earlier
+    // «answers only the ones asked about» case proves this against a document the
+    // query never matched at all, which is a weaker claim.
+    h.fake = createFakeOrdersDb({ orders: { o1: debtorOnBoth() } })
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(body.pendingDeletes).toEqual([
+      { lockId: LOCK_A, end: NOW + 3_600_000, reason: 'ttlock_delete_failed', orderId: 'o1' },
+    ])
   })
 
   it('is absent, not [], when nothing is owed (R20)', async () => {
