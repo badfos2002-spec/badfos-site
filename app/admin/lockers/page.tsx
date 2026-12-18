@@ -99,6 +99,13 @@ function HolderLine({
       className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline sm:min-h-0 sm:py-0"
     >
       {'הזמנה '}
+      {/* Measured, not assumed: «#1601» renders in that order in this RTL line both
+          with and without this isolation. «#» is bidi class ET, and UAX#9 rule W5
+          folds an ET next to digits into the number, so it never resolves as a
+          neutral that the surrounding Hebrew pulls to RTL. The bdi stays as a belt
+          for text that may change around it — it is not the fix for a reversal that
+          anyone saw. (An earlier commit body of mine claimed the opposite; it was my
+          own wrong reasoning, corrected here after measuring per character.) */}
       <bdi dir="ltr">#{holder.orderNumber}</bdi>
       {holder.customerName ? ` · ${holder.customerName}` : ''}
     </Link>
