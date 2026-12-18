@@ -76,12 +76,17 @@ export type ReleaseOutcome = {
  */
 function failureReason(error: unknown): string {
   if (error instanceof TTLockError) {
-    // R39 — errcode 0 is TTLock's own "succeeded", and lib/ttlock.ts throws it on
-    // purpose for the failures WE detect: a timeout, and an answer whose envelope
-    // is not there (R21). '0' on the debt would record the opposite of what
-    // happened, and would make those two indistinguishable. The errmsg at those
-    // sites is already a token.
-    return error.errcode === 0 ? error.errmsg : String(error.errcode)
+    // R39 + R43 — the reason on a debt is never a bare number that a later reader
+    // could take for a success code or a healthy HTTP status. Two sites in
+    // lib/ttlock.ts produce exactly that: errcode 0, which is TTLock's own
+    // "succeeded" and is thrown on purpose for the failures WE detect (a timeout,
+    // a missing envelope per R21); and `non_json_response`, where `unwrap` puts
+    // the HTTP STATUS in the errcode slot and does NOT condition on it — "a CDN
+    // challenge page or an empty 200", i.e. a dead API, stored as '200'. In both
+    // the errmsg is already a token. `HTTP <status>` is left as its number,
+    // because there the number really is the status.
+    const misleading = error.errcode === 0 || error.errmsg === 'non_json_response'
+    return misleading ? error.errmsg : String(error.errcode)
   }
   // The one Error whose message is a token by design, and the only way the owner
   // learns the env is missing: the release itself succeeded, so nothing else
