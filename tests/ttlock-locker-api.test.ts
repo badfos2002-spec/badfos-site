@@ -523,12 +523,21 @@ describe('listUnlockRecords', () => {
 
   it('never logs the passcode it just read, and never puts it in a thrown message', async () => {
     const spies = spyOnConsole()
-    mockFetch([
+    // The queue is held by reference so the test can prove it was drained. Without
+    // that, a fixture with one answer too many silently exercises a different path:
+    // every entry after the one that throws is simply never fetched, and an
+    // assertion about the thrown message becomes vacuous.
+    const queue = [
       LOGIN_OK,
+      // The happy path: a record carrying the passcode is read and returned.
       { list: [RECORD], pages: 1 },
-      { ...LOGIN_OK, expires_in: 7776000 },
-      { list: '[]' },
-    ])
+      // The failing path, on the token still cached from the first call: a `list`
+      // that is not an array, and whose text CARRIES the passcode. An
+      // implementation that echoed the body into the thrown message would fail the
+      // assertion below rather than pass it on a body with no code in it.
+      { list: `[{"keyboardPwd":"${RECORD.keyboardPwd}"}]` },
+    ]
+    mockFetch(queue)
     const { listUnlockRecords } = await load()
 
     await listUnlockRecords({ lockId: LOCK_ID, since: SINCE })
@@ -543,6 +552,9 @@ describe('listUnlockRecords', () => {
     }
     expect(logged).toBe('')
     expect(String(err?.message)).not.toContain(RECORD.keyboardPwd)
+    // Every queued answer was consumed — so the failing path really was the one
+    // whose body carries the passcode.
+    expect(queue).toHaveLength(0)
   })
 })
 
