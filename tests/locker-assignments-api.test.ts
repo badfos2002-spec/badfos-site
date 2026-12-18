@@ -302,10 +302,12 @@ describe('GET assignments — the request budget (R48)', () => {
   // debt is written in the release transaction (R9), and the retry route plus the
   // next sweep still hold the delete. The overrun is the chosen side.
   it('overruns maxDuration by decision, and the number is derived, not typed', async () => {
-    const { REQUEST_TIMEOUT_MS } = await vi.importActual<typeof import('@/lib/ttlock')>(
-      '@/lib/ttlock'
-    )
-    const ONE_CALL_MS = REQUEST_TIMEOUT_MS * 5 // refresh, login, send, login, send
+    const { REQUEST_TIMEOUT_MS, MAX_AUTH_CHAIN_FETCHES } = await vi.importActual<
+      typeof import('@/lib/ttlock')
+    >('@/lib/ttlock')
+    // R53c — the chain's own name, not the bare 5 and not MAX_RECORD_PAGES: the
+    // two are equal only by coincidence, and this budget follows the auth chain.
+    const ONE_CALL_MS = REQUEST_TIMEOUT_MS * MAX_AUTH_CHAIN_FETCHES
     const WORST_CASE_MS = SWEEP_BUDGET_MS + ONE_CALL_MS
 
     expect(WORST_CASE_MS).toBeGreaterThan(maxDuration * 1_000)
