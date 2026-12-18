@@ -4,7 +4,6 @@ import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
 import { createPasscode, listLocks, TTLockError, type PasscodeType } from '@/lib/ttlock'
 import { lockerNumberFromName } from '@/lib/lockers'
 import { blockingPendingDelete, clearExpiredDebts, pendingDebtQuery, MAX_DEBTORS } from '@/lib/locker-release'
-import { syncLockerPickups } from '@/lib/locker-sync'
 import type { OrderLocker } from '@/lib/types'
 
 export const runtime = 'nodejs'
@@ -153,27 +152,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'lock_not_numeric' }, { status: 400 })
     }
 
-    // R47 — ONE order is synced here, the holder of the lock being assigned, and
-    // there is no least-recently-checked sweep: the owner is standing at the
-    // locker waiting for a code, and this is only here so that a locker the
-    // customer already emptied can be assigned in the same click. The sweep
-    // belongs to GET assignments. R48 — the release it may trigger must not wait
-    // for the gateway delete; the debt is written in the release transaction
-    // (R9), so the block below is correct either way.
-    // A sync failure never blocks the assign (§5): the owner would be left at the
-    // locker with no code, and the occupancy check still has the stored truth.
-    try {
-      await syncLockerPickups({ onlyLockId: lockId, awaitDelete: false })
-    } catch (error) {
-      console.error(
-        '[TTLOCK] assign: the pickup sync failed, continuing on what is stored:',
-        error instanceof Error ? error.name : 'unknown error'
-      )
-    }
+    // R55 — there is NO pickup sweep in this route, and the arithmetic is why.
+    // Every remote call is capped at REQUEST_TIMEOUT_MS and a request already in
+    // flight is never cancelled, so this handler's own code path — token,
+    // listLocks, createPasscode — is three serial requests, 45 seconds. One sync
+    // page is the smallest sweep there is and brings the total to exactly
+    // maxDuration with nothing to spare; one auth retry inside any single call
+    // (login + resend) puts it past. There is no budget that fits, and shrinking
+    // one until the claim is technically true would only move the failure.
+    //
+    // So the sweep lives entirely in GET assignments, where nobody is standing at
+    // the locker waiting. The cost is a locker still shown as taken until that
+    // page is next loaded; the cost of keeping the convenience here would be a 504
+    // while the owner waits for a code. The occupancy decision does not depend on
+    // the sweep: R9 writes the debt in the same transaction as the release, so
+    // what the checks below read from Firestore is already correct.
+    //
     // R28 — prune lapsed debts before reading them, so a lock with many old
-    // debtors cannot fill the query's page and hide the blocking one. It runs
-    // AFTER the sync on purpose: the codes in lockerPendingDeletes are R37's
-    // evidence that a parcel was collected, and pruning first would delete them.
+    // debtors cannot fill the query's page and hide the blocking one. This is a
+    // Firestore write with no gateway call in it, which is why it stays.
     await clearExpiredDebts(lockId)
 
     const orderRef = adminDb.collection('orders').doc(orderId)
