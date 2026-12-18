@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createFakeOrdersDb } from './helpers/fake-orders-db'
-import { NOT_YET_TRIED, CLEANUP_FAILED, MAX_DEBTORS } from '@/lib/locker-release'
+import { NOT_YET_TRIED, CLEANUP_FAILED, MAX_DEBTORS, CLEANUP_ATTEMPTS } from '@/lib/locker-release'
 import { TTLockError } from '@/lib/ttlock'
 import type { UnlockRecord } from '@/lib/ttlock'
 
@@ -384,18 +384,16 @@ describe('renewLockerCode — the old code at the gateway', () => {
     // The delete succeeds and only the CLEARING write fails. The step-2 write
     // and the MARKING write must both get through, or the case cannot say «the
     // row is marked» at all — and that is the half of R62 that matters to the
-    // screen. `clearDebt` gives up after three attempts; that count is private
-    // in locker-release.ts:72, and if it ever changes this case goes RED (the
-    // next attempt would succeed and the outcome would be 'deleted'), never
-    // silently green.
-    const CLEANUP_ATTEMPTS_IN_RELEASE = 3
+    // screen. The attempt count is IMPORTED and never typed (R52/R59): a constant
+    // that changes must move this case with it, not fail it for an unrelated
+    // reason.
     const realRunTransaction = h.fake.db.runTransaction
     let seen = 0
     let refused = 0
     h.fake.db.runTransaction = ((fn: (t: unknown) => Promise<unknown>) => {
       seen += 1
-      // 1 = step 2. 2..4 = clearDebt's attempts. 5 = recordAttempt, which marks.
-      if (seen > 1 && refused < CLEANUP_ATTEMPTS_IN_RELEASE) {
+      // 1 = step 2, then clearDebt's attempts, then recordAttempt, which marks.
+      if (seen > 1 && refused < CLEANUP_ATTEMPTS) {
         refused += 1
         return Promise.reject(new Error('the clearing write is refused'))
       }
@@ -408,7 +406,7 @@ describe('renewLockerCode — the old code at the gateway', () => {
     expect(out).toMatchObject({ ok: true, oldCode: 'pending', reason: CLEANUP_FAILED })
     // R62 — the row stays, carrying its original future `end`, and it is marked
     // with our own evidence so «נסה שוב» can clear it without the lock.
-    expect(refused).toBe(CLEANUP_ATTEMPTS_IN_RELEASE)
+    expect(refused).toBe(CLEANUP_ATTEMPTS)
     expect(debts()).toHaveLength(1)
     expect(debts()[0]).toMatchObject({ code: OLD_CODE, reason: CLEANUP_FAILED })
   })
