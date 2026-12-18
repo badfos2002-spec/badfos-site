@@ -328,8 +328,9 @@ export async function sendPickupReadyWhatsApp(
 }
 
 /**
- * TICKET-047 — שמות שלושת שדות המנוי שהתבנית «מוכן לאיסוף בלוקר» קוראת לפי שם.
- * השמות מדויקים: שם שגוי אינו נפתר למזהה, ומה שמגיע ללקוח הוא תבנית מאושרת עם
+ * TICKET-047 — שמות שלושת שדות המנוי שהודעת «פרטי האיסוף» קוראת לפי שם (R43:
+ * התבנית המאושרת עצמה בלי הקוד; ההודעה החופשית שאחרי לחיצת הלקוח היא שמרנדרת
+ * אותם). השמות מדויקים: שם שגוי אינו נפתר למזהה, ומה שמגיע ללקוח הוא הודעה עם
  * משתנה ריק במקום מספר הלוקר — ואי אפשר להחזיר הודעה שיצאה.
  */
 const LOCKER_FIELD_NAMES = {
@@ -476,8 +477,9 @@ export interface LockerReadySendResult extends RecoverySendResult {
  * Best-effort «מוכן לאיסוף בלוקר» WhatsApp: find/create subscriber, set the three
  * custom fields, then trigger MANYCHAT_PICKUP_LOCKER_FLOW_NS. Never throws.
  *
- * סדר הפעולות הוא התוכן: ה-flow מופעל אך ורק אחרי ששלושת השדות נכתבו, כי התבנית
- * קוראת אותם בשם — flow שיוצא ראשון שולח ללקוח מספר לוקר ריק.
+ * סדר הפעולות הוא התוכן: ה-flow מופעל אך ורק אחרי ששלושת השדות נכתבו, כי הלקוח
+ * יכול ללחוץ «פרטי האיסוף» מיד — ושדה שנכתב אחרי ה-flow עלול להיקרא ריק ולשלוח
+ * מספר לוקר ריק.
  */
 export async function sendLockerReadyWhatsApp(
   input: LockerReadySendInput

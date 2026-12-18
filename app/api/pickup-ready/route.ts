@@ -18,8 +18,10 @@ import type { OrderLocker } from '@/lib/types'
  *   (source:'manual') orders alike; manual orders get nothing else automatic.
  * - Never sends twice per order (pickupReadySentAt stamp).
  *
- * TICKET-047 §5 — an order that holds a locker is told the locker and the code
- * instead of the generic message. While the locker template is not configured yet
+ * TICKET-047 §5 — an order that holds a locker is told about its locker instead of
+ * getting the generic message. (R43: the approved WhatsApp template carries no
+ * code — it carries a «פרטי האיסוף» reply button, and the follow-up message holds
+ * the locker number, the code and the validity; the email carries them directly.) While the locker template is not configured yet
  * (MANYCHAT_PICKUP_LOCKER_FLOW_NS unset, or a custom field not created), the
  * generic sender still runs as a fallback (R18): the point of §5 is that the
  * customer gets the locker details, not that a working channel goes quiet. A real
