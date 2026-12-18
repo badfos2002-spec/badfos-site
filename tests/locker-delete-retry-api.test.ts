@@ -262,7 +262,10 @@ describe('POST /api/admin/ttlock/locker-delete-retry', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ cleared: false, reason: '-3003' })
-    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([DEBT])
+    // The debt stands, with this attempt's own moment stamped on it (R41).
+    expect(h.fake.order('o1')?.lockerPendingDeletes).toEqual([
+      { ...DEBT, lastTriedAt: expect.any(Number) },
+    ])
     expect(h.fake.order('o1')?.lockerPendingLockIds).toEqual([LOCK_A])
   })
 
