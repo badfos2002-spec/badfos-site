@@ -113,10 +113,9 @@ type TxFn = (t: unknown) => Promise<unknown>
 
 /** Replaces runTransaction, keeping the real one reachable. */
 function wrapTransactions(impl: (real: (fn: TxFn) => Promise<unknown>, fn: TxFn) => Promise<unknown>) {
-  const real = h.fake.db.runTransaction as unknown as (fn: TxFn) => Promise<unknown>
-  vi.spyOn(h.fake.db as unknown as { runTransaction: unknown }, 'runTransaction').mockImplementation(
-    ((fn: TxFn) => impl(real, fn)) as never
-  )
+  const target = h.fake.db as unknown as { runTransaction: (fn: TxFn) => Promise<unknown> }
+  const real = target.runTransaction
+  vi.spyOn(target, 'runTransaction').mockImplementation((fn: TxFn) => impl(real, fn))
 }
 
 function docOf(id: string) {
