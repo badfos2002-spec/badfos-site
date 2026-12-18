@@ -573,6 +573,82 @@ describe('renewLockerCode — the refusals, all of them before the gateway', () 
   })
 })
 
+describe('renewLockerCode — a RETRIED transaction', () => {
+  it('does not let a refusal from the first attempt outlive it', async () => {
+    // Firestore re-runs a transaction callback after a commit that failed on
+    // contention — the very fact this file's implementation cites as the reason
+    // `createPasscode` sits OUTSIDE the transaction. One level down, a refusal
+    // captured by attempt 1 and never reset would survive into attempt 2.
+    //
+    // The interleaving, which is this ticket's own named worst case: attempt 1
+    // refuses (a live debt landed while TTLock was answering) and writes nothing,
+    // its empty commit is interrupted, attempt 2 runs against a state where the
+    // debt has been cleaned up and DOES write and DOES commit — and a stale
+    // `refusal` then answers ok:false on a renewal that committed. The order
+    // holds the new code, step 3 never ran, the customer has nothing, and the
+    // owner is told it failed.
+    //
+    // `assign` is immune only because its refusal is a THROW, which takes the
+    // transaction down with it; a return-a-value style has to reset.
+    h.createPasscode.mockImplementation(async () => {
+      // A release elsewhere writes a blocking debt on this lock while the
+      // gateway answers — after the pre-check, before the transaction.
+      const orders = h.fake.orders()
+      const cur = orders.get('o1')!
+      Object.assign(cur, {
+        lockerPendingDeletes: [debtRow({ lockId: LOCK_A, passcodeId: 555, end: NOW + 3 * HOUR })],
+        lockerPendingLockIds: [LOCK_A],
+      })
+      orders.set('o1', cur)
+      return newPasscode()
+    })
+
+    const realRunTransaction = h.fake.db.runTransaction
+    let bodyRuns = 0
+    let doubled = false
+    h.fake.db.runTransaction = (async (fn: (t: unknown) => Promise<unknown>) => {
+      // ONLY step 2's transaction is retried here. The tail runs transactions of
+      // its own (clearDebt, recordAttempt) and double-running those would count
+      // four body runs and measure something else entirely.
+      if (doubled) return realRunTransaction(fn)
+      doubled = true
+      // Attempt 1, exactly as Firestore runs it before the commit is lost:
+      // the body executes against the blocked state and commits nothing.
+      bodyRuns += 1
+      await fn({
+        get: async (ref: { __query?: boolean; get?: () => Promise<unknown> }) =>
+          ref?.__query
+            ? await ref.get!()
+            : { exists: true, data: () => h.fake.order('o1'), ref },
+        update: () => {},
+      })
+      // Between the attempts the blocker is cleaned up — which is precisely why
+      // the retry is able to succeed, and why a stale refusal is a lie about it.
+      const orders = h.fake.orders()
+      const cur = orders.get('o1')!
+      delete (cur as { lockerPendingDeletes?: unknown }).lockerPendingDeletes
+      delete (cur as { lockerPendingLockIds?: unknown }).lockerPendingLockIds
+      orders.set('o1', cur)
+      bodyRuns += 1
+      return realRunTransaction(fn)
+    }) as typeof realRunTransaction
+
+    const out = await renewLockerCode(INPUT)
+
+    expect(bodyRuns).toBe(2)
+    // The claim: the attempt that COMMITTED is the one that is answered for.
+    expect(out).toMatchObject({ ok: true })
+    expect(savedLocker().code).toBe(NEW_CODE)
+    // And the consequence that makes this worth catching — step 3 really ran, so
+    // the customer has the code the order now holds.
+    expect(h.notifyLockerCustomer).toHaveBeenCalledTimes(1)
+    expect(h.notifyLockerCustomer).toHaveBeenCalledWith({
+      orderId: 'o1',
+      expectedPasscodeId: NEW_PASSCODE_ID,
+    })
+  })
+})
+
 describe('§5 — a pickup with the renewed-away code still releases (R72: a test, not a feature)', () => {
   it('releases a renewed order whose OLD code opened the lock, with codeAlreadyUsed false', async () => {
     // one_time, so that `codeAlreadyUsed` is OBSERVABLE: releaseLocker treats a
