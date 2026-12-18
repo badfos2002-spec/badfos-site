@@ -1029,10 +1029,14 @@ describe('GET /api/admin/ttlock/assignments', () => {
     const body = (await res.json()) as { assignments: Record<string, unknown>[] }
     const rows = [...body.assignments].sort((x, y) => Number(x.lockId) - Number(y.lockId))
 
+    // TICKET-048B — `end` joined the row so the lockers page can say «הקוד פג»; both
+    // rows spread HELD and so share HELD_END. Still `toEqual`: R17 names this very
+    // assertion, and `toMatchObject` here would stop witnessing what the row must NOT
+    // carry.
     expect(rows).toEqual([
-      { lockId: LOCK_A, number: 1, orderId: 'o1', orderNumber: 1001, customerName: 'דני כהן' },
+      { lockId: LOCK_A, number: 1, orderId: 'o1', orderNumber: 1001, customerName: 'דני כהן', end: HELD_END },
       // o4 has no first or last name — the contract allows an empty string
-      { lockId: LOCK_B, number: 2, orderId: 'o4', orderNumber: 1004, customerName: '' },
+      { lockId: LOCK_B, number: 2, orderId: 'o4', orderNumber: 1004, customerName: '', end: HELD_END },
     ])
     // One Firestore query and nothing else: a stray listLocks() would hang a
     // 15-second TTLock call off every load of the lockers page.
