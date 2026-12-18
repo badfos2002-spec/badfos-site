@@ -13,9 +13,11 @@ export const maxDuration = 60
 
 /**
  * TICKET-046 — «נסה שוב למחוק»: the owner's retry for a code that a release
- * could not delete at the lock. It never deletes a debt it did not delete at
- * the lock, and a refusal is not an error — the debt simply stands and expires
- * by itself at the code's `end`.
+ * could not delete at the lock. A refusal is not an error — the debt simply
+ * stands and expires by itself at the code's `end`. Since R29 it also clears
+ * debts WITHOUT calling the lock, and that is the point: a lapsed code, and one
+ * we have our own record of deleting, both open nothing, so a gateway call on
+ * either buys a blocked locker and no information.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -71,8 +73,8 @@ export async function POST(request: NextRequest) {
     // R28 — one of the two events that prune lapsed debts (assign is the other).
     // It sweeps every debtor on this lock, not just this order: lapsed debts on
     // other orders are what would eventually fill the query's cap and hide the
-    // blocking one. A pruning failure changes no decision, so it is not awaited
-    // for its result.
+    // blocking one. Its result is deliberately ignored — a pruning that failed
+    // changes no decision, and R42 makes it answer instead of throwing.
     await clearExpiredDebts(lockId)
 
     return NextResponse.json(await retryPendingDelete({ orderId, lockId }))

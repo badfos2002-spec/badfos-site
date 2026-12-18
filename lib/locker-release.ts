@@ -326,7 +326,15 @@ export async function retryPendingDelete(input: {
 export async function clearExpiredDebts(lockId: number): Promise<{ cleared: number }> {
   const now = Date.now()
   let cleared = 0
-  const debtors = await pendingDebtQuery(lockId).get()
+  let debtors
+  try {
+    debtors = await pendingDebtQuery(lockId).get()
+  } catch {
+    // R42 — assign calls this, and an assignment that could go ahead on what is
+    // already stored must not fail because the pruning could not run. A pruning
+    // that did not happen changes no decision: a lapsed debt blocks nothing.
+    return { cleared: 0 }
+  }
   for (const doc of debtors.docs) {
     try {
       cleared += await adminDb.runTransaction(async (t) => {
