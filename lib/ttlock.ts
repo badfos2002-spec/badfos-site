@@ -319,3 +319,24 @@ export async function createPasscode({
     end: start + (oneTime ? ONE_TIME_WINDOW_MS : hours * HOUR_MS),
   }
 }
+
+/** TICKET-046 — מוחק קוד מהמנעול דרך הגייטוויי (deleteType 2). זורק TTLockError. */
+export async function deletePasscode({
+  lockId,
+  passcodeId,
+}: {
+  lockId: number
+  passcodeId: number
+}): Promise<void> {
+  // deleteType is always sent. The EU page marks it required and its default is 1,
+  // "App via Bluetooth" — "delete via Bluetooth first" — which for a gateway lock
+  // answers errcode 0 and deletes nothing. 2 is "callable directly for a WiFi lock
+  // or a lock connected to a gateway", which is what ours is.
+  await callV3(
+    '/v3/keyboardPwd/delete',
+    { lockId, keyboardPwdId: passcodeId, deleteType: 2 },
+    'POST'
+  )
+  // An errcode-0 answer is the whole success signal the doc defines; there is no
+  // documented body to read, so nothing is returned.
+}
