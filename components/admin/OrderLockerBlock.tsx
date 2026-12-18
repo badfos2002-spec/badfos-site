@@ -1,0 +1,338 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { adminFetch } from '@/lib/admin-fetch'
+import { lockerNumberFromName } from '@/lib/lockers'
+import CopyFieldButton from '@/components/admin/CopyFieldButton'
+import type { Order, OrderLocker } from '@/lib/types'
+import type { LockSummary, PasscodeType } from '@/lib/ttlock'
+
+// TICKET-045B — בלוק «לוקר» בכרטיס ההזמנה המורחב. כל הבלוק יושב כאן, והעמוד
+// רק מרכיב אותו (כמו OrderZipButton), כי כרטיס ההזמנה כבר ארוך מספיק.
+//
+// שלושה כללים מ-.tickets/TICKET-045-CONTRACT.md שאסור "לתקן":
+// 1. הדפדפן לא שולח מספר לוקר — רק lockId. השרת פותר lockId→number בעצמו דרך
+//    listLocks() + lockerNumberFromName(), ומתעלם ממספר שמגיע מהגוף.
+// 2. תפוסה = איזו הזמנה מחזיקה את ה-lockId הזה, מתוך ההזמנות שכבר בזיכרון
+//    העמוד (הסנאפשוט החי). אין קריאת רשת נוספת לתפוסה.
+// 3. מנעול ששמו ב-TTLock אינו מספר שלם חיובי אי אפשר לשייך — היום זה המצב של
+//    כל המנעולים בחשבון («מנעול לוקר 1»), עד שהמשתמש ישנה את השמות באפליקציה.
+
+/** TICKET-036 — the client's own failure tokens, which carry no TTLock errcode. */
+const CLIENT_FAILURES: Record<string, string> = {
+  non_json_response: 'TTLock החזיר תשובה לא תקינה',
+  malformed_passcode_response: 'TTLock לא החזיר קוד',
+  timeout: 'TTLock לא ענה בזמן (15 שניות)',
+}
+
+const HOURS_RANGE_ERROR = 'שעות תוקף: בין 1 ל-168'
+
+type ErrorBody = { error?: string; errcode?: number; errmsg?: string; orderNumber?: number }
+
+/**
+ * אוצר המילים של עמוד הלוקרים (app/admin/lockers/page.tsx) + §6 של החוזה.
+ * מופיע כאן ולא מיובא משם כי עמוד הלוקרים שייך ללֵיין אחר (045C) — טקסט זהה
+ * בשני הצדדים ממוזג נקי, ריפקטור חוצה-ליין לא.
+ */
+export function lockerErrorText(status: number, body: ErrorBody): string {
+  if (body?.error === 'ttlock_not_configured') return 'משתני הסביבה של TTLock חסרים בשרת'
+  if (body?.error === 'admin_sdk_unavailable') return 'חיבור האדמין לא זמין כרגע'
+  if (body?.error === 'ttlock_error') {
+    // Own keys only: an errmsg like 'toString' would otherwise return an inherited
+    // function, which React renders as an empty alert box.
+    const known =
+      typeof body.errmsg === 'string' && Object.prototype.hasOwnProperty.call(CLIENT_FAILURES, body.errmsg)
+        ? CLIENT_FAILURES[body.errmsg]
+        : undefined
+    return known ?? `TTLock החזיר שגיאה ${body.errcode ?? ''} — ${body.errmsg ?? ''}`
+  }
+  if (body?.error === 'bad_params') return 'הפרמטרים לא תקינים'
+  if (body?.error === 'locker_taken') return `הלוקר כבר משויך להזמנה #${body.orderNumber ?? ''}`
+  if (body?.error === 'order_has_locker') return 'להזמנה כבר משויך לוקר'
+  if (body?.error === 'not_pickup') return 'אפשר לשייך לוקר רק להזמנת איסוף עצמי'
+  if (body?.error === 'unknown_lock') return 'המנעול לא נמצא בחשבון'
+  if (body?.error === 'lock_not_numeric') return 'שם המנעול ב-TTLock אינו מספר — אי אפשר לשייך אותו להזמנה'
+  if (body?.error === 'order_not_found') return 'ההזמנה לא נמצאה'
+  return `השרת החזיר שגיאה (${status})`
+}
+
+/**
+ * שחרור הלוקר של הזמנה. גם הבלוק וגם הדיאלוג של «הושלם» קוראים לזה, ולכן הוא
+ * מיוצא. אין כאן שום קריאה ל-TTLock — מחיקת הקוד מהמנעול מחוץ לתחום הטיקט,
+ * והקוד מוגבל בזמן וממילא פג.
+ */
+export async function releaseLocker(orderId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const res = await adminFetch('/api/admin/ttlock/release', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) return { ok: false, message: lockerErrorText(res.status, body) }
+    return { ok: true }
+  } catch {
+    return { ok: false, message: 'לא הצלחנו לשחרר את הלוקר' }
+  }
+}
+
+function formatWindowEnd(end: number): string {
+  return new Date(end).toLocaleString('he-IL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+type Props = {
+  order: Order
+  /** רשימת המנעולים של העמוד; null = עוד לא נטענה */
+  locks: LockSummary[] | null
+  locksError: string | null
+  /** lockId → מספר ההזמנה שמחזיקה אותו, מתוך הסנאפשוט שבזיכרון העמוד */
+  occupiedBy: Record<number, number>
+  onRequestLocks: () => void
+  onLockerChange: (orderId: string, locker: OrderLocker | null) => void
+}
+
+const FIELD = 'h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-base'
+
+export default function OrderLockerBlock({
+  order,
+  locks,
+  locksError,
+  occupiedBy,
+  onRequestLocks,
+  onLockerChange,
+}: Props) {
+  const locker = order.locker
+  const [lockId, setLockId] = useState('')
+  const [type, setType] = useState<PasscodeType>('period')
+  const [hours, setHours] = useState(72)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [confirmingRelease, setConfirmingRelease] = useState(false)
+
+  // הטעינה מתבקשת רק כשהכרטיס הזה באמת צריך רשימה. העמוד אחראי לכך שתהיה
+  // קריאה אחת בלבד (ref guard), גם כשכמה כרטיסים פתוחים.
+  useEffect(() => {
+    if (!locker && locks === null && !locksError) onRequestLocks()
+  }, [locker, locks, locksError, onRequestLocks])
+
+  const oneTime = type === 'one_time'
+
+  const options = (locks ?? [])
+    .map((lock) => ({ lock, number: lockerNumberFromName(lock.name) }))
+    .filter((entry): entry is { lock: LockSummary; number: number } => entry.number !== null)
+    .sort((a, b) => a.number - b.number)
+
+  async function assign() {
+    const selected = Number(lockId)
+    if (!selected) return
+    // שדה השעות חסום בקוד חד-פעמי (התוקף שלו קבוע בתיעוד), ולכן הבדיקה חלה רק
+    // על «לתקופה». ה-400 של הראוט נשאר הכלל בצד השרת.
+    if (!oneTime && !(hours >= 1 && hours <= 168)) {
+      setError(HOURS_RANGE_ERROR)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await adminFetch('/api/admin/ttlock/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: order.id, lockId: selected, type, hours }),
+      })
+      const body = await res.json().catch(() => ({}))
+      setBusy(false)
+      if (!res.ok) {
+        setError(lockerErrorText(res.status, body))
+        return
+      }
+      // 200 בלי קוד שמיש לעולם לא ייראה כמו שיוך שהצליח — זה בדיוק מה שגרם
+      // בפיילוט לקריאה שנכשלה להיראות כמו קוד עובד.
+      const assigned = body?.locker as OrderLocker | undefined
+      if (
+        !assigned ||
+        typeof assigned.code !== 'string' ||
+        assigned.code.trim() === '' ||
+        typeof assigned.number !== 'number'
+      ) {
+        setError(CLIENT_FAILURES.malformed_passcode_response)
+        return
+      }
+      onLockerChange(order.id, assigned)
+    } catch {
+      setBusy(false)
+      setError('לא הצלחנו לשייך לוקר')
+    }
+  }
+
+  async function release() {
+    setBusy(true)
+    setError(null)
+    const result = await releaseLocker(order.id)
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.message)
+      setConfirmingRelease(false)
+      return
+    }
+    setConfirmingRelease(false)
+    onLockerChange(order.id, null)
+  }
+
+  return (
+    <div>
+      <h3 className="font-semibold text-gray-900 mb-4">לוקר</h3>
+      <div className="bg-white p-4 rounded-lg space-y-3">
+        {locker ? (
+          <>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold">לוקר {locker.number}</span>
+              <span className="text-gray-400">·</span>
+              <span className="text-gray-600">קוד</span>
+              <span dir="ltr" className="select-all font-mono text-xl font-bold tracking-widest">
+                {locker.code}
+              </span>
+              <CopyFieldButton value={locker.code} field="קוד לוקר" />
+            </div>
+            <p className="text-sm text-gray-600">
+              {/* R3 (חוזה §8) — הכרטיס נקרא גם יומיים אחרי השיוך, ולכן הוא נוקב
+                  ב-end השמור. «בתוך 6 שעות מעכשיו» של עמוד הלוקרים נכון שם, כי
+                  הקוד נוצר מול העיניים, ושקר כאן. */}
+              {locker.type === 'one_time'
+                ? `קוד חד-פעמי — לשימוש אחד, עד ${formatWindowEnd(locker.end)}`
+                : `תקף עד ${formatWindowEnd(locker.end)}`}
+            </p>
+
+            {error && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                {error}
+              </p>
+            )}
+
+            {confirmingRelease ? (
+              <div className="space-y-2 rounded-lg border border-gray-300 bg-gray-50 p-3">
+                <p className="text-sm font-medium">לשחרר את לוקר {locker.number}?</p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={release}
+                    disabled={busy}
+                    className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60 sm:flex-1"
+                  >
+                    {busy ? 'משחרר…' : 'שחרר'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingRelease(false)}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+                  >
+                    ביטול
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingRelease(true)}
+                className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium"
+              >
+                שחרר לוקר
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            {locksError ? (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                {locksError}
+              </p>
+            ) : locks === null ? (
+              <p className="text-sm text-gray-500">טוען מנעולים…</p>
+            ) : options.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                אין מנעולים עם שם מספרי בחשבון TTLock — אי אפשר לשייך לוקר
+              </p>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <label htmlFor={`locker-lock-${order.id}`} className="block text-sm font-medium">
+                    מספר לוקר
+                  </label>
+                  <select
+                    id={`locker-lock-${order.id}`}
+                    value={lockId}
+                    onChange={(e) => setLockId(e.target.value)}
+                    className={FIELD}
+                  >
+                    <option value="">בחר/י לוקר</option>
+                    {options.map(({ lock, number }) => {
+                      const holder = occupiedBy[lock.lockId]
+                      return (
+                        <option key={lock.lockId} value={lock.lockId} disabled={holder !== undefined}>
+                          {holder !== undefined ? `לוקר ${number} — תפוס (#${holder})` : `לוקר ${number}`}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor={`locker-type-${order.id}`} className="block text-sm font-medium">
+                    סוג קוד
+                  </label>
+                  <select
+                    id={`locker-type-${order.id}`}
+                    value={type}
+                    onChange={(e) => setType(e.target.value as PasscodeType)}
+                    className={FIELD}
+                  >
+                    <option value="one_time">חד-פעמי</option>
+                    <option value="period">לתקופה</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor={`locker-hours-${order.id}`} className="block text-sm font-medium">
+                    שעות תוקף
+                  </label>
+                  <input
+                    id={`locker-hours-${order.id}`}
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={hours}
+                    disabled={oneTime}
+                    onChange={(e) => setHours(Number(e.target.value))}
+                    className="h-11 w-full rounded-lg border border-gray-300 px-3 text-base disabled:bg-gray-100 disabled:text-gray-400"
+                  />
+                  {oneTime && (
+                    <p className="text-xs text-gray-500">בקוד חד-פעמי התוקף קבוע ולא תלוי בשדה הזה.</p>
+                  )}
+                </div>
+
+                {error && (
+                  <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                    {error}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={assign}
+                  disabled={busy || lockId === ''}
+                  className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60"
+                >
+                  {busy ? 'משייך…' : 'שייך לוקר וצור קוד'}
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

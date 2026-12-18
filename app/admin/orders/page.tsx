@@ -1,23 +1,25 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
-import { Search, Download, Trash2, Package, Loader2, MapPin, Phone, Mail, User, ChevronUp, ChevronDown, StickyNote, MessageCircle, Star, Navigation, Pencil, Copy, Check } from 'lucide-react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { Search, Download, Trash2, Package, Loader2, MapPin, Phone, Mail, User, ChevronUp, ChevronDown, StickyNote, MessageCircle, Star, Navigation, Pencil } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { getAllOrders, updateOrderStatus, deleteDocument, createCoupon, createRecoveryCoupon, updateDocument, deductInventory, markAbandonedOrders, onOrdersSnapshot } from '@/lib/db'
 import { Timestamp } from 'firebase/firestore'
 import { buildWazeLink } from '@/lib/url-validation'
 import { auth } from '@/lib/firebase'
-import type { Order, DesignUpscale } from '@/lib/types'
+import type { Order, DesignUpscale, OrderLocker } from '@/lib/types'
 import ManualOrderForm from '@/components/admin/ManualOrderForm'
 import { isManualOrder, paymentMethodLabel } from '@/lib/manual-order'
 import SketchLinkButton from '@/components/admin/SketchLinkButton'
 import OrderItem3DButton from '@/components/admin/OrderItem3DButton'
 import OrderZipButton from '@/components/admin/OrderZipButton'
+import CopyFieldButton from '@/components/admin/CopyFieldButton'
+import OrderLockerBlock, { releaseLocker } from '@/components/admin/OrderLockerBlock'
+import type { LockSummary } from '@/lib/ttlock'
 import { sizeLabel } from '@/lib/daily-orders'
 import { typeLabelAfterNoun } from '@/lib/constants'
 import { adminFetch } from '@/lib/admin-fetch'
-import { copyToClipboard } from '@/lib/clipboard'
 import { buildDesignDownloadNames, extFor, filenameFromContentDisposition } from '@/lib/design-download-name'
 import { enlargeLabel, normalizeEnlarge } from '@/lib/enlarge'
 
@@ -87,38 +89,6 @@ function upscaleStatusInfo(u?: DesignUpscale): { text: string; tone: 'muted' | '
   return { text: `ℹ️ סטטוס הגדלה: ${String(u.status)}`, tone: 'muted' }
 }
 
-/** כמה זמן ה-✓ נשאר אחרי לחיצה (TICKET-038) */
-const COPY_FEEDBACK_MS = 1500
-
-// TICKET-038 — הבעלים מקליד את פרטי המשלוח במערכת של חברת השליחויות, ולכן ליד כל
-// שדה מוצג אייקון העתקה. דסקטופ בלבד (`hidden md:inline-flex`) — בטלפון אין לאן
-// להדביק, וכך גם אין שינוי בכרטיס במובייל. ה-✓ הוא state של הכפתור עצמו, ולכן
-// הוא תמיד רק בשדה שנלחץ.
-function CopyFieldButton({ value, field }: { value: string; field: string }) {
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const label = `העתק ${field}`
-
-  useEffect(() => () => clearTimeout(timer.current), [])
-
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      onClick={() => {
-        copyToClipboard(value.trim()).catch(console.error)
-        setCopied(true)
-        clearTimeout(timer.current)
-        timer.current = setTimeout(() => setCopied(false), COPY_FEEDBACK_MS)
-      }}
-      className="hidden md:inline-flex items-center justify-center align-middle p-2 text-gray-400 hover:text-gray-700 transition-colors"
-    >
-      {copied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4" />}
-    </button>
-  )
-}
-
 export default function AdminOrdersPage() {
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
@@ -132,6 +102,17 @@ export default function AdminOrdersPage() {
   const [zipOrderId, setZipOrderId] = useState<string | null>(null)
   const [showManualForm, setShowManualForm] = useState(false)
   const [editingOrder, setEditingOrder] = useState<Order | null>(null)
+  // TICKET-045B — רשימת המנעולים נטענת פעם אחת לכל ביקור בעמוד, מתוך העמוד
+  // ולא מתוך הכרטיס: כמה כרטיסים פתוחים לא פותחים כמה קריאות, ושומרת העצלנות
+  // היא שעמוד שלא נגעו בו בלוקר שלו לא מדבר עם TTLock בכלל.
+  const [locks, setLocks] = useState<LockSummary[] | null>(null)
+  const [locksError, setLocksError] = useState<string | null>(null)
+  const locksRequested = useRef(false)
+  // TICKET-045B (החלטה A) — שאלת השחרור אחרי מעבר ל«הושלם». הסטטוס כבר שמור
+  // כשהדיאלוג נפתח, ולכן אף תשובה לא יכולה לגלגל אותו אחורה.
+  const [lockerDialog, setLockerDialog] = useState<
+    { orderId: string; number: number; busy: boolean; error: string | null } | null
+  >(null)
 
   // Real-time listener — orders update automatically when payment confirmed
   useEffect(() => {
@@ -142,6 +123,56 @@ export default function AdminOrdersPage() {
     return () => unsubscribe()
   }, [])
 
+  // TICKET-045B — ?q=<מספר הזמנה>, כדי שהקישור מעמוד הלוקרים ינחת על ההזמנה.
+  // לא useSearchParams(): הוא כופה גבול Suspense ועלול להפיל את next build.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('q')
+    if (q) setSearchTerm(q)
+  }, [])
+
+  // כל כשל (אין תשובה, !ok, גוף לא תקין) הוא אותה הודעה אחת — העיקר שלא תהיה
+  // דחייה לא מטופלת בתוך כרטיס פתוח.
+  const loadLocks = useCallback(async () => {
+    if (locksRequested.current) return
+    locksRequested.current = true
+    try {
+      const res = await adminFetch('/api/admin/ttlock/locks')
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setLocksError('לא הצלחנו לטעון את רשימת המנעולים')
+        setLocks([])
+        return
+      }
+      setLocks(Array.isArray(body.locks) ? body.locks : [])
+    } catch {
+      setLocksError('לא הצלחנו לטעון את רשימת המנעולים')
+      setLocks([])
+    }
+  }, [])
+
+  // אותו אידיום של handleStatusChange: הכרטיס מתעדכן מיד, בלי להמתין
+  // לסנאפשוט של Firestore. שחרור מוחק את השדה — בדיוק כמו בשרת.
+  const handleLockerChange = useCallback((orderId: string, locker: OrderLocker | null) => {
+    setOrders(prev => prev.map(o => {
+      if (o.id !== orderId) return o
+      if (locker) return { ...o, locker }
+      const { locker: _released, ...rest } = o
+      return { ...rest, lockerReleasedAt: Date.now() }
+    }))
+  }, [])
+
+  const confirmLockerRelease = async () => {
+    if (!lockerDialog) return
+    setLockerDialog(prev => (prev ? { ...prev, busy: true, error: null } : prev))
+    const result = await releaseLocker(lockerDialog.orderId)
+    if (!result.ok) {
+      setLockerDialog(prev => (prev ? { ...prev, busy: false, error: result.message } : prev))
+      return
+    }
+    handleLockerChange(lockerDialog.orderId, null)
+    setLockerDialog(null)
+  }
+
   const handleStatusChange = async (orderId: string, newStatus: string) => {
     const order = orders.find(o => o.id === orderId)
     if (!order) return
@@ -150,6 +181,13 @@ export default function AdminOrdersPage() {
       const paidAtPatch = newStatus === 'paid' && !(order as any).paidAt ? { paidAt: new Date() } : undefined
       await updateOrderStatus(orderId, newStatus, paidAtPatch)
       setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: newStatus as any } : o))
+
+      // TICKET-045B (החלטה A) — ההזמנה הושלמה והיא מחזיקה לוקר: שואלים. זה
+      // יושב כאן, אחרי השמירה ולפני בלוק הוואטסאפ שמתחתיו, כי שני התפריטים
+      // (שורת הכותרת ו«עדכון סטטוס» שבכרטיס) עוברים דרך הפונקציה הזאת.
+      if (newStatus === 'completed' && order.locker) {
+        setLockerDialog({ orderId, number: order.locker.number, busy: false, error: null })
+      }
 
       // Pickup order completed → auto WhatsApp "ready for pickup" (once per order) — גם בהזמנה ידנית
       if (newStatus === 'completed' && order.shipping?.method === 'pickup' && !(order as any).pickupReadySentAt) {
@@ -427,6 +465,13 @@ export default function AdminOrdersPage() {
     return matchSearch && matchStatus && matchShipping
   })
 
+  // TICKET-045B — תפוסת הלוקרים מההזמנות שכבר בזיכרון: lockId → מספר ההזמנה
+  // שמחזיקה אותו. מקור אמת אחד (שדה locker על ההזמנה), בלי קריאה נוספת.
+  const lockerHolders: Record<number, number> = {}
+  for (const o of orders) {
+    if (o.locker) lockerHolders[o.locker.lockId] = o.orderNumber
+  }
+
   const shippingTabs: { key: 'all' | 'delivery' | 'pickup'; label: string }[] = [
     { key: 'all', label: 'הכל' },
     { key: 'delivery', label: 'משלוח' },
@@ -453,6 +498,45 @@ export default function AdminOrdersPage() {
             alert(`הזמנה ידנית #${orderNumber} נשמרה`)
           }}
         />
+      )}
+
+      {/* TICKET-045B (החלטה A) — אין דרך סגירה חוץ משני הכפתורים: בלי לחיצה
+          על הרקע, בלי Esc ובלי confirm(). הסטטוס שמור בשני המקרים. */}
+      {lockerDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="locker-release-question"
+            className="w-full max-w-sm space-y-4 rounded-xl bg-white p-5 shadow-xl"
+          >
+            <p id="locker-release-question" className="text-base font-semibold text-gray-900">
+              ההזמנה משויכת ללוקר {lockerDialog.number}. לשחרר את הלוקר?
+            </p>
+            {lockerDialog.error && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
+                {lockerDialog.error}
+              </p>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                onClick={confirmLockerRelease}
+                disabled={lockerDialog.busy}
+                className="h-11 w-full rounded-lg bg-gray-900 px-4 text-base font-semibold text-white disabled:opacity-60 sm:flex-1"
+              >
+                {lockerDialog.busy ? 'משחרר…' : 'שחרר'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLockerDialog(null)}
+                className="h-11 w-full rounded-lg border border-gray-300 px-4 text-base font-medium sm:flex-1"
+              >
+                השאר משויך
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* עריכת הזמנה ידנית — הכרטיס מתעדכן לבד מה-onSnapshot */}
@@ -882,6 +966,18 @@ export default function AdminOrdersPage() {
                             )}
                           </div>
                         </div>
+
+                        {/* TICKET-045B — «לוקר», בהזמנת איסוף עצמי בלבד */}
+                        {order.shipping?.method === 'pickup' && (
+                          <OrderLockerBlock
+                            order={order}
+                            locks={locks}
+                            locksError={locksError}
+                            occupiedBy={lockerHolders}
+                            onRequestLocks={loadLocks}
+                            onLockerChange={handleLockerChange}
+                          />
+                        )}
 
                         {/* Status Update */}
                         <div>
