@@ -11,9 +11,10 @@ import type { LockerNotify, LockerNotifyLeg, OrderLocker } from '@/lib/types'
 
 /**
  * נוסח ההסכמה למנוי ManyChat חדש של הזמנה שנלקחה בטלפון: הלקוח לא אישר את תקנון
- * האתר, הוא מסר טלפון בשיחה. זהה לנוסח ב-app/api/pickup-ready/route.ts.
+ * האתר, הוא מסר טלפון בשיחה. מיוצא כי app/api/pickup-ready/route.ts שולח את אותו
+ * הנוסח, ושני עותקים של מחרוזת שמצטטת סעיף בתקנון נפרדים זה מזה בשקט.
  */
-const MANUAL_CONSENT_PHRASE =
+export const MANUAL_CONSENT_PHRASE =
   'מסירת טלפון בהזמנה טלפונית/וואטסאפ — הודעות תפעוליות על ההזמנה (מדיניות פרטיות סעיף 2, תקנון 14.3)'
 
 /**

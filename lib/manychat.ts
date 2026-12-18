@@ -339,6 +339,25 @@ const LOCKER_FIELD_NAMES = {
 
 const HOUR_MS = 60 * 60 * 1000
 
+/**
+ * R18 — שלוש הסיבות שהן **פער תצורה** ולא תקלה. הן קבועות כאן כי מי שמייצר אותן
+ * ומי שמזהה אותן חייבים לקרוא את אותן המחרוזות בדיוק: מתג «מוכן לאיסוף» נופל
+ * לשולח הגנרי אך ורק עליהן, ואסור שתקלת API תתחפש לפער תצורה.
+ */
+const LOCKER_REASON_NO_TOKEN = 'missing MANYCHAT_API_TOKEN'
+const LOCKER_REASON_NO_FLOW_NS = 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set'
+const LOCKER_REASON_FIELDS_MISSING = 'ManyChat custom field(s) not found:'
+
+/** R18 — האם רגל הוואטסאפ של הלוקר דולגה בגלל תצורה חסרה (ולכן מותר ליפול לאחור). */
+export function isLockerConfigGap(reason?: string): boolean {
+  if (!reason) return false
+  return (
+    reason === LOCKER_REASON_NO_TOKEN ||
+    reason === LOCKER_REASON_NO_FLOW_NS ||
+    reason.startsWith(LOCKER_REASON_FIELDS_MISSING)
+  )
+}
+
 /** חלון קוד חד-פעמי, כפי ש-TTLock קובע אותו (lib/ttlock.ts ONE_TIME_WINDOW_MS). */
 const ONE_TIME_HOURS = 6
 
@@ -374,7 +393,7 @@ async function getFieldIdsByName(names: string[]): Promise<Map<string, number | 
   }
   const missing = names.filter((name) => !byName.has(name))
   if (missing.length > 0) {
-    throw new LockerFieldsMissingError(`ManyChat custom field(s) not found: ${missing.join(', ')}`)
+    throw new LockerFieldsMissingError(`${LOCKER_REASON_FIELDS_MISSING} ${missing.join(', ')}`)
   }
   return byName
 }
@@ -443,13 +462,13 @@ export async function sendLockerReadyWhatsApp(
 ): Promise<LockerReadySendResult> {
   try {
     if (!process.env.MANYCHAT_API_TOKEN) {
-      return { sent: false, reason: 'missing MANYCHAT_API_TOKEN', configMissing: true }
+      return { sent: false, reason: LOCKER_REASON_NO_TOKEN, configMissing: true }
     }
     const flowNs = process.env.MANYCHAT_PICKUP_LOCKER_FLOW_NS
     if (!flowNs) {
       // הנתיב החי היום: התבנית עוד לא אושרה והערך לא קיים בפרודקשן.
       console.log('ManyChat locker-ready skipped: MANYCHAT_PICKUP_LOCKER_FLOW_NS not set')
-      return { sent: false, reason: 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set', configMissing: true }
+      return { sent: false, reason: LOCKER_REASON_NO_FLOW_NS, configMissing: true }
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
