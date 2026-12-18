@@ -13,10 +13,18 @@ import { render, screen, cleanup, fireEvent, act, within } from '@testing-librar
 // 3. רשימת המנעולים נטענת פעם אחת לעמוד, מתוך העמוד, ובתוך try/catch —
 //    בלי זה הסוויטות הקיימות (שמחזירות undefined מ-adminFetch) נופלות.
 
-const h = vi.hoisted(() => ({ orders: [] as unknown[], adminFetch: vi.fn() }))
+const h = vi.hoisted(() => ({
+  orders: [] as unknown[],
+  adminFetch: vi.fn(),
+  /** TICKET-048B — the live snapshot callback. A test re-fires it to change the
+   *  card's props WHILE the renew dialog is open; without that there is no way to
+   *  tell «captured at open» from «re-read at confirm» (TDD 11). */
+  emit: null as null | ((orders: unknown[]) => void),
+}))
 
 vi.mock('@/lib/db', () => ({
   onOrdersSnapshot: (cb: (orders: unknown[]) => void) => {
+    h.emit = cb
     cb(h.orders)
     return () => {}
   },
@@ -66,15 +74,20 @@ function res(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body }
 }
 
-type Routes = { locks?: unknown; assign?: unknown; release?: unknown; retry?: unknown }
+type Routes = { locks?: unknown; assign?: unknown; release?: unknown; retry?: unknown; renew?: unknown }
 /** TICKET-046D — POST /api/admin/ttlock/locker-delete-retry, with its payload. */
 const RETRY_URL = '/api/admin/ttlock/locker-delete-retry'
 let retryBodies: unknown[] = []
+
+/** TICKET-048B — POST /api/admin/ttlock/renew, with every body it was sent. */
+const RENEW_URL = '/api/admin/ttlock/renew'
+let renewBodies: unknown[] = []
 
 /** adminFetch לפי כתובת. כל כתובת שלא הוגדרה זורקת — כדי שקריאה לא צפויה תיראה. */
 function routes(map: Routes) {
   h.adminFetch.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === RETRY_URL) retryBodies.push(JSON.parse(String(init?.body ?? '{}')))
+    if (url === RENEW_URL) renewBodies.push(JSON.parse(String(init?.body ?? '{}')))
     if (url === LOCKS_URL) {
       if (!map.locks) throw new Error('locks route not stubbed')
       return map.locks
@@ -90,6 +103,10 @@ function routes(map: Routes) {
     if (url === RETRY_URL) {
       if (!map.retry) throw new Error('retry route not stubbed')
       return map.retry
+    }
+    if (url === RENEW_URL) {
+      if (!map.renew) throw new Error('renew route not stubbed')
+      return map.renew
     }
     throw new Error(`unexpected adminFetch: ${url}`)
   })
@@ -171,6 +188,7 @@ function urlsCalled(): string[] {
 
 beforeEach(() => {
   retryBodies = []
+  renewBodies = []
   h.adminFetch.mockReset()
   routes({ locks: res(200, { locks: LOCKS }) })
   Object.defineProperty(navigator, 'clipboard', {
@@ -793,5 +811,401 @@ describe('order card — a code we could not delete (§7, R62)', () => {
     // Without orderId the route cannot find the debt, and the button would be dead
     // on arrival — the class of defect R30/R59 keep catching.
     expect(retryBodies).toEqual([{ orderId: 'o1', lockId: 532323 }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-048B — «קוד חדש» לאותו לוקר, וקוד שפג
+// ---------------------------------------------------------------------------
+
+const RENEW_BUTTON = 'קוד חדש'
+const RENEW_CONFIRM = 'צור קוד חדש ושלח ללקוח'
+/** The component's own two sentences, asserted verbatim as the rest of this
+ *  suite does: the component must REUSE `HOURS_RANGE_ERROR` and
+ *  `CLIENT_FAILURES.malformed_passcode_response` rather than grow a second copy,
+ *  and these literals are what goes red if a copy drifts from either. */
+const HOURS_RANGE_ERROR_TEXT = 'שעות תוקף: בין 1 ל-168'
+const MALFORMED_TEXT = 'TTLock לא החזיר קוד'
+
+/** The renewed locker the route answers with — a DIFFERENT passcodeId and code
+ *  from `holderOrder()`'s, so that a card still showing the old one is visible. */
+const RENEWED = {
+  lockId: 532323,
+  number: 3,
+  code: '907241',
+  passcodeId: 55,
+  type: 'period',
+  start: Date.parse('2026-12-18T12:00:00Z'),
+  end: Date.parse('2026-12-21T12:00:00Z'),
+  assignedAt: Date.parse('2026-12-18T10:00:00Z'),
+  renewedAt: Date.parse('2026-12-18T12:00:00Z'),
+}
+
+/** Open the renew dialog on the holder card and confirm it. */
+async function renew(renewRes: unknown, order = holderOrder()) {
+  routes({ locks: res(200, { locks: LOCKS }), renew: renewRes })
+  await renderExpanded([order], 1601)
+  fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+  await act(async () => {})
+  fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+  await act(async () => {})
+}
+
+describe('TICKET-048B — «קוד חדש»: הכפתור ומשטח הבקשה', () => {
+  it('מופיע רק כשההזמנה מחזיקה לוקר, ולא כשאין לוקר (TDD 1)', async () => {
+    await renderExpanded([holderOrder()], 1601)
+    expect(within(block()).getByRole('button', { name: RENEW_BUTTON })).toBeTruthy()
+
+    cleanup()
+    await renderExpanded([pickupOrder()])
+    expect(within(block()).queryByRole('button', { name: RENEW_BUTTON })).toBeNull()
+  })
+
+  it('אישור שולח קריאה אחת עם ארבעת השדות, ו-expectedPasscodeId הוא זה שהוצג (TDD 2)', async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'deleted' }))
+
+    // Exactly one call, and the whole body: a missing `expectedPasscodeId` is a
+    // 400 on every click, and `toEqual` is what makes its absence red (R17).
+    expect(renewBodies).toEqual([
+      { orderId: 'o2', expectedPasscodeId: 7, type: 'period', hours: 72 },
+    ])
+    expect(urlsCalled().filter(u => u === RENEW_URL)).toHaveLength(1)
+    // 7 is `holderOrder().locker.passcodeId` — the code the admin was looking at.
+    expect((holderOrder().locker as { passcodeId: number }).passcodeId).toBe(7)
+  })
+
+  it('בהצלחה מוצג הקוד החדש במקום הישן (TDD 2)', async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'deleted' }))
+
+    const scope = within(block())
+    expect(scope.getByText('907241')).toBeTruthy()
+    expect(scope.queryByText('482913')).toBeNull()
+    expect(scope.getByText('לוקר 3')).toBeTruthy()
+  })
+
+  it('הכפתור חסום וקורא «יוצר קוד…» כל עוד הבקשה באוויר', async () => {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === RENEW_URL) return new Promise(resolve => { finish = resolve })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    // A second tap must not fire a second renew: the first one invalidates the
+    // passcodeId the second would send, so it would paint `passcode_mismatch`
+    // over a renewal that actually succeeded.
+    const busy = within(block()).getByRole('button', { name: 'יוצר קוד…' }) as HTMLButtonElement
+    expect(busy.disabled).toBe(true)
+    fireEvent.click(busy)
+    await act(async () => {})
+    expect(urlsCalled().filter(u => u === RENEW_URL)).toHaveLength(1)
+
+    await act(async () => { finish(res(200, { locker: RENEWED, oldCode: 'deleted' })) })
+  })
+
+  it('«ביטול» סוגר בלי לשלוח דבר', async () => {
+    routes({ locks: res(200, { locks: LOCKS }) })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: 'ביטול' }))
+    await act(async () => {})
+
+    expect(urlsCalled()).not.toContain(RENEW_URL)
+    expect(within(block()).queryByRole('button', { name: RENEW_CONFIRM })).toBeNull()
+  })
+
+  it('ה-expectedPasscodeId נלכד בפתיחת הדיאלוג ואינו נקרא מחדש באישור (TDD 11 / R75)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }), renew: res(200, { locker: RENEWED, oldCode: 'deleted' }) })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+
+    // The locker is reassigned while the dialog sits open: the card's props change
+    // under it. R75's whole purpose is that the server then REFUSES, so the value
+    // sent must be the one the admin actually looked at (7), never the fresh one.
+    const moved = holderOrder({
+      locker: { ...(holderOrder().locker as Record<string, unknown>), passcodeId: 4242, code: '111111' },
+    })
+    await act(async () => { h.emit!([moved]) })
+
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    expect(renewBodies).toEqual([
+      { orderId: 'o2', expectedPasscodeId: 7, type: 'period', hours: 72 },
+    ])
+  })
+
+  it('טווח השעות נבדק לשני הסוגים, ובלי לפנות לרשת', async () => {
+    routes({ locks: res(200, { locks: LOCKS }) })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.change(within(block()).getByLabelText('שעות תוקף'), { target: { value: '0' } })
+    fireEvent.change(within(block()).getByLabelText('סוג קוד'), { target: { value: 'one_time' } })
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    // The route validates `hours` for one_time too («one rule, one error»), so a
+    // stale out-of-range value would come back as «הפרמטרים לא תקינים», which tells
+    // the owner nothing about the field that caused it.
+    expect(within(block()).getByText(HOURS_RANGE_ERROR_TEXT)).toBeTruthy()
+    expect(urlsCalled()).not.toContain(RENEW_URL)
+  })
+})
+
+describe('TICKET-048B — הטוקנים של החידוש בעברית (TDD 2ב / 10, R35/R68)', () => {
+  const CASES: [string, number, string][] = [
+    ['bad_params', 400, 'הפרמטרים לא תקינים'],
+    ['order_not_found', 404, 'ההזמנה לא נמצאה'],
+    ['order_has_no_locker', 409, 'ההזמנה כבר לא מחזיקה לוקר — רענן את הדף'],
+    ['passcode_mismatch', 409, 'הקוד שעל המסך כבר לא העדכני — רענן את הדף ונסה שוב'],
+    ['locker_code_pending', 409, 'יש קוד שממתין למחיקה על המנעול הזה — נסה שוב בעוד רגע'],
+    ['locker_code_pending_unverified', 409, 'מחיקת הקוד הקודם עדיין לא אומתה — נסה שוב בעוד רגע'],
+    ['create_failed', 502, 'המנעול לא ענה — נסה שוב'],
+  ]
+
+  it.each(CASES)('%s → ההודעה שבטבלה', async (token, status, message) => {
+    await renew(res(status, { error: token }))
+
+    expect(within(block()).getByRole('alert').textContent).toBe(message)
+    // A refused renew leaves the old code standing — the order never moved.
+    expect(within(block()).getByText('482913')).toBeTruthy()
+  })
+
+  it('כל שבע ההודעות שונות זו מזו — אחרת שורה אחת טוענת על שני מצבים (R66)', () => {
+    expect(new Set(CASES.map(c => c[2])).size).toBe(CASES.length)
+  })
+
+  it('טוקן שאינו מוכר → ההודעה הגנרית, ולא שתיקה ולא אנגלית (TDD 10 / R68)', async () => {
+    await renew(res(418, { error: 'a_token_no_screen_knows' }))
+
+    const alert = within(block()).getByRole('alert')
+    expect(alert.textContent).toBe('השרת החזיר שגיאה (418)')
+    expect(alert.textContent).not.toContain('a_token_no_screen_knows')
+  })
+
+  it('נפילת הרשת עצמה אומרת משהו, ולא נבלעת (TDD 6)', async () => {
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      throw new Error('network down')
+    })
+    await renderExpanded([holderOrder()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_BUTTON }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: RENEW_CONFIRM }))
+    await act(async () => {})
+
+    expect(within(block()).getByRole('alert').textContent).toBe('לא הצלחנו ליצור קוד חדש')
+  })
+
+  it('200 בלי קוד שמיש אינו נראה כהצלחה', async () => {
+    await renew(res(200, { locker: { ...RENEWED, code: '  ' }, oldCode: 'deleted' }))
+
+    expect(within(block()).getByRole('alert').textContent).toBe(MALFORMED_TEXT)
+    expect(within(block()).getByText('482913')).toBeTruthy()
+  })
+})
+
+describe('TICKET-048B — `oldCode` כהודעה רגעית בלבד (TDD 9 / B2)', () => {
+  it("'pending' → נאמר שהשורה תופיע רק אחרי רענון", async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }))
+
+    // B2 — `onLockerChange` carries the locker alone, so `lockerPendingDeletes` on
+    // the in-memory order is NOT refreshed by this call. The gap is said out loud
+    // instead of being closed by wiring the amber row to the response (R62).
+    expect(
+      within(block()).getByText('הקוד הישן עדיין לא נמחק — שורת המחיקה תופיע אחרי רענון')
+    ).toBeTruthy()
+  })
+
+  it("'pending' אינו מייצר שורה כתומה מהתשובה (R62)", async () => {
+    await renew(res(200, { locker: RENEWED, oldCode: 'pending', reason: 'ttlock_delete_failed' }))
+
+    // The amber row is the DOCUMENT's claim. This order carries no debt row, so a
+    // card that shows one is reading the response — the false amber R62 forbids.
+    expect(within(block()).queryByText(/לא נמחק מהמנעול ועדיין תקף עד/)).toBeNull()
+    expect(within(block()).queryByRole('button', { name: 'נסה שוב למחוק' })).toBeNull()
+  })
+
+  it.each(['deleted', 'lapsed'])("'%s' → בלי משפט אישור כלל", async (oldCode) => {
+    await renew(res(200, { locker: RENEWED, oldCode }))
+
+    expect(within(block()).queryByText(/שורת המחיקה תופיע אחרי רענון/)).toBeNull()
+    expect(within(block()).getByText('907241')).toBeTruthy()
+  })
+
+  it("'deleted' עם חוב חי במסמך → השורה כן מופיעה, כי מקורה המסמך (הכיוון השני)", async () => {
+    // The killer for the two absence cases above: a card that never renders the
+    // row at all would pass them both. Same flow, same 200, the ONLY difference is
+    // a live debt in the document — and that is what the row answers to (R62).
+    const order = holderOrder({
+      lockerPendingDeletes: [
+        { lockId: 532323, number: 3, passcodeId: 7, code: '14418730', end: Date.now() + 3_600_000, lastTriedAt: stamp, reason: 'ttlock_delete_failed' },
+      ],
+      lockerPendingLockIds: [532323],
+    })
+    await renew(res(200, { locker: RENEWED, oldCode: 'deleted' }), order)
+
+    expect(within(block()).getByText(/הקוד הקודם לא נמחק מהמנעול ועדיין תקף עד/)).toBeTruthy()
+  })
+})
+
+describe('TICKET-048B — F4: הנוסח עוקב אחרי החוב שהשורה בחרה (R66/R80)', () => {
+  // The clock is pinned so the two ends are exact: the assertion names the
+  // timestamp, which is how «the row picked the other debt» goes red instead of
+  // passing on a sentence that happens to match.
+  const NOW = Date.parse('2026-12-19T09:00:00Z')
+  const NEAR = NOW + 3_600_000
+  const FAR = NOW + 7_200_000
+  const HELD = 532323
+  const RELEASED = 991_100
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function debt(lockId: number, end: number) {
+    return { lockId, number: lockId === HELD ? 3 : 5, passcodeId: 7, code: '14418730', end, lastTriedAt: stamp, reason: 'ttlock_delete_failed' }
+  }
+  /** An order HOLDING lock 3 that owes on both lock 3 and a lock it released.
+   *  `DebtLine` renders ONE row — the furthest `end` — so both wordings are
+   *  reachable from one fixture, and only the selected debt may speak. */
+  function owingBoth(heldEnd: number, releasedEnd: number) {
+    const debts = [debt(HELD, heldEnd), debt(RELEASED, releasedEnd)]
+    return holderOrder({ lockerPendingDeletes: debts, lockerPendingLockIds: debts.map(d => d.lockId) })
+  }
+
+  it('כשהחוב הרחוק הוא על המנעול המוחזק → «הקוד הקודם», עם ה-end שלו', async () => {
+    await renderExpanded([owingBoth(FAR, NEAR)], 1601)
+
+    const scope = within(block())
+    expect(scope.getByText(`הקוד הקודם לא נמחק מהמנעול ועדיין תקף עד ${formatEnd(FAR)}`)).toBeTruthy()
+    // 048A made «הלוקר שוחרר» false about a lock the order still holds.
+    expect(scope.queryByText(/הלוקר שוחרר/)).toBeNull()
+    expect(scope.getByText('לוקר 3')).toBeTruthy()
+  })
+
+  it('כשהחוב הרחוק הוא על מנעול ששוחרר → הנוסח הקיים, עם ה-end שלו', async () => {
+    await renderExpanded([owingBoth(NEAR, FAR)], 1601)
+
+    const scope = within(block())
+    // The same card, the same held locker, the same two debts — only which one is
+    // furthest changed. An implementation asking «is there a debt on the held
+    // lock?» answers «הקוד הקודם» here too, and that is the false claim.
+    expect(
+      scope.getByText(`הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד ${formatEnd(FAR)}`)
+    ).toBeTruthy()
+    expect(scope.queryByText(/הקוד הקודם לא נמחק/)).toBeNull()
+  })
+
+  it('«נסה שוב למחוק» קיים בשני המצבים — הפעולה לא השתנתה, רק המשפט', async () => {
+    await renderExpanded([owingBoth(FAR, NEAR)], 1601)
+    expect(within(block()).getByRole('button', { name: 'נסה שוב למחוק' })).toBeTruthy()
+
+    cleanup()
+    await renderExpanded([owingBoth(NEAR, FAR)], 1601)
+    expect(within(block()).getByRole('button', { name: 'נסה שוב למחוק' })).toBeTruthy()
+  })
+
+  it('בלי לוקר כלל → הנוסח הקיים, בלי שומר נוסף (R70)', async () => {
+    // `debt.lockId === order.locker?.lockId` is already false when there is no
+    // locker, so the released branch needs no extra guard.
+    await renderExpanded([debtorOrder()], 1592)
+    expect(within(block()).getByText(/הלוקר שוחרר, אבל הקוד לא נמחק מהמנעול ועדיין תקף עד/)).toBeTruthy()
+    expect(within(block()).queryByText(/הקוד הקודם לא נמחק/)).toBeNull()
+  })
+})
+
+describe('TICKET-048B — קוד שפג בכרטיס (TDD 4/5/7, R38)', () => {
+  // R38 — the clock is pinned, because `>` versus `>=` cannot be measured without
+  // it, and a fixture whose meaning flips as the real date moves is the failure
+  // that looks identical to green.
+  const NOW = Date.parse('2026-12-19T09:00:00Z')
+  const LAPSED_END = Date.parse('2026-12-19T08:00:00Z')
+  const LIVE_END = Date.parse('2026-12-19T10:00:00Z')
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** `end` differs from `start`, from `assignedAt` and from any debt end, so a card
+   *  that prints the wrong timestamp goes red instead of passing on a coincidence. */
+  function withEnd(end: number) {
+    return holderOrder({
+      locker: { ...(holderOrder().locker as Record<string, unknown>), end },
+    })
+  }
+
+  it('end בעבר → השורה האדומה עם הזמן והמספר, ו«תקף עד» נעלמת (TDD 4/7)', async () => {
+    await renderExpanded([withEnd(LAPSED_END)], 1601)
+
+    const scope = within(block())
+    const line = scope.getByText(`הקוד פג ב-${formatEnd(LAPSED_END)} — ההזמנה עדיין בלוקר 3`)
+    expect(line).toBeTruthy()
+    expect(line.className).toContain('red')
+    // Both claims in ONE case: a builder who adds the red line and leaves «תקף עד»
+    // standing would otherwise stay green on the very two-line state the ruling
+    // exists to prevent.
+    expect(scope.queryByText(/תקף עד/)).toBeNull()
+    expect(scope.queryByText(/לשימוש אחד, עד/)).toBeNull()
+  })
+
+  it('end בעתיד → אין שורה אדומה, ו«תקף עד» כן מורכב (TDD 4)', async () => {
+    await renderExpanded([withEnd(LIVE_END)], 1601)
+
+    const scope = within(block())
+    expect(scope.queryByText(/הקוד פג ב-/)).toBeNull()
+    expect(scope.getByText(`תקף עד ${formatEnd(LIVE_END)}`)).toBeTruthy()
+  })
+
+  it('end שווה בדיוק לעכשיו → פג (הגבול הוא end <= now)', async () => {
+    await renderExpanded([withEnd(NOW)], 1601)
+
+    expect(within(block()).getByText(`הקוד פג ב-${formatEnd(NOW)} — ההזמנה עדיין בלוקר 3`)).toBeTruthy()
+  })
+
+  it('קוד חד-פעמי שפג → גם שורתו אינה מורכבת', async () => {
+    const order = holderOrder({
+      locker: { ...(holderOrder().locker as Record<string, unknown>), type: 'one_time', end: LAPSED_END },
+    })
+    await renderExpanded([order], 1601)
+
+    expect(within(block()).queryByText(/לשימוש אחד, עד/)).toBeNull()
+    expect(within(block()).getByText(`הקוד פג ב-${formatEnd(LAPSED_END)} — ההזמנה עדיין בלוקר 3`)).toBeTruthy()
+  })
+
+  it('פקיעה אינה משנה תפוסה: הלוקר, הקוד ו«שחרר לוקר» נשארים (TDD 5)', async () => {
+    await renderExpanded([withEnd(LAPSED_END)], 1601)
+
+    const scope = within(block())
+    // «הקוד פג» is not «אין קוד»: the parcel is still inside and the order still
+    // holds the locker, so nothing here may read as free.
+    expect(scope.getByText('לוקר 3')).toBeTruthy()
+    expect(scope.getByText('482913')).toBeTruthy()
+    expect(scope.getByRole('button', { name: 'שחרר לוקר' })).toBeTruthy()
+    expect(scope.getByRole('button', { name: RENEW_BUTTON })).toBeTruthy()
+    expect(scope.queryByText('פנוי')).toBeNull()
+  })
+
+  it('ולוקר שפג עדיין תפוס בעיני כרטיס אחר (TDD 5)', async () => {
+    await renderExpanded([pickupOrder(), withEnd(LAPSED_END)], 1592)
+
+    const option = within(block()).getByRole('option', { name: 'לוקר 3 — תפוס (#1601)' }) as HTMLOptionElement
+    expect(option.disabled).toBe(true)
   })
 })
