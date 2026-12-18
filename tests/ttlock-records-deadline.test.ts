@@ -15,15 +15,26 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // exactly like "nobody has collected the parcel yet", which is the one place
 // where silence is read as a fact (R30).
 //
-// R53c — the unit of account is one callV3, not one fetch: an auth errcode makes
-// a single page issue login + resend, so `remaining` is recomputed at EVERY fetch
-// and the retry tail collapses once the deadline is past. A timeout our own
-// budget caused surfaces as TRUNCATION, never as an error — otherwise a tight
-// budget turns a healthy sync into a 502. The discriminator is local: deadline
-// already past → truncation; not past → a real TTLockError.
+// R53c (as corrected) — NO shortening anywhere. `timedFetch` is the single place
+// that sets a request timeout and the auth retry lives inside `callV3`, so
+// "recompute the cut per fetch" and "do not thread a signal into timedFetch"
+// could not both hold. The budget is therefore enforced in this loop alone:
+//   · between pages — another page is started only if a whole REQUEST_TIMEOUT_MS
+//     still fits before the deadline;
+//   · a TTLockError whose message is `timeout` becomes TRUNCATION when the
+//     deadline has already passed, and stays a real error when it has not.
+// The price, stated rather than hidden: the 45-second auth-retry tail inside one
+// page is not cut short. It is bounded by stopping AFTER it, not by cancelling it.
 //
-// R53b — shortening is for reads only. Writes go through a helper that takes no
-// timeout at all, so hurrying createPasscode needs a signature change.
+// R54 — `truncated` means UNKNOWN. The records kept are an arbitrary subset, not
+// "the latest": no documented page fixes a sort order, which is why R2 exists at
+// all. "No match + truncated" must never be read as "the customer did not
+// collect" — that would silence the automatic release on exactly the busy locker
+// R2 was written for.
+//
+// `pagesRead` separates two different animals: truncation after three pages is a
+// partial read, truncation after ZERO is an outage wearing the same mask, and the
+// route turns that one back into a visible warning (R30).
 
 const ENV = {
   TTLOCK_CLIENT_ID: 'cid-123',
@@ -40,7 +51,7 @@ const SINCE = NOW - 2 * 3_600_000
 let calls: Array<{ url: string; params: URLSearchParams }>
 let savedEnv: NodeJS.ProcessEnv
 
-type Reply = Record<string, unknown> | { hang: true }
+type Reply = Record<string, unknown> | { timeout: true }
 
 function mockFetch(queue: Reply[], onServed?: (path: string) => void) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
@@ -51,14 +62,11 @@ function mockFetch(queue: Reply[], onServed?: (path: string) => void) {
       url: u.origin + u.pathname,
       params: init?.body ? new URLSearchParams(String(init.body)) : u.searchParams,
     })
-    if (next && 'hang' in next) {
-      // Honours the abort signal, which is the whole point of the shortened
-      // timeout: a request that nobody cancels would just sit there.
-      return await new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () =>
-          reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))
-        )
-      })
+    if (next && 'timeout' in next) {
+      // What the runtime raises when timedFetch's own AbortSignal.timeout fires;
+      // the client turns it into TTLockError(0, 'timeout'). Raised immediately so
+      // the suite never waits 15 real seconds for it.
+      throw Object.assign(new Error('aborted'), { name: 'TimeoutError' })
     }
     onServed?.(u.origin + u.pathname)
     return new Response(JSON.stringify(next), { status: 200 })
@@ -134,6 +142,7 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
 
     expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
     expect(out.truncated).toBe(false)
+    expect(out.pagesRead).toBe(2)
   })
 
   it('truncated: true when the page cap stopped it short of what the server reports', async () => {
@@ -143,16 +152,18 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
     const out = await readUnlockRecords({
       lockId: LOCK_ID,
       since: SINCE,
-      deadlineAt: Date.now() + 60_000,
+      deadlineAt: Date.now() + 600_000,
     })
 
     expect(MAX_RECORD_PAGES).toBe(5)
     expect(recordCalls()).toHaveLength(5)
     expect(out.truncated).toBe(true)
+    expect(out.pagesRead).toBe(5)
   })
 
   // The first page is always fetched: a caller with no budget left would
-  // otherwise get an empty answer indistinguishable from "no records".
+  // otherwise get an empty answer indistinguishable from "no records". Whether to
+  // skip the work altogether belongs to the route, not to this function.
   it('still reads the first page when the deadline is already past, and reports truncation', async () => {
     mockFetch([LOGIN_OK, page(1, 3, 101)])
     const { readUnlockRecords } = await load()
@@ -161,75 +172,76 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
 
     expect(out.records.map((r) => r.recordId)).toEqual([101])
     expect(out.truncated).toBe(true)
+    expect(out.pagesRead).toBe(1)
     expect(recordCalls()).toHaveLength(1)
   })
 
-  it('stops between pages once the deadline passes mid-walk', async () => {
+  // The gate is "does a WHOLE request still fit", because a page that starts is
+  // never cut off: 15 seconds of it may still be ahead.
+  it('starts another page only while a full request still fits before the deadline', async () => {
     let served = 0
-    // The clock is moved by serving a page, so the deadline expires between
-    // pages and never inside one.
     const start = Date.now()
-    vi.spyOn(Date, 'now').mockImplementation(() => start + served * 400)
-    // Only a RECORD page moves the clock — the login is not what the budget is
-    // spent on, and counting it would have made this test measure the wrong call.
+    // Only a record page moves the clock — the login is not what a budget is
+    // spent on, and counting it would make this test measure the wrong call.
+    vi.spyOn(Date, 'now').mockImplementation(() => start + served * 10_000)
     mockFetch([LOGIN_OK, page(1, 4, 101), page(2, 4, 102)], (path) => {
       if (path.endsWith('/v3/lockRecord/list')) served += 1
     })
     const { readUnlockRecords } = await load()
 
-    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 700 })
+    // After page 1: 10s gone, 15s still fits inside 25s. After page 2: 20s gone,
+    // and 20 + 15 > 25, so the third page is never started.
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 25_000 })
 
     expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
     expect(out.truncated).toBe(true)
+    expect(out.pagesRead).toBe(2)
     expect(recordCalls()).toHaveLength(2)
   })
 
-  // R53 — the part that makes the budget a bound rather than a hope: the request
-  // itself is cut to what is left, so one slow page cannot run 15 seconds past a
-  // 300ms budget. What it yields is what was already gathered, marked truncated —
-  // never a rejection that loses the earlier pages.
-  it('cuts the request to the time left, and answers with what it had', async () => {
-    mockFetch([LOGIN_OK, page(1, 4, 101), { hang: true }])
-    const { listUnlockRecords } = await load()
-
-    const began = Date.now()
-    const out = await readUnlockRecords({
-      lockId: LOCK_ID,
-      since: SINCE,
-      deadlineAt: Date.now() + 300,
-    })
-
-    expect(Date.now() - began).toBeLessThan(5_000)
-    expect(out.records.map((r) => r.recordId)).toEqual([101])
-    expect(out.truncated).toBe(true)
-  })
-
-  // R53c — the retry tail is the real exposure: one page can issue login + resend,
-  // so a budget that only gated page STARTS would be three requests wide. Once the
-  // deadline is past the tail collapses, and it surfaces as truncation rather than
-  // the 502 a thrown timeout would become.
-  it('an auth retry past the deadline ends as truncation, not as an error', async () => {
-    let served = 0
+  // A timeout caused by our own budget must not reach the screen as a 502: a
+  // tight budget would turn a healthy sync into an error.
+  it('a timeout past the deadline becomes truncation, not an error', async () => {
     const start = Date.now()
-    vi.spyOn(Date, 'now').mockImplementation(() => start + served * 400)
-    mockFetch(
-      [
-        LOGIN_OK,
-        page(1, 4, 101),
-        { errcode: 10003, errmsg: 'invalid token' },
-        LOGIN_OK,
-        { hang: true },
-      ],
-      (path) => {
-        if (path.endsWith('/v3/lockRecord/list')) served += 1
-      }
-    )
+    vi.spyOn(Date, 'now').mockImplementation(() => start + 60_000)
+    mockFetch([LOGIN_OK, page(1, 4, 101), { timeout: true }])
     const { readUnlockRecords } = await load()
 
-    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 500 })
+    // The deadline is already behind us when the second page times out, so the
+    // cut was ours. (It is reached because the gate uses the clock at entry.)
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 90_000 })
 
-    expect(out.records.map((r) => r.recordId)).toEqual([101])
     expect(out.truncated).toBe(true)
+    expect(out.records.map((r) => r.recordId)).toEqual([101])
+  })
+
+  // The other half of the same rule, and the one that keeps R30 intact: with
+  // budget to spare, a timeout is TTLock failing and must stay an error.
+  it('a timeout with budget left is still an error', async () => {
+    mockFetch([LOGIN_OK, { timeout: true }])
+    const { readUnlockRecords } = await load()
+
+    await expect(
+      readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() + 600_000 })
+    ).rejects.toMatchObject({ errmsg: 'timeout' })
+  })
+
+  // R30 at the sharpest point: once a budget timeout reads as truncation, a total
+  // outage looks exactly like "unknown" — every request fails, the deadline is
+  // past, and nothing was read. Safe for the release (unknown is never "did not
+  // collect"), but it must not vanish from the screen. pagesRead is what tells
+  // the two apart, and the route turns this one back into a warning.
+  it('a total outage truncates with pagesRead 0 — a different animal', async () => {
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + 60_000)
+    mockFetch([LOGIN_OK, { timeout: true }])
+    const { readUnlockRecords } = await load()
+
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 1 })
+
+    expect(out.truncated).toBe(true)
+    expect(out.pagesRead).toBe(0)
+    expect(out.records).toEqual([])
   })
 
   // R38/R54 — the default path does no deadline arithmetic at all, which is also
