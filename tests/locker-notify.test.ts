@@ -328,7 +328,9 @@ describe('notifyLockerCustomer — the two legs', () => {
 
     expect(h.sendEmail).not.toHaveBeenCalled()
     expect(result.email).toStrictEqual({ sent: false, reason: 'no_email', at: expect.any(Number) })
-    // The WhatsApp leg is unaffected — that order still gets its code.
+    // The WhatsApp leg is unaffected — that order still gets its locker message.
+    // (R43: the approved template carries no code; the customer taps «פרטי האיסוף»
+    // and the follow-up message renders the three fields.)
     expect(result.whatsapp.sent).toBe(true)
   })
 

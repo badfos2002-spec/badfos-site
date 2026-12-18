@@ -6,9 +6,11 @@ import { sendLockerReadyWhatsApp, lockerValidUntilText } from '@/lib/manychat'
 //  * A send going out when MANYCHAT_PICKUP_LOCKER_FLOW_NS is not set. That env is
 //    NOT set in production today, so the skip is the live path and it must be
 //    silent, free of API calls, and carry the exact reason the card shows.
-//  * The flow being triggered before (or without) the three custom fields. The
-//    WhatsApp template reads them by name — a flow sent first renders an approved
-//    template with empty variables, which cannot be recalled.
+//  * The flow being triggered before (or without) the three custom fields. Meta
+//    approved the template WITHOUT the code (R43): it carries a «פרטי האיסוף»
+//    reply button, and the follow-up free-form message is what renders the three
+//    fields by name. Fields written after the flow can therefore be read empty the
+//    moment the customer taps, and a message that went out cannot be recalled.
 //  * `locker_valid_until` carrying a date. The user decided (18.12.2026) that the
 //    customer is told a DURATION: «<N> שעות» / «6 שעות (לשימוש אחד)». Only the
 //    admin card shows an exact end time.
