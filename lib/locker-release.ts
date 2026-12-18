@@ -5,6 +5,49 @@ import { deletePasscode, TTLockError } from '@/lib/ttlock'
 import type { LockerPendingDelete, OrderLocker } from '@/lib/types'
 
 /**
+ * TICKET-048A — the gateway tail of a code that is going away: delete it at the
+ * lock, then settle its debt row. **Lifted to module scope, NOT copied:** renew's
+ * step 4 is this same work word for word, and a second hand-written copy is
+ * exactly what R23's structural guarantee cannot survive — two `debtPatch` call
+ * sites and two `failureReason` domains drift apart silently.
+ *
+ * The return is deliberately NEUTRAL, so each caller maps it itself: the release
+ * to `ReleaseOutcome`, renew to its `oldCode`. `pendingUntil` is not computed
+ * here — it is the CALLER's `end`, and only the caller knows whose.
+ *
+ * Does not throw. Every write inside is swallow-guarded, which is what lets R48
+ * detach the whole unit.
+ */
+export type CodeDeletion =
+  /** Gone from the lock. A `reason` here means the delete worked and only our
+   *  own bookkeeping write failed (`cleanup_failed`) — the row stands, no live
+   *  code does (R62). */
+  | { deleted: true; reason?: string }
+  /** Still at the lock. `reason` is REQUIRED, never `undefined` (R20). */
+  | { deleted: false; reason: string }
+
+export async function deleteCodeAndSettleDebt(input: {
+  orderRef: FirebaseFirestore.DocumentReference
+  lockId: number
+  passcodeId: number
+}): Promise<CodeDeletion> {
+  try {
+    await deletePasscode({ lockId: input.lockId, passcodeId: input.passcodeId })
+  } catch (error) {
+    const reason = failureReason(error)
+    await recordAttempt(input.orderRef, input.passcodeId, reason).catch(() => {})
+    return { deleted: false, reason }
+  }
+  if (await clearDebt(input.orderRef, input.passcodeId)) {
+    return { deleted: true }
+  }
+  // The delete really did succeed. The debt that stands is marked with our own
+  // evidence, which is what lets «נסה שוב» clear it without the lock (R29).
+  await recordAttempt(input.orderRef, input.passcodeId, CLEANUP_FAILED).catch(() => {})
+  return { deleted: true, reason: CLEANUP_FAILED }
+}
+
+/**
  * TICKET-046 — the one release path: the admin's «שחרר», the «הושלם» dialog and
  * a detected pickup all come through here.
  *
@@ -26,10 +69,10 @@ import type { LockerPendingDelete, OrderLocker } from '@/lib/types'
  */
 
 /** §4 step 3 — a pure Firestore write, so it is worth retrying inside the call. */
-const CLEANUP_ATTEMPTS = 3
+export const CLEANUP_ATTEMPTS = 3
 
 /** The reason stored on the debt until an attempt has actually failed (§4 step 5). */
-const NOT_YET_TRIED = 'delete_pending'
+export const NOT_YET_TRIED = 'delete_pending'
 
 /**
  * R29 — our OWN record that the code is gone from the lock and only the
@@ -38,7 +81,7 @@ const NOT_YET_TRIED = 'delete_pending'
  * nothing about evidence we wrote ourselves. Without it the owner would wait for
  * the code's `end` on a locker whose code was already deleted.
  */
-const CLEANUP_FAILED = 'cleanup_failed'
+export const CLEANUP_FAILED = 'cleanup_failed'
 
 /**
  * R28 — how many debtors one lock's query reads. Nothing writes to an order when
@@ -119,13 +162,13 @@ function failureReason(error: unknown): string {
   return 'ttlock_delete_failed'
 }
 
-function debtsOf(data: FirebaseFirestore.DocumentData | undefined): LockerPendingDelete[] {
+export function debtsOf(data: FirebaseFirestore.DocumentData | undefined): LockerPendingDelete[] {
   const debts = data?.lockerPendingDeletes
   return Array.isArray(debts) ? (debts as LockerPendingDelete[]) : []
 }
 
 /** The two arrays are always written together, in one patch — R3. */
-function debtPatch(debts: LockerPendingDelete[]): Record<string, unknown> {
+export function debtPatch(debts: LockerPendingDelete[]): Record<string, unknown> {
   return { lockerPendingDeletes: debts, lockerPendingLockIds: debts.map((d) => d.lockId) }
 }
 
@@ -279,24 +322,21 @@ export async function releaseLocker(input: {
     }
   }
 
-  // The gateway tail, unchanged, as one unit — so R48 detaches exactly this much
-  // and nothing more. Every write inside it is already swallow-guarded.
+  // The gateway tail, as one unit — so R48 detaches exactly this much and nothing
+  // more. The unit itself is `deleteCodeAndSettleDebt` at module scope (048A);
+  // what stays here is only the mapping to ReleaseOutcome, unchanged.
   const finishDelete = async (): Promise<ReleaseOutcome> => {
-    try {
-      await deletePasscode({ lockId: released.lockId, passcodeId: released.passcodeId })
-    } catch (error) {
-      const reason = failureReason(error)
-      await recordAttempt(orderRef, released.passcodeId, reason).catch(() => {})
-      return { released: true, codeDeleted: false, reason, pendingUntil: released.end }
-    }
-    if (await clearDebt(orderRef, released.passcodeId)) {
-      return { released: true, codeDeleted: true }
+    const gone = await deleteCodeAndSettleDebt({
+      orderRef,
+      lockId: released.lockId,
+      passcodeId: released.passcodeId,
+    })
+    if (!gone.deleted) {
+      return { released: true, codeDeleted: false, reason: gone.reason, pendingUntil: released.end }
     }
     // §4 step 4 — the delete really did succeed, so there is no pendingUntil: no
-    // live code opens this locker (R15). The debt that stands is marked with our
-    // own evidence, which is what lets «נסה שוב» clear it without the lock (R29).
-    await recordAttempt(orderRef, released.passcodeId, CLEANUP_FAILED).catch(() => {})
-    return { released: true, codeDeleted: true, reason: CLEANUP_FAILED }
+    // live code opens this locker (R15).
+    return { released: true, codeDeleted: true, ...(gone.reason ? { reason: gone.reason } : {}) }
   }
 
   if (input.awaitDelete === false) {
