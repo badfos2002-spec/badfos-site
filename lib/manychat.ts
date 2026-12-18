@@ -311,7 +311,8 @@ export async function sendPickupReadyWhatsApp(
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName, input.consentPhrase)
@@ -493,7 +494,8 @@ export async function sendLockerReadyWhatsApp(
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
     // R27 — לפני כל קריאת API: מה שאין ממנו משך לא נשלח בכלל.
     if (!isUsableLockerWindow(input)) {
@@ -552,7 +554,8 @@ export async function sendLeadNoAnswerWhatsApp(
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName)
@@ -600,7 +603,8 @@ export async function sendRecoveryWhatsApp(input: RecoverySendInput): Promise<Re
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName)
