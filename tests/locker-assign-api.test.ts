@@ -623,6 +623,10 @@ describe('POST /api/admin/ttlock/assign — two assigns for one locker', () => {
     const statuses = [a.status, b.status].sort()
 
     expect(h.createPasscode).toHaveBeenCalledTimes(2)
+    // Both requests really reached a transaction. Implied by the gating above,
+    // and stated outright so the claim is self-documenting: an implementation
+    // that wrote the locker with a plain update() would start no transaction.
+    expect(h.fake.txStarts()).toBe(2)
     expect(statuses).toEqual([200, 409])
 
     const holders = ['o1', 'o2'].filter((id) => h.fake.order(id)?.locker !== undefined)
@@ -722,6 +726,9 @@ describe('GET /api/admin/ttlock/assignments', () => {
       // o4 has no first or last name — the contract allows an empty string
       { lockId: LOCK_B, number: 2, orderId: 'o4', orderNumber: 1004, customerName: '' },
     ])
+    // One Firestore query and nothing else: a stray listLocks() would hang a
+    // 15-second TTLock call off every load of the lockers page.
+    expect(h.listLocks).not.toHaveBeenCalled()
   })
 
   it('never exposes the code or the passcodeId', async () => {
