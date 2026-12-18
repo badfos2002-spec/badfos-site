@@ -318,7 +318,13 @@ export default function AdminLockersPage() {
       // Only what the server says it cleared: an answer that did not clear leaves
       // the line standing, because the code may still open the locker.
       if (body?.cleared === true) {
-        setPendingDeletes((prev) => prev.filter((d) => d.lockId !== debt.lockId))
+        // F3 — (lockId AND orderId). The retry clears ONE order's record for this
+        // lock, so dropping every row on the lock would take another order's row
+        // off the screen while the server still holds it: a row discarded on the
+        // screen's own authority, back on the next reload.
+        setPendingDeletes((prev) =>
+          prev.filter((d) => d.lockId !== debt.lockId || d.orderId !== debt.orderId)
+        )
         setDebtState((prev) => ({ ...prev, [debt.lockId]: {} }))
         return
       }
