@@ -1,5 +1,5 @@
 import { adminDb } from '@/lib/firebase-admin'
-import { listUnlockRecords, type UnlockRecord } from '@/lib/ttlock'
+import { readUnlockRecords, type UnlockRecord } from '@/lib/ttlock'
 import { releaseLocker } from '@/lib/locker-release'
 import type { LockerPendingDelete, OrderLocker } from '@/lib/types'
 
@@ -23,6 +23,12 @@ export type SyncOutcome = {
   released: number
   failed: number
   truncated: boolean
+  /**
+   * R54 — כמה קריאות חזרו **בלי אף עמוד**. אחרי ש-timeout שנגרם מהתקציב מומר
+   * לקטיעה, השבתה מלאה אצל TTLock נראית בדיוק כמו «לא ידוע»: לשחרור זה בטוח,
+   * אבל זה חייב להגיע למסך — ולכן הראוט ממפה את זה ל-`syncWarning`.
+   */
+  unreadable: number
 }
 
 type HolderData = {
@@ -101,7 +107,13 @@ export async function syncLockerPickups(input?: {
 }): Promise<SyncOutcome> {
   const budgetMs = input?.budgetMs ?? SYNC_BUDGET_MS
   const startedAt = Date.now()
-  const out: SyncOutcome = { checked: 0, released: 0, failed: 0, truncated: false }
+  const out: SyncOutcome = {
+    checked: 0,
+    released: 0,
+    failed: 0,
+    truncated: false,
+    unreadable: 0,
+  }
 
   const holders = await adminDb.collection('orders').where('locker.lockId', '>', 0).get()
   const queue = holders.docs
@@ -131,8 +143,19 @@ export async function syncLockerPickups(input?: {
       // נשאר לנצח «הוותיק ביותר», נבחר ראשון בכל ריצה ואוכל את כל התקציב —
       // רעב במקום הוגנות.
       await adminDb.collection('orders').doc(order.id).update({ lockerSyncCheckedAt: Date.now() })
-      const records = await listUnlockRecords({ lockId: locker.lockId, since: locker.assignedAt })
-      const pickup = earliestPickup(records, locker, openableCodes(order.data, locker))
+      // R54 — הדדליין שיורד הוא של הסריקה עצמה: עמוד נוסף מתחיל רק אם בקשה
+      // שלמה עוד נכנסת לפניו. עמוד ראשון תמיד נקרא, וזאת החלטה של הלולאה.
+      const read = await readUnlockRecords({
+        lockId: locker.lockId,
+        since: locker.assignedAt,
+        deadlineAt: startedAt + budgetMs,
+      })
+      // קריאה שחזרה בלי אף עמוד היא השבתה שלובשת מסכה של «לא ידוע».
+      if (read.truncated && read.pagesRead === 0) out.unreadable += 1
+      const pickup = earliestPickup(read.records, locker, openableCodes(order.data, locker))
+      // «אין התאמה + קטוע» = **לא ידוע**, לעולם לא «הלקוח לא אסף»: הרשומות שנקראו
+      // הן תת-קבוצה שרירותית (R2 קיים כי אין סדר מיון מתועד). הלוקר נשאר מוחזק,
+      // החותמת כבר נכתבה, והריצה הבאה תמצא אותו ראשון.
       if (!pickup) continue
       await releaseLocker({
         orderId: order.id,
