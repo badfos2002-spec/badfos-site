@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
-import { retryPendingDelete } from '@/lib/locker-release'
+import { clearExpiredDebts, retryPendingDelete } from '@/lib/locker-release'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -67,6 +67,13 @@ export async function POST(request: NextRequest) {
     if (!snap.exists) {
       return NextResponse.json({ error: 'order_not_found' }, { status: 404 })
     }
+
+    // R28 — one of the two events that prune lapsed debts (assign is the other).
+    // It sweeps every debtor on this lock, not just this order: lapsed debts on
+    // other orders are what would eventually fill the query's cap and hide the
+    // blocking one. A pruning failure changes no decision, so it is not awaited
+    // for its result.
+    await clearExpiredDebts(lockId)
 
     return NextResponse.json(await retryPendingDelete({ orderId, lockId }))
   } catch (error) {
