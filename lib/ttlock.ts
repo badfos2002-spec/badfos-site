@@ -131,17 +131,9 @@ async function readJson(res: Response): Promise<RawResponse> {
  * runtime reports as AbortError or TimeoutError — becomes a TTLockError the routes
  * turn into a 502 and the page shows in Hebrew. Nothing from the failure is logged.
  */
-async function timedFetch(
-  url: string,
-  init: RequestInit,
-  // R53 — a READ may be cut to the time its caller has left; the default is
-  // today's full budget, so every existing call is unchanged. Never passed by a
-  // write: a shortened createPasscode could be cancelled after the lock server
-  // already made the code, leaving a live passcode nobody recorded.
-  timeoutMs: number = REQUEST_TIMEOUT_MS
-): Promise<Response> {
+async function timedFetch(url: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
   } catch (error) {
     const name = (error as { name?: string } | null)?.name
     if (name === 'AbortError' || name === 'TimeoutError') {
@@ -227,8 +219,7 @@ async function send(
   path: string,
   params: Record<string, string | number>,
   method: 'GET' | 'POST',
-  accessToken: string,
-  timeoutMs?: number
+  accessToken: string
 ): Promise<RawResponse> {
   const form = new URLSearchParams({
     clientId: cfg.clientId,
@@ -239,63 +230,31 @@ async function send(
   const url = `${cfg.apiBase}${path}`
   const res =
     method === 'GET'
-      ? await timedFetch(`${url}?${form.toString()}`, { method: 'GET' }, timeoutMs)
-      : await timedFetch(
-          url,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: form,
-          },
-          timeoutMs
-        )
+      ? await timedFetch(`${url}?${form.toString()}`, { method: 'GET' })
+      : await timedFetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form,
+        })
   return await readJson(res)
 }
 
 async function callV3(
   path: string,
   params: Record<string, string | number>,
-  method: 'GET' | 'POST',
-  timeoutMs?: number
+  method: 'GET' | 'POST'
 ): Promise<Record<string, unknown>> {
   const cfg = readConfig()
-  const raw = await send(cfg, path, params, method, await accessTokenFor(cfg), timeoutMs)
+  const raw = await send(cfg, path, params, method, await accessTokenFor(cfg))
 
   // An expired or revoked token: a full password re-login, once, then retry once.
   if (AUTH_ERRCODES.has(Number(raw.body?.errcode ?? 0))) {
     cached = null
-    return unwrap(await send(cfg, path, params, method, await login(cfg), timeoutMs))
+    return unwrap(await send(cfg, path, params, method, await login(cfg)))
   }
   return unwrap(raw)
 }
 
-/**
- * R53b — every WRITE goes through here, and this function takes no timeout and
- * passes none. Shortening a write would mean changing this signature, not
- * passing one more argument, which is the whole point:
- *
- *   cancelling a createPasscode after the lock server already made the code
- *   leaves a live passcode nobody recorded — a code on a locker we believe is
- *   empty, which is the exact failure TICKET-046 exists to prevent.
- *
- * If you came here to make a write fit inside a request budget: skip the
- * optional work instead. Never hurry the code.
- */
-async function postV3(
-  path: string,
-  params: Record<string, string | number>
-): Promise<Record<string, unknown>> {
-  return await callV3(path, params, 'POST')
-}
-
-/** A READ, which may be cut short to the time its caller has left (R53). */
-async function getV3(
-  path: string,
-  params: Record<string, string | number>,
-  timeoutMs?: number
-): Promise<Record<string, unknown>> {
-  return await callV3(path, params, 'GET', timeoutMs)
-}
 
 export async function listLocks(): Promise<LockSummary[]> {
   const body = await callV3('/v3/lock/list', { pageNo: 1, pageSize: 100 }, 'GET')
@@ -345,7 +304,7 @@ export async function createPasscode({
     params.keyboardPwdName = name
   }
 
-  const body = await postV3('/v3/keyboardPwd/get', params)
+  const body = await callV3('/v3/keyboardPwd/get', params, 'POST')
   // An errcode-0 answer without a usable code is a failure, not a code: it used to
   // return { id: NaN, code: '' } and the page printed an empty box with a window.
   // Blank counts as empty — a space is not a digit — but nothing beyond that is
@@ -375,11 +334,11 @@ export async function deletePasscode({
   // "App via Bluetooth" — "delete via Bluetooth first" — which for a gateway lock
   // answers errcode 0 and deletes nothing. 2 is "callable directly for a WiFi lock
   // or a lock connected to a gateway", which is what ours is.
-  const body = await postV3('/v3/keyboardPwd/delete', {
-    lockId,
-    keyboardPwdId: passcodeId,
-    deleteType: 2,
-  })
+  const body = await callV3(
+    '/v3/keyboardPwd/delete',
+    { lockId, keyboardPwdId: passcodeId, deleteType: 2 },
+    'POST'
+  )
   // R21 — an errcode-0 answer is the whole success signal the doc defines, so the
   // envelope has to actually be there. `unwrap` reads a missing errcode as 0
   // (Number(body?.errcode ?? 0)), which would make an intermediary's page or a
@@ -453,26 +412,22 @@ function normaliseRecord(raw: Record<string, unknown>): UnlockRecord[] {
   ]
 }
 
-/** TICKET-046 — כל פתיחות-הקוד של המנעול מאז `since` (ms). זורק TTLockError. */
-export async function listUnlockRecords(input: {
-  lockId: number
-  since: number
-}): Promise<UnlockRecord[]>
 /**
- * TICKET-046C / R51–R53 — אותה קריאה עם תקציב: `deadlineAt` (חותמת מוחלטת ב-ms)
- * עוצר את מעבר העמודים, וגוזר את ה-timeout של כל בקשה נוספת מהזמן שנותר. הצורה
- * המוחזרת נושאת גם את `truncated`, כי סריקה שנעצרה מוקדם נראית אחרת בדיוק כמו
- * «אף אחד לא אסף» — וזה המקום היחיד שבו שתיקה נקראת כעובדה (R30/R52).
+ * TICKET-046C / R52–R54 — לולאת העמודים היחידה. `deadlineAt` (חותמת מוחלטת ב-ms)
+ * נאכף **כאן בלבד**, בשתי דרכים: עמוד נוסף מתחיל רק אם בקשה שלמה עוד נכנסת לפני
+ * הדדליין, ו-timeout שהדדליין שלנו גרם לו מומר לקטיעה. אין שום קיצוץ של בקשה:
+ * `timedFetch` הוא המקום היחיד שקובע timeout, ו-retry האימות יושב בתוך `callV3`,
+ * ולכן קיצוץ היה בהכרח נגיעה בליבת הפיילוט (R22/R53c).
  *
- * שתי הצורות מכוונות: בלי `deadlineAt` מוחזר בדיוק המערך של היום, כי החוזה הזה
- * כבר מוזג ונבדק ב-tests/ttlock-locker-api.test.ts.
+ * המחיר, בכתב: זנב 45 השניות בתוך עמוד בודד (רענון → login → שליחה) אינו נקטע.
+ * הוא חסום בכך שעוצרים **אחריו**, לא בכך שהוא נקטע.
+ *
+ * `truncated` פירושו **לא ידוע**: תת-קבוצה שרירותית של הרשומות, לא «האחרונות»,
+ * כי שום עמוד תיעוד לא קובע סדר מיון (ולכן R2 קיים מלכתחילה). קורא שמתרגם
+ * «אין התאמה + truncated» ל«הלקוח לא אסף» ישתיק את השחרור האוטומטי בדיוק במקרה
+ * הלוקר העמוס שבשבילו R2 נכתב.
  */
-export async function listUnlockRecords(input: {
-  lockId: number
-  since: number
-  deadlineAt: number
-}): Promise<{ records: UnlockRecord[]; truncated: boolean }>
-export async function listUnlockRecords({
+async function walkUnlockRecords({
   lockId,
   since,
   deadlineAt,
@@ -480,40 +435,41 @@ export async function listUnlockRecords({
   lockId: number
   since: number
   deadlineAt?: number
-}): Promise<UnlockRecord[] | { records: UnlockRecord[]; truncated: boolean }> {
+}): Promise<{ records: UnlockRecord[]; truncated: boolean; pagesRead: number }> {
   const records: UnlockRecord[] = []
   let pageNo = 1
+  let pagesRead = 0
   let truncated = false
   for (;;) {
-    const remaining = deadlineAt === undefined ? undefined : deadlineAt - Date.now()
-    // The first page always runs, and with the full timeout: a call that read
-    // nothing would answer exactly like "no records".
-    if (pageNo > 1 && remaining !== undefined && remaining <= 0) {
+    // The first page always runs: a call that read nothing would answer exactly
+    // like "no records". Whether to skip the work altogether is the route's
+    // decision, not this function's. For every page after it the question is
+    // whether a WHOLE request still fits — a page that has started is never cut
+    // off, so up to REQUEST_TIMEOUT_MS of it may still be ahead.
+    if (pageNo > 1 && deadlineAt !== undefined && Date.now() + REQUEST_TIMEOUT_MS > deadlineAt) {
       truncated = true
       break
     }
-    const timeoutMs =
-      pageNo === 1 || remaining === undefined
-        ? undefined
-        : Math.min(remaining, REQUEST_TIMEOUT_MS)
     let body: Record<string, unknown>
     try {
-      body = await getV3(
-      '/v3/lockRecord/list',
-      // startDate in ms — the page says "timestamp in millisecond". endDate is
-      // optional and deliberately not sent: an upper bound buys nothing and a
-      // clock skew could hide the very record we came for. recordType narrows
-      // server-side only; this function does not filter (§2).
+      body = await callV3(
+        '/v3/lockRecord/list',
+        // startDate in ms — the page says "timestamp in millisecond". endDate is
+        // optional and deliberately not sent: an upper bound buys nothing and a
+        // clock skew could hide the very record we came for. recordType narrows
+        // server-side only; this function does not filter (§2).
         { lockId, startDate: since, recordType: 4, pageNo, pageSize: 200 },
-        timeoutMs
+        'GET'
       )
     } catch (error) {
-      // Our own deadline cut this page short. What was already gathered is
-      // returned, marked truncated — throwing here would lose the earlier pages
-      // and turn a partial read into a total failure.
-      const ours =
+      // R53c — a timeout our own budget caused is TRUNCATION, not an error: a
+      // tight budget must not turn a healthy sync into a 502. The test is local
+      // and needs no plumbing — if the deadline has passed, the wait was ours.
+      // With budget to spare it stays an error, because then it is TTLock failing
+      // and silence there would be the very thing R30 forbids.
+      const timedOut =
         error instanceof TTLockError && error.errcode === 0 && error.errmsg === 'timeout'
-      if (timeoutMs !== undefined && ours) {
+      if (timedOut && deadlineAt !== undefined && Date.now() >= deadlineAt) {
         truncated = true
         break
       }
@@ -526,15 +482,46 @@ export async function listUnlockRecords({
       throw new TTLockError(0, 'malformed_records_response')
     }
     records.push(...(body.list as Record<string, unknown>[]).flatMap(normaliseRecord))
+    pagesRead += 1
     const pages = finiteNumber(body.pages) ?? 1
+    // Finished first, deadline second: a budget that ran out after the last page
+    // truncated nothing.
     if (pageNo >= pages) break
-    // The cap was silent before this ticket; now it is visible to a caller that
-    // asked for a budget, and unchanged for every caller that did not.
     if (pageNo >= MAX_RECORD_PAGES) {
       truncated = true
       break
     }
     pageNo += 1
   }
-  return deadlineAt === undefined ? records : { records, truncated }
+  return { records, truncated, pagesRead }
+}
+
+/**
+ * TICKET-046 — כל פתיחות-הקוד של המנעול מאז `since` (ms). זורק TTLockError.
+ *
+ * R54 — עטיפה דקה שנשארת בדיוק מה שהייתה: מערך חשוף, בלי שעון ובלי תקציב.
+ */
+export async function listUnlockRecords(input: {
+  lockId: number
+  since: number
+}): Promise<UnlockRecord[]> {
+  return (await walkUnlockRecords(input)).records
+}
+
+/**
+ * TICKET-046C — אותה קריאה כשלקורא יש תקציב (R54). מחזיר גם את `truncated`, כי
+ * סריקה שנעצרה מוקדם נראית אחרת בדיוק כמו «אף אחד לא אסף», וזה המקום היחיד שבו
+ * שתיקה נקראת כעובדה (R30/R52).
+ *
+ * `pagesRead` מפריד שתי חיות שאחרי ההמרה נראות זהות: קטיעה אחרי שלושה עמודים היא
+ * קריאה חלקית, וקטיעה אחרי **אפס** היא השבתה מלאה אצל TTLock. לשחרור האוטומטי
+ * שתיהן «לא ידוע» וזה בטוח, אבל השנייה חייבת להגיע למסך — ולכן הראוט ממפה אותה
+ * ל-`syncWarning`.
+ */
+export async function readUnlockRecords(input: {
+  lockId: number
+  since: number
+  deadlineAt: number
+}): Promise<{ records: UnlockRecord[]; truncated: boolean; pagesRead: number }> {
+  return await walkUnlockRecords(input)
 }
