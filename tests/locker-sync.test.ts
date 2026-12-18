@@ -52,6 +52,8 @@ const CODE_ZERO = '04418730'
 const OLD_CODE = '27700155'
 
 let calls: Array<{ url: string; method: string; params: URLSearchParams }>
+/** Moved by fixtures that model a call which took real time. */
+let clockOffset = 0
 let fake: ReturnType<typeof createFakeOrdersDb>
 let savedEnv: NodeJS.ProcessEnv
 
@@ -59,7 +61,9 @@ function body(init: RequestInit) {
   return new URLSearchParams(String(init.body))
 }
 
-function mockFetch(queue: Array<Record<string, unknown> | { reject: unknown }>) {
+function mockFetch(
+  queue: Array<(Record<string, unknown> | { reject: unknown }) & { advanceMs?: number }>
+) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
     const next = queue.shift()
     if (!next) throw new Error(`unexpected extra fetch to ${url}`)
@@ -69,6 +73,9 @@ function mockFetch(queue: Array<Record<string, unknown> | { reject: unknown }>) 
       method: (init?.method ?? 'GET').toUpperCase(),
       params: init?.body ? body(init) : u.searchParams,
     })
+    // A fixture may model a call that took real time; the sweep's deadline is
+    // read from the clock, so this is how a request outlives its budget.
+    if (next.advanceMs) clockOffset += next.advanceMs
     if ('reject' in next) throw next.reject
     return new Response(JSON.stringify(next), { status: 200 })
   })
@@ -138,6 +145,7 @@ beforeEach(() => {
   savedEnv = { ...process.env }
   Object.assign(process.env, ENV)
   calls = []
+  clockOffset = 0
   fake = createFakeOrdersDb({ orders: { o1: holder() } })
   h.db = fake.db
 })
@@ -285,6 +293,69 @@ describe('syncLockerPickups — what counts as a pickup', () => {
 
     expect(await syncLockerPickups()).toMatchObject({ released: 1 })
     expect(fake.order('o1')?.pickedUpAt).toBe(PICKED_AT)
+  })
+
+  // R54 — the sweep's own deadline reaches the page walk: with less left than one
+  // whole request, the first page is still read (that choice belongs to the walk)
+  // and no second page is ever started. The deadline handed down is the sweep's
+  // own, not a second budget invented here.
+  it('hands its own deadline down, so a second page is not started', async () => {
+    const nine = (pageNo: number) =>
+      page([record({ recordId: 800 + pageNo, keyboardPwd: '90000000' })], { pageNo, pages: 9 })
+    mockFetch([LOGIN_OK, nine(1), nine(2)])
+    const { syncLockerPickups } = await load()
+
+    // 5s left, and a whole request needs 15s: page 1 runs, page 2 cannot.
+    const out = await syncLockerPickups({ budgetMs: 5_000 })
+
+    expect(calls.filter((c) => c.url.endsWith('/v3/lockRecord/list'))).toHaveLength(1)
+    expect(out.checked).toBe(1)
+    expect(out.released).toBe(0)
+  })
+
+  // R54, the rule that matters more than any number here: "no match + truncated"
+  // is UNKNOWN, never "the customer did not collect". The records kept are an
+  // arbitrary subset — no documented page fixes a sort order, which is why R2
+  // exists — so a truncated walk that found nothing must leave the locker held,
+  // write the stamp anyway (R25), and let the next run find it.
+  it('a truncated walk with no match means unknown: still held, still stamped, first in line next time', async () => {
+    const noise = (pageNo: number) =>
+      page([record({ recordId: 700 + pageNo, keyboardPwd: '90000000' })], { pageNo, pages: 9 })
+    mockFetch([LOGIN_OK, noise(1), noise(2), noise(3), noise(4), noise(5)])
+    const { syncLockerPickups } = await load()
+
+    const out = await syncLockerPickups()
+
+    expect(out).toMatchObject({ checked: 1, released: 0, failed: 0, unreadable: 0 })
+    expect(fake.order('o1')?.locker).toMatchObject({ lockId: LOCK_A, code: CODE_A })
+    expect(fake.order('o1')?.pickedUpAt).toBeUndefined()
+    // The stamp is written even though nothing was concluded: without it a lock
+    // that never answers stays "oldest" for ever and starves the rest (R25).
+    expect(fake.order('o1')?.lockerSyncCheckedAt).toBeGreaterThan(0)
+  })
+
+  // R30 at its sharpest: once a budget timeout reads as truncation, a total TTLock
+  // outage wears the same mask as "unknown" — every request fails, nothing was
+  // read. Safe for the release, but it must not vanish from the screen, so zero
+  // pages read is counted and the route turns it back into a warning.
+  it('counts a read that returned zero pages as unreadable', async () => {
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + clockOffset)
+    // The request itself outlives the budget and then times out: by the time it
+    // fails, the wait was ours, so it is truncation — with nothing read at all.
+    mockFetch([
+      LOGIN_OK,
+      { reject: Object.assign(new Error('aborted'), { name: 'TimeoutError' }), advanceMs: 20_000 },
+    ])
+    const { syncLockerPickups } = await load()
+
+    const out = await syncLockerPickups({ budgetMs: 5_000 })
+
+    expect(out.unreadable).toBe(1)
+    expect(out.released).toBe(0)
+    // Not an exception: a swallowed error would have been counted as failed, and
+    // the two are different animals.
+    expect(fake.order('o1')?.locker).toMatchObject({ lockId: LOCK_A })
   })
 
   // R51 part 2 — the safety direction of a truncated page walk, asserted and not
