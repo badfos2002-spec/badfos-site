@@ -37,7 +37,7 @@ let savedEnv: NodeJS.ProcessEnv
 
 type Reply = Record<string, unknown> | { hang: true }
 
-function mockFetch(queue: Reply[], onServed?: () => void) {
+function mockFetch(queue: Reply[], onServed?: (path: string) => void) {
   const fn = vi.fn(async (url: string, init?: RequestInit) => {
     const next = queue.shift()
     if (!next) throw new Error(`unexpected extra fetch to ${url}`)
@@ -55,7 +55,7 @@ function mockFetch(queue: Reply[], onServed?: () => void) {
         )
       })
     }
-    onServed?.()
+    onServed?.(u.origin + u.pathname)
     return new Response(JSON.stringify(next), { status: 200 })
   })
   vi.stubGlobal('fetch', fn)
@@ -165,8 +165,10 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
     // pages and never inside one.
     const start = Date.now()
     vi.spyOn(Date, 'now').mockImplementation(() => start + served * 400)
-    mockFetch([LOGIN_OK, page(1, 4, 101), page(2, 4, 102)], () => {
-      served += 1
+    // Only a RECORD page moves the clock — the login is not what the budget is
+    // spent on, and counting it would have made this test measure the wrong call.
+    mockFetch([LOGIN_OK, page(1, 4, 101), page(2, 4, 102)], (path) => {
+      if (path.endsWith('/v3/lockRecord/list')) served += 1
     })
     const { listUnlockRecords } = await load()
 
