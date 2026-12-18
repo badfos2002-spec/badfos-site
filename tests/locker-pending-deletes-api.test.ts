@@ -81,6 +81,59 @@ beforeEach(() => {
     .mockResolvedValue({ checked: 0, released: 0, failed: 0, partial: 0, unreadable: 0 })
 })
 
+/** Make the debt read throw, with a message of our choosing. */
+function debtReadThrows(message: string) {
+  const real = h.fake.db.collection.bind(h.fake.db)
+  h.fake.db.collection = ((name: string) => {
+    const col = real(name)
+    return {
+      ...col,
+      where: (field: string, op: string, value: unknown) => {
+        if (field === 'lockerPendingLockIds') throw new Error(message)
+        return col.where(field, op, value)
+      },
+    }
+  }) as typeof h.fake.db.collection
+}
+
+describe('GET assignments — what reaches the log when it breaks (R34)', () => {
+  // A thrown message is not ours: TTLock and Firestore write it, and it can carry
+  // document data or a code. Nothing in the language stops `error.message` being
+  // added to a console.error during a late-night debug, so these two cases are the
+  // only thing standing between that edit and a code in the server log.
+  // R34 — the code below is synthetic, and it is here precisely BECAUSE it must
+  // never appear in the asserted output.
+  const FORGED = 'TTLock 0 records, passcode 14418730 for lock 532323'
+
+  it('logs the error NAME only when the debt read throws, and still fails closed', async () => {
+    h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
+    debtReadThrows(FORGED)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await assignments(req(String(LOCK_A)))
+
+    // A 200 without `pendingDeletes` would be the worst answer available: the screen
+    // would draw a locker with no warning on it and look exactly like a healthy one.
+    expect(res.status).toBe(500)
+    const logged = spy.mock.calls.flat().join(' ')
+    expect(logged).not.toContain('14418730')
+    expect(logged).toContain('Error')
+    spy.mockRestore()
+  })
+
+  it('logs the error NAME only when the sweep throws, and answers from storage', async () => {
+    h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
+    h.syncLockerPickups.mockRejectedValue(new Error(FORGED))
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const body = await (await assignments(req(String(LOCK_A)))).json()
+
+    expect(body.syncWarning).toBe('sync_failed')
+    expect(spy.mock.calls.flat().join(' ')).not.toContain('14418730')
+    spy.mockRestore()
+  })
+})
+
 describe('GET assignments — pendingDeletes, the producer the screen reads', () => {
   it('answers the debt for a lock that was asked about', async () => {
     h.fake = createFakeOrdersDb({ orders: { o1: debtor(LOCK_A) } })
