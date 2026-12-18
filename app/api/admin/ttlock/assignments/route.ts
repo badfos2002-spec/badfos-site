@@ -53,7 +53,13 @@ export async function GET(request: NextRequest) {
     // ticket (R35), so nothing here invents text.
     let syncWarning: string | undefined
     try {
-      await syncLockerPickups({ budgetMs: SWEEP_BUDGET_MS })
+      const swept = await syncLockerPickups({ budgetMs: SWEEP_BUDGET_MS })
+      // R54/R30 — truncation on its own is the ordinary busy day and says nothing.
+      // A read that came back with ZERO pages is the other animal: after a budget
+      // timeout reads as truncation, a total TTLock outage looks exactly like
+      // "nothing to report". Safe for the release — unknown is never "did not
+      // collect" — but it must not be silent on the screen.
+      if (swept.unreadable > 0) syncWarning = 'sync_failed'
     } catch (error) {
       // Only the error's name — a TTLock or Firestore message can carry data.
       console.error(
