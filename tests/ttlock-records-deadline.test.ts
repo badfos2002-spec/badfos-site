@@ -1,0 +1,205 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+// TICKET-046C / R51–R53 — the records reader gets an optional deadline, and a
+// walk that stopped early must SAY so.
+//
+// Two shapes, chosen by the parameter (R53), and designed around the trap rather
+// than discovered in a red: tests/ttlock-locker-api.test.ts asserts
+// `expect(await listUnlockRecords(...)).toEqual([…])`, so the bare array is part
+// of the merged contract and may not change — that file is TICKET-046A's and is
+// not edited here. Without `deadlineAt` the answer is byte-for-byte today's
+// array; with it, the pair that carries the truncation.
+//
+// R52 — truncation must be visible: a walk that stopped early otherwise looks
+// exactly like "nobody has collected the parcel yet", which is the one place
+// where silence is read as a fact (R30).
+//
+// R53 — the deadline shortens the REQUEST too (min(remaining, 15s)), which is
+// what turns the budget into a real bound. That is allowed for this read only: a
+// shortened createPasscode could be cancelled after the lock server already made
+// the code, leaving a live passcode nobody recorded.
+
+const ENV = {
+  TTLOCK_CLIENT_ID: 'cid-123',
+  TTLOCK_CLIENT_SECRET: 'super-secret-value',
+  TTLOCK_USERNAME: 'badfos2002@gmail.com',
+  TTLOCK_PASSWORD: 'PlainAppPassword!42',
+}
+const LOGIN_OK = { access_token: 'tok-1', refresh_token: 'ref-1', expires_in: 7776000 }
+
+const LOCK_ID = 532_323
+const NOW = Date.now()
+const SINCE = NOW - 2 * 3_600_000
+
+let calls: Array<{ url: string; params: URLSearchParams }>
+let savedEnv: NodeJS.ProcessEnv
+
+type Reply = Record<string, unknown> | { hang: true }
+
+function mockFetch(queue: Reply[], onServed?: () => void) {
+  const fn = vi.fn(async (url: string, init?: RequestInit) => {
+    const next = queue.shift()
+    if (!next) throw new Error(`unexpected extra fetch to ${url}`)
+    const u = new URL(String(url))
+    calls.push({
+      url: u.origin + u.pathname,
+      params: init?.body ? new URLSearchParams(String(init.body)) : u.searchParams,
+    })
+    if (next && 'hang' in next) {
+      // Honours the abort signal, which is the whole point of the shortened
+      // timeout: a request that nobody cancels would just sit there.
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))
+        )
+      })
+    }
+    onServed?.()
+    return new Response(JSON.stringify(next), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fn)
+  return fn
+}
+
+function record(recordId: number) {
+  return {
+    recordId,
+    lockId: LOCK_ID,
+    recordTypeFromLock: 7,
+    recordType: 4,
+    success: 1,
+    username: 'badfos2002@gmail.com',
+    keyboardPwd: '14418730',
+    lockDate: NOW - 3_600_000,
+    serverDate: NOW - 3_599_000,
+  }
+}
+
+const page = (pageNo: number, pages: number, recordId: number) => ({
+  list: [record(recordId)],
+  pageNo,
+  pageSize: 200,
+  pages,
+  total: pages,
+})
+
+async function load() {
+  vi.resetModules()
+  return await import('@/lib/ttlock')
+}
+
+const recordCalls = () => calls.filter((c) => c.url.endsWith('/v3/lockRecord/list'))
+
+beforeEach(() => {
+  savedEnv = { ...process.env }
+  Object.assign(process.env, ENV)
+  calls = []
+})
+
+afterEach(() => {
+  process.env = savedEnv
+  vi.unstubAllGlobals()
+})
+
+describe('listUnlockRecords — no deadline: today, bit for bit', () => {
+  it('returns a bare array and walks every page', async () => {
+    mockFetch([LOGIN_OK, page(1, 2, 101), page(2, 2, 102)])
+    const { listUnlockRecords } = await load()
+
+    const records = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE })
+
+    expect(Array.isArray(records)).toBe(true)
+    expect(records.map((r) => r.recordId)).toEqual([101, 102])
+    // No extra own keys: a pair returned here would break 046A's suite.
+    expect(Object.keys(records)).toEqual(['0', '1'])
+  })
+})
+
+describe('listUnlockRecords — with a deadline: the pair that carries truncation', () => {
+  it('truncated: false when the whole set was read in time', async () => {
+    mockFetch([LOGIN_OK, page(1, 2, 101), page(2, 2, 102)])
+    const { listUnlockRecords } = await load()
+
+    const out = await listUnlockRecords({
+      lockId: LOCK_ID,
+      since: SINCE,
+      deadlineAt: Date.now() + 60_000,
+    })
+
+    expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
+    expect(out.truncated).toBe(false)
+  })
+
+  it('truncated: true when the page cap stopped it short of what the server reports', async () => {
+    mockFetch([LOGIN_OK, ...Array.from({ length: 5 }, (_, i) => page(i + 1, 9, 100 + i))])
+    const { listUnlockRecords, MAX_RECORD_PAGES } = await load()
+
+    const out = await listUnlockRecords({
+      lockId: LOCK_ID,
+      since: SINCE,
+      deadlineAt: Date.now() + 60_000,
+    })
+
+    expect(MAX_RECORD_PAGES).toBe(5)
+    expect(recordCalls()).toHaveLength(5)
+    expect(out.truncated).toBe(true)
+  })
+
+  // The first page is always fetched: a caller with no budget left would
+  // otherwise get an empty answer indistinguishable from "no records".
+  it('still reads the first page when the deadline is already past, and reports truncation', async () => {
+    mockFetch([LOGIN_OK, page(1, 3, 101)])
+    const { listUnlockRecords } = await load()
+
+    const out = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() - 1 })
+
+    expect(out.records.map((r) => r.recordId)).toEqual([101])
+    expect(out.truncated).toBe(true)
+    expect(recordCalls()).toHaveLength(1)
+  })
+
+  it('stops between pages once the deadline passes mid-walk', async () => {
+    let served = 0
+    // The clock is moved by serving a page, so the deadline expires between
+    // pages and never inside one.
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + served * 400)
+    mockFetch([LOGIN_OK, page(1, 4, 101), page(2, 4, 102)], () => {
+      served += 1
+    })
+    const { listUnlockRecords } = await load()
+
+    const out = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 700 })
+
+    expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
+    expect(out.truncated).toBe(true)
+    expect(recordCalls()).toHaveLength(2)
+  })
+
+  // R53 — the part that makes the budget a bound rather than a hope: the request
+  // itself is cut to what is left, so one slow page cannot run 15 seconds past a
+  // 300ms budget. What it yields is what was already gathered, marked truncated —
+  // never a rejection that loses the earlier pages.
+  it('cuts the request to the time left, and answers with what it had', async () => {
+    mockFetch([LOGIN_OK, page(1, 4, 101), { hang: true }])
+    const { listUnlockRecords } = await load()
+
+    const began = Date.now()
+    const out = await listUnlockRecords({
+      lockId: LOCK_ID,
+      since: SINCE,
+      deadlineAt: Date.now() + 300,
+    })
+
+    expect(Date.now() - began).toBeLessThan(5_000)
+    expect(out.records.map((r) => r.recordId)).toEqual([101])
+    expect(out.truncated).toBe(true)
+  })
+
+  it('exports the two constants a caller needs to size its own budget (R52)', async () => {
+    const { REQUEST_TIMEOUT_MS, MAX_RECORD_PAGES } = await load()
+    expect(REQUEST_TIMEOUT_MS).toBe(15_000)
+    expect(MAX_RECORD_PAGES).toBe(5)
+  })
+})
