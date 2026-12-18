@@ -15,10 +15,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // exactly like "nobody has collected the parcel yet", which is the one place
 // where silence is read as a fact (R30).
 //
-// R53 — the deadline shortens the REQUEST too (min(remaining, 15s)), which is
-// what turns the budget into a real bound. That is allowed for this read only: a
-// shortened createPasscode could be cancelled after the lock server already made
-// the code, leaving a live passcode nobody recorded.
+// R53c — the unit of account is one callV3, not one fetch: an auth errcode makes
+// a single page issue login + resend, so `remaining` is recomputed at EVERY fetch
+// and the retry tail collapses once the deadline is past. A timeout our own
+// budget caused surfaces as TRUNCATION, never as an error — otherwise a tight
+// budget turns a healthy sync into a 502. The discriminator is local: deadline
+// already past → truncation; not past → a real TTLockError.
+//
+// R53b — shortening is for reads only. Writes go through a helper that takes no
+// timeout at all, so hurrying createPasscode needs a signature change.
 
 const ENV = {
   TTLOCK_CLIENT_ID: 'cid-123',
@@ -116,12 +121,12 @@ describe('listUnlockRecords — no deadline: today, bit for bit', () => {
   })
 })
 
-describe('listUnlockRecords — with a deadline: the pair that carries truncation', () => {
+describe('readUnlockRecords — the sibling that carries a budget', () => {
   it('truncated: false when the whole set was read in time', async () => {
     mockFetch([LOGIN_OK, page(1, 2, 101), page(2, 2, 102)])
-    const { listUnlockRecords } = await load()
+    const { readUnlockRecords } = await load()
 
-    const out = await listUnlockRecords({
+    const out = await readUnlockRecords({
       lockId: LOCK_ID,
       since: SINCE,
       deadlineAt: Date.now() + 60_000,
@@ -133,9 +138,9 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
 
   it('truncated: true when the page cap stopped it short of what the server reports', async () => {
     mockFetch([LOGIN_OK, ...Array.from({ length: 5 }, (_, i) => page(i + 1, 9, 100 + i))])
-    const { listUnlockRecords, MAX_RECORD_PAGES } = await load()
+    const { readUnlockRecords, MAX_RECORD_PAGES } = await load()
 
-    const out = await listUnlockRecords({
+    const out = await readUnlockRecords({
       lockId: LOCK_ID,
       since: SINCE,
       deadlineAt: Date.now() + 60_000,
@@ -150,9 +155,9 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
   // otherwise get an empty answer indistinguishable from "no records".
   it('still reads the first page when the deadline is already past, and reports truncation', async () => {
     mockFetch([LOGIN_OK, page(1, 3, 101)])
-    const { listUnlockRecords } = await load()
+    const { readUnlockRecords } = await load()
 
-    const out = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() - 1 })
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() - 1 })
 
     expect(out.records.map((r) => r.recordId)).toEqual([101])
     expect(out.truncated).toBe(true)
@@ -170,9 +175,9 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
     mockFetch([LOGIN_OK, page(1, 4, 101), page(2, 4, 102)], (path) => {
       if (path.endsWith('/v3/lockRecord/list')) served += 1
     })
-    const { listUnlockRecords } = await load()
+    const { readUnlockRecords } = await load()
 
-    const out = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 700 })
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 700 })
 
     expect(out.records.map((r) => r.recordId)).toEqual([101, 102])
     expect(out.truncated).toBe(true)
@@ -188,7 +193,7 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
     const { listUnlockRecords } = await load()
 
     const began = Date.now()
-    const out = await listUnlockRecords({
+    const out = await readUnlockRecords({
       lockId: LOCK_ID,
       since: SINCE,
       deadlineAt: Date.now() + 300,
@@ -197,6 +202,47 @@ describe('listUnlockRecords — with a deadline: the pair that carries truncatio
     expect(Date.now() - began).toBeLessThan(5_000)
     expect(out.records.map((r) => r.recordId)).toEqual([101])
     expect(out.truncated).toBe(true)
+  })
+
+  // R53c — the retry tail is the real exposure: one page can issue login + resend,
+  // so a budget that only gated page STARTS would be three requests wide. Once the
+  // deadline is past the tail collapses, and it surfaces as truncation rather than
+  // the 502 a thrown timeout would become.
+  it('an auth retry past the deadline ends as truncation, not as an error', async () => {
+    let served = 0
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + served * 400)
+    mockFetch(
+      [
+        LOGIN_OK,
+        page(1, 4, 101),
+        { errcode: 10003, errmsg: 'invalid token' },
+        LOGIN_OK,
+        { hang: true },
+      ],
+      (path) => {
+        if (path.endsWith('/v3/lockRecord/list')) served += 1
+      }
+    )
+    const { readUnlockRecords } = await load()
+
+    const out = await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: start + 500 })
+
+    expect(out.records.map((r) => r.recordId)).toEqual([101])
+    expect(out.truncated).toBe(true)
+  })
+
+  // R38/R54 — the default path does no deadline arithmetic at all, which is also
+  // what keeps TICKET-046A's 46 assertions free of a clock.
+  it('without a deadline the walk ignores the clock entirely', async () => {
+    const start = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => start + 10 * 60_000)
+    mockFetch([LOGIN_OK, page(1, 2, 101), page(2, 2, 102)])
+    const { listUnlockRecords } = await load()
+
+    const records = await listUnlockRecords({ lockId: LOCK_ID, since: SINCE })
+
+    expect(records.map((r) => r.recordId)).toEqual([101, 102])
   })
 
   it('exports the two constants a caller needs to size its own budget (R52)', async () => {
