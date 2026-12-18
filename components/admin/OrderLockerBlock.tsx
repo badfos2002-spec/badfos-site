@@ -139,9 +139,14 @@ const FIELD = 'h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-
 
 
 /**
- * TICKET-046D / §7 / R62 — a code the gateway would not delete. The order has no
- * `locker` field at all: releaseLocker deletes it in the very patch that records
- * the debt, so this reads the debt, never the (gone) assignment.
+ * TICKET-046D / §7 / R62 / R70 — a code the gateway would not delete.
+ *
+ * This reads the DEBT, never the assignment, and it is mounted whether or not the
+ * order holds a locker right now. Both matter: assignment is refused only over
+ * debts on the REQUESTED lock, so an order released from A with a failed delete
+ * can be given B and hold it while A's code is still live. Rendering this only
+ * when there is no locker would leave that card silent about exactly the code
+ * that still opens a door.
  *
  * `reason` decides what may be claimed, NOT just `end`:
  *  - a real delete failure → the code IS still live until `end`, and that is the
@@ -155,15 +160,21 @@ function DebtLine({ order }: { order: Order }) {
   const [busy, setBusy] = useState(false)
   const [cleared, setCleared] = useState<number[]>([])
 
-  const debts = (order.lockerPendingDeletes ?? []).filter(
+  const open = (order.lockerPendingDeletes ?? []).filter(
     (d) => d.end > Date.now() && !cleared.includes(d.lockId)
   )
-  if (debts.length === 0) return null
+  // A LIVE debt outranks a settled record, exactly as on the lockers page. Picking
+  // the furthest `end` across both would let a `cleanup_failed` record whose window
+  // runs longer speak for the lock, and the card would then say the code is already
+  // deleted about a lock whose code still opens — the false all-clear R62 exists to
+  // prevent. Only when nothing is live does the settled record get the row.
+  const live = open.filter((d) => d.reason !== CLEANUP_FAILED)
+  const settled = open.filter((d) => d.reason === CLEANUP_FAILED)
+  const shown = live.length > 0 ? live : settled
+  if (shown.length === 0) return null
 
-  // The furthest end, the same definition the lockers page uses: with two debts
-  // on one lock, the one that still opens the door is the later one.
-  const debt = debts.reduce((a, b) => (b.end > a.end ? b : a), debts[0])
-  const isLive = debt.reason !== CLEANUP_FAILED
+  const debt = shown.reduce((a, b) => (b.end > a.end ? b : a), shown[0])
+  const isLive = live.length > 0
 
   async function clearDebt() {
     setBusy(true)
@@ -317,6 +328,8 @@ export default function OrderLockerBlock({
             {/* TICKET-046D — §7/R43: the WhatsApp leg may claim ONLY that the template
                 went out. The template carries no code; the customer gets it after they
                 tap «פרטי האיסוף», so «נשלח ללקוח ✓» would be a sentence we cannot back. */}
+            <DebtLine order={order} />
+
             {order.locker?.notify && (
               <div className="space-y-1 text-sm text-gray-600">
                 <p>
