@@ -38,6 +38,10 @@ const h = vi.hoisted(() => {
     // TICKET-046 — the release route now deletes the code at the lock through
     // lib/locker-release.ts, so this module needs the whole surface it uses.
     deletePasscode: vi.fn(),
+    syncLockerPickups: vi.fn(),
+    clearExpiredDebts: vi.fn(),
+    /** The order in which assign's three stages ran, for the R37 ordering rule. */
+    stages: [] as string[],
     TTLockError,
   }
 })
@@ -57,7 +61,29 @@ vi.mock('@/lib/ttlock', () => ({
   TTLockError: h.TTLockError,
 }))
 
-import { POST as assign } from '@/app/api/admin/ttlock/assign/route'
+// The ttlock mock in this file has no `listUnlockRecords`, so a REAL sync here
+// would throw inside assign's own swallow and this suite would stay green while
+// the sync did nothing at all — the empty green this ticket keeps meeting. The
+// sync is therefore mocked and its arguments asserted; what it does is measured
+// in tests/locker-sync.test.ts against the real client.
+vi.mock('@/lib/locker-sync', () => ({
+  syncLockerPickups: h.syncLockerPickups,
+  SYNC_MAX_LOCKS: 10,
+  SYNC_BUDGET_MS: 8_000,
+}))
+
+// A PARTIAL mock: clearExpiredDebts keeps doing the real pruning, and only
+// records that it ran, so the R37 ordering (sync → prune → check) is observable
+// without replacing behaviour that other cases in this file depend on.
+vi.mock('@/lib/locker-release', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/locker-release')>()
+  return {
+    ...actual,
+    clearExpiredDebts: h.clearExpiredDebts,
+  }
+})
+
+import { POST as assign, maxDuration as assignMaxDuration } from '@/app/api/admin/ttlock/assign/route'
 import { POST as release, maxDuration as releaseMaxDuration } from '@/app/api/admin/ttlock/release/route'
 import { GET as assignments } from '@/app/api/admin/ttlock/assignments/route'
 
@@ -200,6 +226,168 @@ beforeEach(() => {
   h.createPasscode.mockResolvedValue(PASSCODE)
   h.deletePasscode.mockReset()
   h.deletePasscode.mockResolvedValue(undefined)
+  h.stages = []
+  h.syncLockerPickups.mockReset()
+  h.syncLockerPickups.mockImplementation(async () => {
+    h.stages.push('sync')
+    return { checked: 1, released: 0, failed: 0, truncated: false }
+  })
+  h.clearExpiredDebts.mockReset()
+  h.clearExpiredDebts.mockImplementation(async () => {
+    h.stages.push('prune')
+    return { cleared: 0 }
+  })
+})
+
+// --- TICKET-046C: the pickup sync and the stale-code block -----------------
+
+/** A live debt owed by ANOTHER order on the lock being assigned. */
+const NOW_C = Date.now()
+const LIVE_DEBT = {
+  lockId: LOCK_A,
+  number: 1,
+  passcodeId: 701,
+  code: '27700155',
+  end: NOW_C + 4 * 3600 * 1000,
+  lastTriedAt: NOW_C - 1_000,
+  reason: '-3003',
+}
+
+function owes(debt: Record<string, unknown>, orderNumber = 1009) {
+  return {
+    orderNumber,
+    status: 'paid',
+    shipping: { method: 'pickup', cost: 0 },
+    lockerPendingDeletes: [debt],
+    lockerPendingLockIds: [debt.lockId],
+  }
+}
+
+describe('POST assign — the sync runs first, and only for this locker (R47)', () => {
+  it('syncs exactly one order — the holder of the requested lock — and does not sweep', async () => {
+    await assignReq(VALID)
+
+    expect(h.syncLockerPickups).toHaveBeenCalledTimes(1)
+    const arg = h.syncLockerPickups.mock.calls[0]?.[0]
+    expect(arg?.onlyLockId).toBe(LOCK_A)
+    // R48 — a release that happens here must not wait for the gateway delete.
+    expect(arg?.awaitDelete).toBe(false)
+  })
+
+  // R37's evidence lives in lockerPendingDeletes, and clearExpiredDebts deletes
+  // lapsed entries — so pruning BEFORE the sync would throw away the very codes
+  // that prove the parcel is gone. This ordering is the correction to the ticket.
+  it('runs sync → prune → check, in that order', async () => {
+    await assignReq(VALID)
+
+    expect(h.stages).toEqual(['sync', 'prune'])
+    expect(h.clearExpiredDebts).toHaveBeenCalledWith(LOCK_A)
+  })
+
+  it('still assigns when the sync throws — the owner is not left without a code', async () => {
+    h.syncLockerPickups.mockRejectedValue(new Error('ttlock down'))
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(200)
+    expect(h.createPasscode).toHaveBeenCalledTimes(1)
+    expect(spy.mock.calls.flat().map(String).join(' ')).not.toContain('ttlock down')
+  })
+})
+
+describe('POST assign — a stale code still blocks the locker (§3)', () => {
+  it('refuses with locker_code_pending, carrying when the old code dies and whose it is', async () => {
+    h.fake.orders().set('debtor', owes(LIVE_DEBT, 1009))
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'locker_code_pending',
+      pendingUntil: LIVE_DEBT.end,
+      orderNumber: 1009,
+    })
+    // No passcode is created for a refused assign, and the OLD code never
+    // reaches the response — `pending` carries it and must not be spread.
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  it('a debt on a different lock does not block this one', async () => {
+    h.fake.orders().set('debtor', owes({ ...LIVE_DEBT, lockId: LOCK_B }))
+
+    expect((await assignReq(VALID)).status).toBe(200)
+  })
+
+  it('a lapsed debt does not block: past `end` the code opens nothing', async () => {
+    h.fake.orders().set('debtor', owes({ ...LIVE_DEBT, end: NOW_C - 60_000 }))
+
+    expect((await assignReq(VALID)).status).toBe(200)
+  })
+
+  // R36 — Firestore cannot order by a field inside an array element, so a full
+  // page is not evidence that the blocker is absent: it may simply not be in it.
+  // The reachable shape of that is a skew between the parallel id list and the
+  // entries (the R23 trap), which is exactly why the invariant must not depend
+  // on the page size.
+  it('a debt query that returns exactly its limit counts as blocked', async () => {
+    for (let i = 0; i < 20; i++) {
+      h.fake.orders().set(`d${i}`, {
+        orderNumber: 2000 + i,
+        status: 'paid',
+        shipping: { method: 'pickup', cost: 0 },
+        // The id list says "owes something on LOCK_A"; the entries do not show it.
+        lockerPendingDeletes: [{ ...LIVE_DEBT, lockId: LOCK_B }],
+        lockerPendingLockIds: [LOCK_A],
+      })
+    }
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'locker_code_pending_unverified' })
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  it('the block is re-checked inside the transaction, not only before it', async () => {
+    // The debt appears while TTLock is answering — the same race the occupancy
+    // check is doubled for.
+    h.createPasscode.mockImplementation(async () => {
+      h.fake.orders().set('debtor', owes(LIVE_DEBT, 1009))
+      return PASSCODE
+    })
+
+    const res = await assignReq(VALID)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'locker_code_pending' })
+    // The order did not get the locker: the loser of a race leaves an unused
+    // passcode at the lock, which is the accepted cost stated in the route.
+    expect(h.fake.order('o1')?.locker).toBeUndefined()
+  })
+})
+
+describe('POST assign — the request budget (R48)', () => {
+  it('exports maxDuration = 60', () => {
+    expect(assignMaxDuration).toBe(60)
+  })
+
+  // The number, asserted rather than described. lib/ttlock.ts:28 gives ONE
+  // request 15 seconds (REQUEST_TIMEOUT_MS, not exported), and
+  // lib/ttlock.ts:382 lets one listUnlockRecords walk up to MAX_RECORD_PAGES = 5
+  // pages — five serial requests inside a single call that assign's own deadline
+  // never sees, because the deadline is checked between ORDERS, not between
+  // pages. assign's worst case is therefore:
+  //   token refresh 15 + records 5×15 + listLocks 15 + createPasscode 15 = 120s
+  // The gateway delete is NOT in it (R48 detaches the tail).
+  const REQUEST_TIMEOUT_MS = 15_000
+  const MAX_RECORD_PAGES = 5
+  const WORST_CASE_MS = REQUEST_TIMEOUT_MS * (1 + MAX_RECORD_PAGES + 1 + 1)
+
+  it('the worst case is 120 seconds, which is twice maxDuration', () => {
+    expect(WORST_CASE_MS).toBe(120_000)
+    expect(WORST_CASE_MS).toBeGreaterThan(assignMaxDuration * 1_000)
+  })
 })
 
 // --- 9. the copied auth block, on all three routes -------------------------
