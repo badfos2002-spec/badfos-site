@@ -35,6 +35,11 @@ type LockerAssignment = {
   orderId: string
   orderNumber: number
   customerName: string
+  /**
+   * TICKET-048B — the holder's window. Optional on purpose: an order written before
+   * the route carried it has none, and unknown must not read as expired (045C).
+   */
+  end?: number
 }
 
 /**
@@ -141,7 +146,18 @@ function HolderLine({
   if (assignments === null) return null
   const holder = assignments.get(lock.lockId)
   if (!holder) return <p className="text-sm text-gray-500">פנוי</p>
+  // TICKET-048B — `<=`, the same boundary as the order card, so one instant cannot
+  // read as live here and expired there (R66). `typeof` and not `!holder.end`: a row
+  // with no `end` is unknown, not expired, and `?? 0` would paint every locker red.
+  const expired = typeof holder.end === 'number' && holder.end <= Date.now()
   return (
+    <>
+      {/* A SIBLING of the link, never inside it: inside, the accessible name becomes
+          «הזמנה #1601 · ישראל ישראלי הקוד פג» — one run that makes a false claim
+          about the order's name, and it would quietly break every assertion that
+          matches the holder by that name. Expiry releases nothing: the parcel is
+          inside, so the holder stays and the locker is still not «פנוי». */}
+      {expired && <p className="text-sm font-medium text-red-700">הקוד פג</p>}
     <Link
       href={`/admin/orders?q=${holder.orderNumber}`}
       className="block min-h-[44px] break-words py-2 text-sm font-medium text-gray-900 underline sm:min-h-0 sm:py-0"
@@ -157,16 +173,23 @@ function HolderLine({
       <bdi dir="ltr">#{holder.orderNumber}</bdi>
       {holder.customerName ? ` · ${holder.customerName}` : ''}
     </Link>
+    </>
   )
 }
 
 /**
  * TICKET-046D — the stale-code line, for a locker that owes a delete.
  *
- * A locker owing a code is by definition FREE: `releaseLocker` deletes the whole
- * `locker` field in the same patch that records the debt. So this sits BESIDE
- * «פנוי» and not instead of it — free to let, and still openable by an old code,
- * is the pair the owner is deciding on when they reassign.
+ * This sits BESIDE the holder line and not instead of it — a locker still openable
+ * by an old code is half of what the owner is deciding on.
+ *
+ * TICKET-048B — this used to say a locker owing a code is by definition FREE, because
+ * `releaseLocker` deleted the whole `locker` field in the same patch that recorded the
+ * debt. True until 048A, and false since: `renewLockerCode` appends a debt for the old
+ * code while the order KEEPS the locker, so this line can now appear beside a HOLDER
+ * and not only beside «פנוי». It is already rendered as a sibling of `HolderLine` for
+ * every lock with a debt and was never gated on «no holder», so the behaviour was
+ * right while the reason given for it had stopped being true.
  *
  * Two rows, two actions, two names (R66). A `cleanup_failed` debt is our own record
  * that the delete succeeded and only the bookkeeping write failed, so its `end` is
