@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { FieldValue } from 'firebase-admin/firestore'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
+import { releaseLocker } from '@/lib/locker-release'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+/**
+ * §8.3 — the release now talks to the gateway, and lib/ttlock.ts gives each
+ * request a 15-second budget of its own. Without this the route inherits a
+ * platform default shorter than that budget and the call is cut off before it
+ * can answer in Hebrew.
+ */
+export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
   try {
@@ -44,32 +51,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'bad_params' }, { status: 400 })
     }
 
-    // There is no TTLock call here at all: deleting the passcode at the lock is
-    // out of scope (TICKET-045 "Out of scope") — the code is time-limited and
-    // expires by itself.
-    const orderRef = adminDb.collection('orders').doc(orderId)
-    const snap = await orderRef.get()
+    // TICKET-046 — the release itself, the debt and the delete at the lock all
+    // live in lib/locker-release.ts, because a pickup release (TICKET-046C) must
+    // take exactly the same path. The 404 stays here: releaseLocker cannot tell a
+    // missing order from one that holds no locker, and both answer released: false.
+    const snap = await adminDb.collection('orders').doc(orderId).get()
     if (!snap.exists) {
       return NextResponse.json({ error: 'order_not_found' }, { status: 404 })
     }
-    // Idempotent: a double click is not an error, and nothing is written the
-    // second time — lockerReleasedAt keeps the moment of the real release.
-    if (!snap.data()?.locker) {
-      return NextResponse.json({ released: false })
-    }
 
-    const released = await adminDb.runTransaction(async (t) => {
-      const fresh = await t.get(orderRef)
-      if (!fresh.exists || !fresh.data()?.locker) {
-        return false
-      }
-      // Deleting the whole field is what frees the locker: the occupancy check
-      // in assign looks for a locker.lockId, so a released order stops matching.
-      t.update(orderRef, { locker: FieldValue.delete(), lockerReleasedAt: Date.now() })
-      return true
-    })
-
-    return NextResponse.json({ released })
+    // Idempotent: a double click is not an error and writes nothing the second
+    // time — lockerReleasedAt keeps the moment of the real release. The answer
+    // now also says whether the code was deleted at the lock, and for how long
+    // a stale one still opens it (R15 — the amber line keys on pendingUntil).
+    return NextResponse.json(await releaseLocker({ orderId, by: 'admin' }))
   } catch (error) {
     // Only the error's class name — a Firestore message can carry document data.
     console.error('[TTLOCK] release failed:', error instanceof Error ? error.name : 'unknown error')
