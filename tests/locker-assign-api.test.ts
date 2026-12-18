@@ -73,7 +73,6 @@ vi.mock('@/lib/ttlock', () => ({
 vi.mock('@/lib/locker-sync', () => ({
   syncLockerPickups: h.syncLockerPickups,
   SYNC_MAX_LOCKS: 10,
-  SYNC_BUDGET_MS: 8_000,
 }))
 
 // A PARTIAL mock: clearExpiredDebts keeps doing the real pruning — the recorder
@@ -306,6 +305,13 @@ describe('POST assign — no sweep here at all (R55)', () => {
     )
   })
 
+  // §8.3 — without it the route inherits a platform default shorter than the
+  // 15 seconds lib/ttlock.ts gives one request. It lives here because this is
+  // where the request budget is reasoned about now.
+  it('exports maxDuration = 60', () => {
+    expect(assignMaxDuration).toBe(60)
+  })
+
   it('never calls the sweep', async () => {
     await assignReq(VALID)
 
@@ -406,29 +412,6 @@ describe('POST assign — a stale code still blocks the locker (§3)', () => {
     // The order did not get the locker: the loser of a race leaves an unused
     // passcode at the lock, which is the accepted cost stated in the route.
     expect(h.fake.order('o1')?.locker).toBeUndefined()
-  })
-})
-
-describe('POST assign — the request budget (R48)', () => {
-  it('exports maxDuration = 60', () => {
-    expect(assignMaxDuration).toBe(60)
-  })
-
-  // The number, asserted rather than described. lib/ttlock.ts:28 gives ONE
-  // request 15 seconds (REQUEST_TIMEOUT_MS, not exported), and
-  // lib/ttlock.ts:382 lets one listUnlockRecords walk up to MAX_RECORD_PAGES = 5
-  // pages — five serial requests inside a single call that assign's own deadline
-  // never sees, because the deadline is checked between ORDERS, not between
-  // pages. assign's worst case is therefore:
-  //   token refresh 15 + records 5×15 + listLocks 15 + createPasscode 15 = 120s
-  // The gateway delete is NOT in it (R48 detaches the tail).
-  const REQUEST_TIMEOUT_MS = 15_000
-  const MAX_RECORD_PAGES = 5
-  const WORST_CASE_MS = REQUEST_TIMEOUT_MS * (1 + MAX_RECORD_PAGES + 1 + 1)
-
-  it('the worst case is 120 seconds, which is twice maxDuration', () => {
-    expect(WORST_CASE_MS).toBe(120_000)
-    expect(WORST_CASE_MS).toBeGreaterThan(assignMaxDuration * 1_000)
   })
 })
 
