@@ -1,6 +1,7 @@
 // In-memory stand-in for the slice of the Firestore Admin API that the
 // payment-verified routes and lib/meta-purchase.ts use: collection(name).doc(id)
 // get/update, collection(name).where(...).limit(n).get(), and runTransaction.
+// TICKET-045 added, additively: the '>' operator and transaction.get(query).
 // Not a test file — imported by meta-purchase-*.test.ts.
 //
 // Two properties the tests depend on and a naive fake would not have:
@@ -110,12 +111,30 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
     }
   }
 
-  function query(name: string, field: string, value: unknown) {
+  /**
+   * TICKET-045 — the operator used to be ignored, because every consumer passed
+   * '=='. '>' is now honoured so that `where('locker.lockId', '>', 0)` behaves
+   * like Firestore, where a range filter EXCLUDES documents that do not carry
+   * the field at all — which is exactly "orders that hold a locker". Every
+   * other operator still compares for equality, as before.
+   */
+  function matches(d: Data, field: string, op: string, value: unknown) {
+    const actual = getPath(d, field)
+    if (op === '>') {
+      return actual !== undefined && (actual as number) > (value as number)
+    }
+    return actual === value
+  }
+
+  function query(name: string, field: string, op: string, value: unknown) {
     const build = (max: number) => ({
+      // TICKET-045 — marks the object as a query for transaction.get(), which
+      // takes a DocumentReference or a Query and cannot tell them apart otherwise.
+      __query: true as const,
       limit: (n: number) => build(n),
       async get() {
         const docs = [...col(name).entries()]
-          .filter(([, d]) => getPath(d, field) === value)
+          .filter(([, d]) => matches(d, field, op, value))
           .slice(0, max)
           .map(([id]) => snap(name, id))
         return { docs, empty: docs.length === 0, size: docs.length }
@@ -126,7 +145,7 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
 
   const collection = (name: string) => ({
     doc: (id: string) => docRef(name, id),
-    where: (field: string, _op: string, value: unknown) => query(name, field, value),
+    where: (field: string, op: string, value: unknown) => query(name, field, op, value),
   })
 
   // Serialise: a transaction body runs only after the previous one committed.
@@ -137,6 +156,12 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
       const pending: { name: string; id: string; patch: Data }[] = []
       const t = {
         async get(ref: { id: string } | { name?: string }) {
+          // TICKET-045 — a Query as well as a DocumentReference: the locker
+          // occupancy check is a query read INSIDE the transaction, which is
+          // what makes "two orders can never hold one locker" true.
+          if ((ref as { __query?: boolean }).__query) {
+            return await (ref as unknown as { get(): Promise<unknown> }).get()
+          }
           const r = ref as { id: string; __col?: string }
           return snap(r.__col ?? 'orders', r.id)
         },
