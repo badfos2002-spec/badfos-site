@@ -349,8 +349,10 @@ describe('releaseLocker — nothing is written', () => {
   // passcode we were about to delete is a DIFFERENT customer's live code.
   it('aborts when the locker changed between the read and the transaction', async () => {
     patchOrder('o1', { locker: HELD })
+    // ONLY passcodeId changes: a guard keyed on `code`, or on the locker merely
+    // existing, must not be able to satisfy this case.
     wrapTransactions(async (real, fn) => {
-      patchOrder('o1', { locker: { ...HELD, passcodeId: 999, code: '0000000' } })
+      patchOrder('o1', { locker: { ...HELD, passcodeId: 999 } })
       return real(fn)
     })
 
@@ -359,7 +361,26 @@ describe('releaseLocker — nothing is written', () => {
     expect(outcome).toEqual({ released: false, codeDeleted: false })
     expect(h.fake.writes).toEqual([])
     expect(h.deletePasscode).not.toHaveBeenCalled()
-    expect(h.fake.order('o1')?.locker).toEqual({ ...HELD, passcodeId: 999, code: '0000000' })
+    expect(h.fake.order('o1')?.locker).toEqual({ ...HELD, passcodeId: 999 })
+  })
+
+  // R16 — "never throws" covers the DELETE path only. A Firestore failure in the
+  // release transaction itself reaches the route, which answers 500. Returning
+  // `released: false` here would tell the owner the order never held a locker,
+  // which is a lie about the one fact they are looking at — and an implementation
+  // that caught everything would otherwise satisfy every other case in this file.
+  it('propagates a failure of the release transaction itself', async () => {
+    patchOrder('o1', { locker: HELD })
+    wrapTransactions(async () => {
+      throw new Error('firestore unavailable')
+    })
+
+    await expect(releaseLocker({ orderId: 'o1', by: 'admin' })).rejects.toThrow(
+      'firestore unavailable'
+    )
+    expect(h.fake.writes).toEqual([])
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    expect(h.fake.order('o1')?.locker).toEqual(HELD)
   })
 })
 
