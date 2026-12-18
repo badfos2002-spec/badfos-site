@@ -54,6 +54,9 @@ let locksResponse: () => Response
 let assignmentsResponse: () => Response | Promise<Response>
 /** Kept out of `posted` on purpose: the pilot's posted[0]/posted[1] indexes stay as they were. */
 let assignmentsCalls: Posted[]
+/** TICKET-046D — POST /api/admin/ttlock/locker-delete-retry, also out of `posted`. */
+let retryCalls: Posted[]
+let retryResponse: () => Response
 
 function stubFetch() {
   vi.stubGlobal(
@@ -67,6 +70,10 @@ function stubFetch() {
       if (String(url).includes('/api/admin/ttlock/assignments')) {
         assignmentsCalls.push({ url: String(url), body: {}, auth })
         return assignmentsResponse()
+      }
+      if (String(url).includes('/api/admin/ttlock/locker-delete-retry')) {
+        retryCalls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), auth })
+        return retryResponse()
       }
       if (String(url).includes('/api/admin/ttlock/passcode')) {
         posted.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), auth })
@@ -92,6 +99,8 @@ async function renderAndWait() {
 beforeEach(() => {
   posted = []
   assignmentsCalls = []
+  retryCalls = []
+  retryResponse = () => new Response(JSON.stringify({ cleared: true }))
   passcodeResponse = () => new Response(JSON.stringify(CODE))
   locksResponse = () => new Response(JSON.stringify({ locks: LOCKS }))
   assignmentsResponse = () => new Response(JSON.stringify({ assignments: [] }))
@@ -766,5 +775,69 @@ describe('/admin/lockers — the amber «live code» line (TICKET-046D)', () => 
     const asked = new URL(assignmentsCalls[0].url, 'https://badfos.co.il')
     const ids = (asked.searchParams.get('lockIds') ?? '').split(',').filter(Boolean)
     expect(ids.sort()).toEqual(['532323', '773300', '991100'])
+  })
+})
+
+describe('/admin/lockers — the stale-code row actually acts (TICKET-046D)', () => {
+  it('«נסה שוב למחוק» posts orderId and lockId, which is all the retry route accepts', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    // The route checks both and answers 400 without them, so a button that posted
+    // anything else would be a control that cannot do what its label says.
+    expect(retryCalls[0].body).toEqual({ orderId: 'o1', lockId: 532_323 })
+  })
+
+  it('«נקה את הרישום» posts the same two fields — one route, three jobs (R29)', async () => {
+    assignmentsResponse = () =>
+      new Response(
+        JSON.stringify({
+          assignments: [],
+          pendingDeletes: [
+            {
+              lockId: 532_323,
+              end: Date.now() + 3_600_000,
+              reason: 'cleanup_failed',
+              orderId: 'o7',
+            },
+          ],
+        })
+      )
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נקה את הרישום' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    expect(retryCalls[0].body).toEqual({ orderId: 'o7', lockId: 532_323 })
+  })
+
+  it('the row goes away only on cleared: true', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() =>
+      expect(within(card(532_323)).queryByText(/קוד ישן עדיין תקף עד/)).toBeNull()
+    )
+  })
+
+  it('an answer that did NOT clear leaves the warning standing — the code may still open', async () => {
+    assignmentsResponse = () =>
+      new Response(JSON.stringify({ assignments: [], pendingDeletes: [liveDebt(532_323)] }))
+    retryResponse = () => new Response(JSON.stringify({ cleared: false, reason: 'ttlock_error' }))
+    await renderAndWait()
+
+    fireEvent.click(await within(card(532_323)).findByRole('button', { name: 'נסה שוב למחוק' }))
+
+    await waitFor(() => expect(retryCalls).toHaveLength(1))
+    // Removing the line on a failed clear would tell the owner the locker is clean
+    // while a live code still opens it — the one mistake that costs a parcel.
+    expect(within(card(532_323)).getByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
   })
 })
