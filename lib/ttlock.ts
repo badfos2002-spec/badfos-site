@@ -332,13 +332,22 @@ export async function deletePasscode({
   // "App via Bluetooth" — "delete via Bluetooth first" — which for a gateway lock
   // answers errcode 0 and deletes nothing. 2 is "callable directly for a WiFi lock
   // or a lock connected to a gateway", which is what ours is.
-  await callV3(
+  const body = await callV3(
     '/v3/keyboardPwd/delete',
     { lockId, keyboardPwdId: passcodeId, deleteType: 2 },
     'POST'
   )
-  // An errcode-0 answer is the whole success signal the doc defines; there is no
-  // documented body to read, so nothing is returned.
+  // R21 — an errcode-0 answer is the whole success signal the doc defines, so the
+  // envelope has to actually be there. `unwrap` reads a missing errcode as 0
+  // (Number(body?.errcode ?? 0)), which would make an intermediary's page or a
+  // truncated 200 answer "deleted" while the customer's code still opens the
+  // locker — and a delete read as success clears a real debt, which is the
+  // fail-open R9 exists to prevent. A numeric string counts: finiteNumber is
+  // "a number or a numeric string", as createPasscode already treats
+  // keyboardPwdId. Nothing is returned — there is no documented body to read.
+  if (finiteNumber(body.errcode) !== 0) {
+    throw new TTLockError(0, 'malformed_delete_response')
+  }
 }
 
 /** TICKET-046 — רשומת פתיחה אחת מ-/v3/lockRecord/list. השדות הם שמות הדוק. */
