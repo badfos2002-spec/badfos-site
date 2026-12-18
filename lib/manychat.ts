@@ -311,7 +311,8 @@ export async function sendPickupReadyWhatsApp(
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName, input.consentPhrase)
@@ -323,6 +324,210 @@ export async function sendPickupReadyWhatsApp(
     const reason = e instanceof Error ? e.message : String(e)
     console.error('ManyChat pickup-ready failed:', reason)
     return { sent: false, reason }
+  }
+}
+
+/**
+ * TICKET-047 — שמות שלושת שדות המנוי שהודעת «פרטי האיסוף» קוראת לפי שם (R43:
+ * התבנית המאושרת עצמה בלי הקוד; ההודעה החופשית שאחרי לחיצת הלקוח היא שמרנדרת
+ * אותם). השמות מדויקים: שם שגוי אינו נפתר למזהה, ומה שמגיע ללקוח הוא הודעה עם
+ * משתנה ריק במקום מספר הלוקר — ואי אפשר להחזיר הודעה שיצאה.
+ */
+const LOCKER_FIELD_NAMES = {
+  number: 'locker_number',
+  code: 'locker_code',
+  validUntil: 'locker_valid_until',
+} as const
+
+const HOUR_MS = 60 * 60 * 1000
+
+/**
+ * R18 — שלוש הסיבות שהן **פער תצורה** ולא תקלה. הן קבועות כאן כי מי שמייצר אותן
+ * ומי שמזהה אותן חייבים לקרוא את אותן המחרוזות בדיוק: מתג «מוכן לאיסוף» נופל
+ * לשולח הגנרי אך ורק עליהן, ואסור שתקלת API תתחפש לפער תצורה.
+ */
+const LOCKER_REASON_NO_TOKEN = 'missing MANYCHAT_API_TOKEN'
+const LOCKER_REASON_NO_FLOW_NS = 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set'
+const LOCKER_REASON_FIELDS_MISSING = 'ManyChat custom field(s) not found:'
+
+/** R18 — האם רגל הוואטסאפ של הלוקר דולגה בגלל תצורה חסרה (ולכן מותר ליפול לאחור). */
+export function isLockerConfigGap(reason?: string): boolean {
+  if (!reason) return false
+  return (
+    reason === LOCKER_REASON_NO_TOKEN ||
+    reason === LOCKER_REASON_NO_FLOW_NS ||
+    reason.startsWith(LOCKER_REASON_FIELDS_MISSING)
+  )
+}
+
+/** חלון קוד חד-פעמי, כפי ש-TTLock קובע אותו (lib/ttlock.ts ONE_TIME_WINDOW_MS). */
+const ONE_TIME_HOURS = 6
+
+/**
+ * TICKET-047 — מה שהלקוח שומע על תוקף הקוד: **משך ולא תאריך** (החלטת משתמש,
+ * 18.12.2026). משפט התבנית סביבו הוא «הקוד תקף ל-{{locker_valid_until}} מרגע
+ * קבלת ההודעה», ולכן הערך כאן הוא «72 שעות» / «6 שעות (לשימוש אחד)» בלבד. מועד
+ * הסיום המדויק נשאר בכרטיס האדמין. מיוצא כי גם המייל אומר את אותו הניסוח, ושני
+ * נוסחים שונים לאותו דבר הם באג שמתגלה אצל הלקוח.
+ *
+ * R19 — העיגול כלפי מטה: hours מאומת 1..168 בלי בדיקת שלמות, ו-2.5 שעות שמוצגות
+ * כ-3 מבטיחות חצי שעה שהמנעול לא יכבד. לכל ערך שלם אין הבדל.
+ */
+export function lockerValidUntilText(input: {
+  type: 'one_time' | 'period'
+  start: number
+  end: number
+}): string {
+  if (input.type === 'one_time') return `${ONE_TIME_HOURS} שעות (לשימוש אחד)`
+  const hours = Math.floor((input.end - input.start) / HOUR_MS)
+  // R26 — הערך עומד לבדו בתוך משפט התבנית, ולכן הוא חייב להיות תקין דקדוקית:
+  // «1 שעות» ו«2 שעות» היו מגיעים ככה ללקוח.
+  if (hours === 1) return 'שעה אחת'
+  if (hours === 2) return 'שעתיים'
+  return `${hours} שעות`
+}
+
+/**
+ * R27 — האם אפשר בכלל לנסח משך מהחלון השמור. חלון אפס, הפוך, לא סופי או קצר
+ * משעה מסרב לשליחה: «NaN שעות» או «0 שעות» בתוך תבנית מאושרת גרוע מאי-שליחה,
+ * וסירוב שקט משאיר את השחיתות שמתחת גלויה. קוד חד-פעמי תמיד שמיש — שש השעות שלו
+ * קבועות בדוק ואינן נגזרות ממסמך ההזמנה.
+ */
+export function isUsableLockerWindow(window: {
+  type: 'one_time' | 'period'
+  start: number
+  end: number
+}): boolean {
+  if (window.type === 'one_time') return true
+  if (!Number.isFinite(window.start) || !Number.isFinite(window.end)) return false
+  return Math.floor((window.end - window.start) / HOUR_MS) >= 1
+}
+
+/**
+ * מזהי כמה שדות מותאמים מקריאת getCustomFields אחת. שם שחסר בחשבון זורק — ושם
+ * כזה אינו תקלה אלא שדה שעוד לא נוצר ב-ManyChat, ולכן הקורא מסמן אותו
+ * כ-configMissing.
+ */
+async function getFieldIdsByName(names: string[]): Promise<Map<string, number | string>> {
+  const fields = await mcFetch('/fb/page/getCustomFields')
+  const byName = new Map<string, number | string>()
+  for (const field of fields?.data || []) {
+    if (field?.name != null && field?.id != null) byName.set(String(field.name), field.id)
+  }
+  const missing = names.filter((name) => !byName.has(name))
+  if (missing.length > 0) {
+    throw new LockerFieldsMissingError(`${LOCKER_REASON_FIELDS_MISSING} ${missing.join(', ')}`)
+  }
+  return byName
+}
+
+/** שם שדה שאינו קיים בחשבון ManyChat — פער תצורה, לא תקלת API. */
+class LockerFieldsMissingError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LockerFieldsMissingError'
+  }
+}
+
+async function setCustomFieldById(
+  subscriberId: string,
+  fieldId: number | string,
+  value: string
+): Promise<void> {
+  await mcFetch('/fb/subscriber/setCustomField', {
+    method: 'POST',
+    body: JSON.stringify({ subscriber_id: subscriberId, field_id: fieldId, field_value: value }),
+  })
+}
+
+/**
+ * הקוד לא מגיע לשום סיבה ולשום שורת לוג. mcFetch מעתיק 300 תווים מגוף התשובה
+ * הכושלת אל ההודעה, וגוף כזה עשוי להחזיר בדיוק את ה-field_value ששלחנו.
+ */
+function withoutCode(text: string, code: string): string {
+  return code ? text.split(code).join('***') : text
+}
+
+export interface LockerReadySendInput {
+  phone: string
+  firstName: string
+  lastName: string
+  /** מספר הלוקר כפי שנשמר על ההזמנה (שם המנעול ב-TTLock בזמן השיוך) */
+  lockerNumber: number
+  /** הקוד — נוסע אך ורק כערך של שדה ב-ManyChat, לעולם לא ללוג ולא לסיבה */
+  code: string
+  type: 'one_time' | 'period'
+  /** חלון הקוד כפי שנשמר על ההזמנה (ms); ממנו נגזר «<N> שעות» */
+  start: number
+  end: number
+  /** נוסח ההסכמה ביצירת מנוי חדש (ברירת מחדל: תקנון האתר) — להזמנה ידנית נוסח אחר */
+  consentPhrase?: string
+}
+
+export interface LockerReadySendResult extends RecoverySendResult {
+  /**
+   * R18 — דילוג מפני שהתצורה חסרה (אין טוקן, אין MANYCHAT_PICKUP_LOCKER_FLOW_NS,
+   * או ששם שדה עוד לא נוצר בחשבון), להבדיל מתקלת API. רק על הדגל הזה מתג
+   * «מוכן לאיסוף» נופל לאחור לשולח הגנרי: תקלה לא מתחפשת להודעה אחרת.
+   */
+  configMissing?: boolean
+}
+
+/**
+ * Best-effort «מוכן לאיסוף בלוקר» WhatsApp: find/create subscriber, set the three
+ * custom fields, then trigger MANYCHAT_PICKUP_LOCKER_FLOW_NS. Never throws.
+ *
+ * סדר הפעולות הוא התוכן: ה-flow מופעל אך ורק אחרי ששלושת השדות נכתבו, כי הלקוח
+ * יכול ללחוץ «פרטי האיסוף» מיד — ושדה שנכתב אחרי ה-flow עלול להיקרא ריק ולשלוח
+ * מספר לוקר ריק.
+ */
+export async function sendLockerReadyWhatsApp(
+  input: LockerReadySendInput
+): Promise<LockerReadySendResult> {
+  try {
+    if (!process.env.MANYCHAT_API_TOKEN) {
+      return { sent: false, reason: LOCKER_REASON_NO_TOKEN, configMissing: true }
+    }
+    const flowNs = process.env.MANYCHAT_PICKUP_LOCKER_FLOW_NS
+    if (!flowNs) {
+      // הנתיב החי היום: התבנית עוד לא אושרה והערך לא קיים בפרודקשן.
+      console.log('ManyChat locker-ready skipped: MANYCHAT_PICKUP_LOCKER_FLOW_NS not set')
+      return { sent: false, reason: LOCKER_REASON_NO_FLOW_NS, configMissing: true }
+    }
+    const phone = normalizeIlPhone(input.phone)
+    if (!phone) {
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
+    }
+    // R27 — לפני כל קריאת API: מה שאין ממנו משך לא נשלח בכלל.
+    if (!isUsableLockerWindow(input)) {
+      return { sent: false, reason: 'bad_locker_window' }
+    }
+
+    const subscriberId = await findOrCreateSubscriber(
+      phone,
+      input.firstName,
+      input.lastName,
+      input.consentPhrase
+    )
+    const ids = await getFieldIdsByName([
+      LOCKER_FIELD_NAMES.number,
+      LOCKER_FIELD_NAMES.code,
+      LOCKER_FIELD_NAMES.validUntil,
+    ])
+    await setCustomFieldById(subscriberId, ids.get(LOCKER_FIELD_NAMES.number)!, String(input.lockerNumber))
+    await setCustomFieldById(subscriberId, ids.get(LOCKER_FIELD_NAMES.code)!, input.code)
+    await setCustomFieldById(subscriberId, ids.get(LOCKER_FIELD_NAMES.validUntil)!, lockerValidUntilText(input))
+    await sendFlow(subscriberId, flowNs)
+
+    console.log(`ManyChat locker-ready WhatsApp sent to ${phone}`)
+    return { sent: true }
+  } catch (e) {
+    const reason = withoutCode(e instanceof Error ? e.message : String(e), input.code)
+    console.error('ManyChat locker-ready failed:', reason)
+    return e instanceof LockerFieldsMissingError
+      ? { sent: false, reason, configMissing: true }
+      : { sent: false, reason }
   }
 }
 
@@ -351,7 +556,8 @@ export async function sendLeadNoAnswerWhatsApp(
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName)
@@ -399,7 +605,8 @@ export async function sendRecoveryWhatsApp(input: RecoverySendInput): Promise<Re
     }
     const phone = normalizeIlPhone(input.phone)
     if (!phone) {
-      return { sent: false, reason: `unparseable IL phone: ${input.phone}` }
+      // R35 — טוקן יציב בלי המספר: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס האדמין.
+      return { sent: false, reason: 'bad_phone' }
     }
 
     const subscriberId = await findOrCreateSubscriber(phone, input.firstName, input.lastName)
