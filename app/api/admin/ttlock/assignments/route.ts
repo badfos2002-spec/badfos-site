@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminAuth, adminDb, adminSdkUnavailable } from '@/lib/firebase-admin'
+import { syncLockerPickups } from '@/lib/locker-sync'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+// R48 — the platform default is shorter than the 15 seconds lib/ttlock gives ONE
+// request, and this route now sweeps up to SYNC_MAX_LOCKS of them.
+export const maxDuration = 60
+
+/** R33 — the owner is loading a page here, so a thorough sweep is worth the wait.
+ *  `assign`, where the owner is standing at the locker, passes its own budget. */
+const SWEEP_BUDGET_MS = 20_000
 
 export async function GET(request: NextRequest) {
   try {
@@ -36,6 +44,25 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'forbidden' }, { status: 403 })
     }
 
+    // The page must show reality and not memory: whoever has already collected
+    // their parcel is released BEFORE the assignments are read, so a locker the
+    // customer emptied does not keep showing an order sitting in it.
+    //
+    // §5 — a sync failure never blocks the page. The owner still gets what is
+    // stored, with a warning token; the mapping to Hebrew belongs to the UI
+    // ticket (R35), so nothing here invents text.
+    let syncWarning: string | undefined
+    try {
+      await syncLockerPickups({ budgetMs: SWEEP_BUDGET_MS })
+    } catch (error) {
+      // Only the error's name — a TTLock or Firestore message can carry data.
+      console.error(
+        '[TTLOCK] assignments: the pickup sync failed, answering from storage:',
+        error instanceof Error ? error.name : 'unknown error'
+      )
+      syncWarning = 'sync_failed'
+    }
+
     // A range filter excludes documents that do not carry the field at all, which
     // is exactly "the orders that currently hold a locker".
     const snap = await adminDb.collection('orders').where('locker.lockId', '>', 0).get()
@@ -59,7 +86,10 @@ export async function GET(request: NextRequest) {
       // the code must be exposed in as few places as possible.
     })
 
-    return NextResponse.json({ assignments })
+    // Absent and not `undefined` when the sync worked: lib/firebase-admin does
+    // not set ignoreUndefinedProperties, and an explicit undefined would also
+    // show up as a key in the JSON (R20's spirit).
+    return NextResponse.json(syncWarning ? { assignments, syncWarning } : { assignments })
   } catch (error) {
     // Only the error's class name — a Firestore message can carry document data.
     console.error('[TTLOCK] assignments failed:', error instanceof Error ? error.name : 'unknown error')
