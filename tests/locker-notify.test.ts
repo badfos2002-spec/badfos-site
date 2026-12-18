@@ -54,10 +54,12 @@ import { LockerReadyEmail } from '@/lib/email-templates/locker-ready'
 const ROOT = join(__dirname, '..')
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8')
 
-/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+/** שמונה ספרות כמו הקודים בפועל; הערך עצמו סינתטי (R34). */
 const CODE = '80000001'
 const PASSCODE_ID = 10236
-const START = 1_766_000_000_000
+// זמן יחסי: הפיקסצ'רה מתארת קוד חי. ראי ההערה ב-manychat-locker-ready.test.ts.
+const NOW = Date.now()
+const START = NOW
 const END_72H = START + 72 * 3_600_000
 
 const LOCKER = {
@@ -367,6 +369,8 @@ describe('locker_ready email — the exact end time in brackets', () => {
   it.each([
     // 2025-12-17T19:33:20Z — winter, Israel is UTC+2. A server rendering in UTC
     // would print 19:33 and nobody would notice: Vercel runs in UTC.
+    // Fixed epochs on purpose: these two assert a rendering of a stored instant,
+    // which is clock-free — nothing here compares end to Date.now().
     ['winter (UTC+2)', '17/12 21:33', '17/12 19:33', 1_766_000_000_000],
     // 2026-07-15T12:00:00Z — summer, Israel is UTC+3.
     ['summer, DST (UTC+3)', '15/07 15:00', '15/07 12:00', Date.UTC(2026, 6, 15, 12, 0, 0)],

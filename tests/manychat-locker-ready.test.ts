@@ -20,10 +20,14 @@ const API = 'https://api.manychat.com'
 const TOKEN = 'mc-token'
 const FLOW_NS = 'content20260101000000_000000'
 
-/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+/** שמונה ספרות כמו הקודים בפועל; הערך עצמו סינתטי (R34). */
 const CODE = '80000001'
 /** A one-time window: TTLock fixes it at 6 hours from the start. */
-const ONE_TIME_START = 1_766_000_000_000
+// הפיקסצ'רות מתארות קוד **חי**: ברגע שמישהו ישווה end לשעון (TICKET-048 וחסימת
+// הכרטיס), אפוק קבוע מהעבר היה הופך כל בדיקה כאן לבדיקה של קוד שפג — בלי ששום
+// בדיקה תיפול. חישוב המשך עצמו (end - start) אינו תלוי בשעון.
+const NOW = Date.now()
+const ONE_TIME_START = NOW
 const ONE_TIME_END = ONE_TIME_START + 6 * 3_600_000
 
 const FIELDS = [
@@ -185,7 +189,10 @@ describe('sendLockerReadyWhatsApp — an unusable phone', () => {
     const result = await sendLockerReadyWhatsApp(input({ phone }))
 
     expect(result.sent).toBe(false)
-    expect(result.reason).toContain('unparseable IL phone')
+    // R35 — טוקן יציב בלי מספר הטלפון: הסיבה נשמרת על ההזמנה ומוצגת בכרטיס,
+    // ואסור שמספר הלקוח ייכנס לשם.
+    expect(result.reason).toBe('bad_phone')
+    if (phone) expect(result.reason).not.toContain(phone)
     expect(result.configMissing).toBeUndefined()
     expect(server.calls).toEqual([])
   })

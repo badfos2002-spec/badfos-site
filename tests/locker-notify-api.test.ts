@@ -54,10 +54,12 @@ import { POST as pickupReady } from '@/app/api/pickup-ready/route'
 
 const ADMIN = { email: 'badfos2002@gmail.com', email_verified: true }
 
-/** צורת הקוד האמיתית מהמנעול: שמונה ספרות (עובדת שדה, 18.12.2026). */
+/** שמונה ספרות כמו הקודים בפועל; הערך עצמו סינתטי (R34). */
 const CODE = '80000001'
 const PASSCODE_ID = 10236
-const START = 1_766_000_000_000
+// זמן יחסי: הפיקסצ'רה מתארת קוד חי. ראי ההערה ב-manychat-locker-ready.test.ts.
+const NOW = Date.now()
+const START = NOW
 
 const LOCKER = {
   lockId: 532323,
@@ -72,8 +74,8 @@ const LOCKER = {
 
 /** A record left by an earlier send, which a resend has to replace. */
 const OLD_NOTIFY = {
-  whatsapp: { sent: false, reason: 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set', at: START },
-  email: { sent: true, at: START },
+  whatsapp: { sent: false, reason: 'MANYCHAT_PICKUP_LOCKER_FLOW_NS not set', at: NOW - 3_600_000 },
+  email: { sent: true, at: NOW - 3_600_000 },
 }
 
 function seed() {
@@ -108,7 +110,7 @@ function seed() {
         customer: { firstName: 'שרה', lastName: 'דוד', email: 'sara@example.com', phone: '0501234570' },
         shipping: { method: 'pickup', cost: 0 },
         locker: { ...LOCKER },
-        pickupReadySentAt: { toMillis: () => START },
+        pickupReadySentAt: { toMillis: () => NOW - 3_600_000 },
       },
     },
   }
