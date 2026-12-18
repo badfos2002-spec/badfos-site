@@ -340,3 +340,95 @@ export async function deletePasscode({
   // An errcode-0 answer is the whole success signal the doc defines; there is no
   // documented body to read, so nothing is returned.
 }
+
+/** TICKET-046 — רשומת פתיחה אחת מ-/v3/lockRecord/list. השדות הם שמות הדוק. */
+export type UnlockRecord = {
+  recordId: number
+  lockId: number
+  recordType: number
+  /** 0 = נכשל, 1 = הצליח. פתיחה שנכשלה היא לא איסוף. */
+  success: number
+  username: string
+  /**
+   * «Passcode, card number or fingerprint number» — ולכן לבדו אינו זיהוי.
+   * R11 — תמיד מחרוזת גזוזה, גם כשה-API מחזיר מספר: הדוק מטפס String, אבל קוד
+   * של ספרות בלבד עלול לחזור כ-number, ואז ההשוואה המחמירה ל-locker.code
+   * פשוט לא תתאים לעולם והשחרור האוטומטי ישתוק בלי להיכשל.
+   */
+  keyboardPwd: string
+  /** זמן הפעולה על המנעול, ms */
+  lockDate: number
+  /** זמן ההעלאה לענן, ms */
+  serverDate: number
+}
+
+/**
+ * R2 — every page of the filtered set is read, because no doc page states the
+ * sort order of the record list: stopping at page 1 would be an assumption that
+ * hides the newest record and only ever fails once a locker is actually busy.
+ * The cap exists because `pages` comes from the server: five pages of 200
+ * passcode-opens since the assignment is already far past anything real, and
+ * hitting it is not an error.
+ */
+const MAX_RECORD_PAGES = 5
+
+/** One record, with the doc's field names normalised. [] means "drop it". */
+function normaliseRecord(raw: Record<string, unknown>): UnlockRecord[] {
+  const recordId = finiteNumber(raw.recordId)
+  const lockId = finiteNumber(raw.lockId)
+  const lockDate = finiteNumber(raw.lockDate)
+  // A record we cannot key or time is dropped, exactly as listLocks drops a lock
+  // it cannot address: it is not a pickup anyone can act on.
+  if (recordId === null || lockId === null || lockDate === null) return []
+  return [
+    {
+      recordId,
+      lockId,
+      // -1, never 0: success is documented "0 = No, 1 = Yes", so 0 is a real
+      // failed attempt and cannot double as "the field was missing".
+      recordType: finiteNumber(raw.recordType) ?? -1,
+      success: finiteNumber(raw.success) ?? -1,
+      username: raw.username == null ? '' : String(raw.username),
+      // R11 — a trimmed string even when the API sends a number, so that the
+      // caller's strict comparison to locker.code can match at all.
+      keyboardPwd: raw.keyboardPwd == null ? '' : String(raw.keyboardPwd).trim(),
+      lockDate,
+      // The pickup time is lockDate ("operate time on the lock"); serverDate is
+      // the upload time and nothing decides on it.
+      serverDate: finiteNumber(raw.serverDate) ?? 0,
+    },
+  ]
+}
+
+/** TICKET-046 — כל פתיחות-הקוד של המנעול מאז `since` (ms). זורק TTLockError. */
+export async function listUnlockRecords({
+  lockId,
+  since,
+}: {
+  lockId: number
+  since: number
+}): Promise<UnlockRecord[]> {
+  const records: UnlockRecord[] = []
+  let pageNo = 1
+  for (;;) {
+    const body = await callV3(
+      '/v3/lockRecord/list',
+      // startDate in ms — the page says "timestamp in millisecond". endDate is
+      // optional and deliberately not sent: an upper bound buys nothing and a
+      // clock skew could hide the very record we came for. recordType narrows
+      // server-side only; this function does not filter (§2).
+      { lockId, startDate: since, recordType: 4, pageNo, pageSize: 200 },
+      'GET'
+    )
+    // Same spirit as TICKET-036 F1: a body without the documented list is a
+    // failure, not an empty answer. Reading it as [] would make a broken API
+    // look exactly like "nobody has collected the parcel yet".
+    if (!Array.isArray(body.list)) {
+      throw new TTLockError(0, 'malformed_records_response')
+    }
+    records.push(...(body.list as Record<string, unknown>[]).flatMap(normaliseRecord))
+    const pages = finiteNumber(body.pages) ?? 1
+    if (pageNo >= pages || pageNo >= MAX_RECORD_PAGES) return records
+    pageNo += 1
+  }
+}
