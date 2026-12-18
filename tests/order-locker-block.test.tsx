@@ -141,7 +141,11 @@ function holderOrder(over: Record<string, unknown> = {}): Record<string, unknown
       passcodeId: 7,
       type: 'period',
       start: Date.parse('2026-12-18T10:00:00Z'),
-      end: Date.parse('2026-12-21T10:00:00Z'),
+      // TICKET-048B — יחסי לשעון, בכיוון הבטוח (R38): הקוד הזה אמור להיות **חי**
+      // בכל ריצה, והתאריך הקבוע שעמד כאן היה פג מעצמו ב-21.12.2026 ומדליק את
+      // השורה האדומה בכל בדיקת מחזיק בקובץ. `start`/`assignedAt` נשארים קבועים —
+      // הם לעולם אינם נמדדים מול השעון.
+      end: Date.now() + 72 * 3_600_000,
       assignedAt: Date.parse('2026-12-18T10:00:00Z'),
     },
     ...over,
@@ -179,8 +183,16 @@ function formatEnd(end: number): string {
   })
 }
 
-/** ה-end השמור של קוד חד-פעמי — 6 שעות מרגע השיוך, כפי שהשרת כתב אותו. */
-const ONE_TIME_END = Date.parse('2026-12-18T16:00:00Z')
+/**
+ * ה-end השמור של קוד חד-פעמי — 6 שעות מרגע השיוך, כפי שהשרת כתב אותו.
+ *
+ * TICKET-048B — **יחסי לשעון, בכיוון הבטוח (R38).** מאז שהכרטיס מסתיר את שורת
+ * התוקף על קוד שפג, ה-end הזה נמדד מול השעון, ו-`2026-12-18T16:00Z` הקבוע כבר
+ * היה בעבר בזמן שנכתבה השורה הזאת — כלומר הבדיקה הייתה טוענת «קוד חי» על
+ * פיקסצ'רה פגה, ומאדימה על המימוש הנכון. חסם עליון בעתיד הוא הכיוון שאינו
+ * מתהפך מעצמו.
+ */
+const ONE_TIME_END = Date.now() + 6 * 3_600_000
 
 function urlsCalled(): string[] {
   return h.adminFetch.mock.calls.map(c => c[0] as string)
@@ -286,7 +298,8 @@ describe('«שייך לוקר וצור קוד»', () => {
     passcodeId: 42,
     type: 'period',
     start: Date.parse('2026-12-18T12:00:00Z'),
-    end: Date.parse('2026-12-21T12:00:00Z'),
+    // TICKET-048B — יחסי לשעון, בכיוון הבטוח (R38), מאותה סיבה כמו ב-`holderOrder`.
+    end: Date.now() + 72 * 3_600_000,
     assignedAt: Date.parse('2026-12-18T12:00:00Z'),
   }
 
