@@ -263,36 +263,70 @@ function owes(debt: Record<string, unknown>, orderNumber = 1009) {
   }
 }
 
-describe('POST assign — the sync runs first, and only for this locker (R47)', () => {
-  it('syncs exactly one order — the holder of the requested lock — and does not sweep', async () => {
-    await assignReq(VALID)
+describe('POST assign — no sweep here at all (R55)', () => {
+  // The arithmetic, loaded as an assertion rather than described in a comment.
+  // Every remote call is capped at REQUEST_TIMEOUT_MS and an in-flight request is
+  // never cancelled, so assign's own code path — token, listLocks, createPasscode
+  // — is already three serial requests. One sync page is the smallest sweep there
+  // is, and it brings the total to exactly maxDuration with nothing to spare;
+  // a single auth retry inside any one call (login + resend) pushes it past.
+  //
+  // So there is no budget B for which assign can sweep and still answer in time.
+  // The resolution is not to shrink B until the claim is technically true: assign
+  // does not sweep, and the whole sweep lives in `assignments`, where nobody is
+  // standing at the locker waiting for a code. The price is one locker shown as
+  // taken until the next load of that page; the price of keeping the convenience
+  // is a 504 while the owner waits for a code that may already exist on the lock.
+  it('cannot afford a sweep: the code path alone fills the request budget', async () => {
+    // R52 — the number is imported, never retyped: if the client's timeout moves,
+    // this arithmetic moves with it. importActual because this suite mocks ttlock.
+    const { REQUEST_TIMEOUT_MS } = await vi.importActual<typeof import('@/lib/ttlock')>(
+      '@/lib/ttlock'
+    )
+    const CODE_PATH_MS = REQUEST_TIMEOUT_MS * 3 // token + listLocks + createPasscode
+    const ONE_SYNC_PAGE_MS = REQUEST_TIMEOUT_MS
+    const AUTH_RETRY_MS = REQUEST_TIMEOUT_MS * 2 // login + resend, inside one call
 
-    expect(h.syncLockerPickups).toHaveBeenCalledTimes(1)
-    const arg = h.syncLockerPickups.mock.calls[0]?.[0]
-    expect(arg?.onlyLockId).toBe(LOCK_A)
-    // R48 — a release that happens here must not wait for the gateway delete.
-    expect(arg?.awaitDelete).toBe(false)
+    expect(CODE_PATH_MS).toBe(45_000)
+    expect(CODE_PATH_MS + ONE_SYNC_PAGE_MS).toBe(assignMaxDuration * 1_000)
+    expect(CODE_PATH_MS + ONE_SYNC_PAGE_MS + AUTH_RETRY_MS).toBeGreaterThan(
+      assignMaxDuration * 1_000
+    )
   })
 
-  // R37's evidence lives in lockerPendingDeletes, and clearExpiredDebts deletes
-  // lapsed entries — so pruning BEFORE the sync would throw away the very codes
-  // that prove the parcel is gone. This ordering is the correction to the ticket.
-  it('runs sync → prune → check, in that order', async () => {
+  it('never calls the sweep', async () => {
     await assignReq(VALID)
 
-    expect(h.stages).toEqual(['sync', 'prune'])
-    expect(h.clearExpiredDebts).toHaveBeenCalledWith(LOCK_A)
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+    expect(h.createPasscode).toHaveBeenCalledTimes(1)
   })
 
-  it('still assigns when the sync throws — the owner is not left without a code', async () => {
-    h.syncLockerPickups.mockRejectedValue(new Error('ttlock down'))
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  // The blocking itself does not depend on the sweep: R9 writes the debt in the
+  // same transaction as the release, so what assign reads from Firestore is
+  // already correct without any gateway call. A skipped sweep costs freshness,
+  // never correctness — and that is why skipping is safe.
+  it('still blocks correctly with no sweep: the stored state is enough', async () => {
+    fake.orders().set('held', {
+      orderNumber: 777,
+      locker: { lockId: LOCK_A, code: '14418730', passcodeId: 1, type: 'one_time', end: NOW + HOUR },
+    })
 
     const res = await assignReq(VALID)
+    const payload = await res.json()
 
-    expect(res.status).toBe(200)
-    expect(h.createPasscode).toHaveBeenCalledTimes(1)
-    expect(spy.mock.calls.flat().map(String).join(' ')).not.toContain('ttlock down')
+    expect(res.status).toBe(409)
+    expect(payload.error).toBe('locker_taken')
+    expect(h.syncLockerPickups).not.toHaveBeenCalled()
+    expect(h.createPasscode).not.toHaveBeenCalled()
+  })
+
+  // Pruning stays: it is a Firestore write with no gateway call in it, and it is
+  // what keeps a lapsed debt from blocking a locker for ever.
+  it('still prunes lapsed debts before deciding', async () => {
+    await assignReq(VALID)
+
+    expect(h.stages).toEqual(['prune'])
+    expect(h.clearExpiredDebts).toHaveBeenCalledWith(LOCK_A)
   })
 })
 
