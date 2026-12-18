@@ -167,7 +167,20 @@ function patchOrder(id: string, patch: Record<string, unknown>) {
   h.fake.orders().set(id, { ...(h.fake.order(id) ?? {}), ...patch })
 }
 
-const HELD = { lockId: LOCK_A, number: 1, code: 'OLDCODE', passcodeId: 777, type: 'period', start: 1, end: 2, assignedAt: 3 }
+/** TICKET-046 (R38/R40) — `end` must be LIVE and relative to the clock. With the
+ *  old `end: 2` the release path now reads this locker as lapsed (R40), and the
+ *  debt assertion below would pin «הקוד תקף עד 1.1.1970». */
+const HELD_END = Date.now() + 6 * 3600 * 1000
+const HELD = {
+  lockId: LOCK_A,
+  number: 1,
+  code: 'OLDCODE',
+  passcodeId: 777,
+  type: 'period',
+  start: Date.now() - 1_000,
+  end: HELD_END,
+  assignedAt: Date.now() - 1_000,
+}
 
 beforeEach(() => {
   vi.restoreAllMocks()

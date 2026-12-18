@@ -338,6 +338,37 @@ describe('releaseLocker — codeAlreadyUsed', () => {
     expect(order?.lockerPendingLockIds ?? []).toEqual([])
   })
 
+  // R40 — `end` is the source of truth (R12). A code whose window has passed
+  // opens nothing, so there is nothing to block and nothing to delete: a debt
+  // here would block a free locker, and a pendingUntil would point into the past.
+  it('a locker whose code already lapsed owes nothing and is not deleted', async () => {
+    patchOrder('o1', { locker: { ...HELD, end: LAPSED_END } })
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome).toEqual({ released: true, codeDeleted: false, reason: 'code_expired' })
+    expect(h.deletePasscode).not.toHaveBeenCalled()
+    const order = h.fake.order('o1')
+    expect(order?.locker).toBeUndefined()
+    expect(order?.lockerReleasedAt).toEqual(expect.any(Number))
+    expect(order?.releasedBy).toBe('admin')
+    expect(order?.lockerPendingDeletes ?? []).toEqual([])
+    expect(order?.lockerPendingLockIds ?? []).toEqual([])
+  })
+
+  // The boundary: `end` exactly at now is lapsed, the same way
+  // blockingPendingDelete stops blocking at `end`, so the two never disagree.
+  it('still owes a debt while the code has a second left to run', async () => {
+    patchOrder('o1', { locker: { ...HELD, end: Date.now() + 10_000 } })
+    h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
+
+    const outcome = await releaseLocker({ orderId: 'o1', by: 'admin' })
+
+    expect(outcome.codeDeleted).toBe(false)
+    expect(outcome.pendingUntil).toEqual(expect.any(Number))
+    expect(h.deletePasscode).toHaveBeenCalledTimes(1)
+  })
+
   // A used PERIOD code still opens the lock until `end` — "it was used" is only
   // evidence for a one-time code, which is spent by being used (R5).
   it('a used period code still owes a debt and is still deleted', async () => {
