@@ -74,11 +74,15 @@ const LIVE_END = NOW + SIX_HOURS
 /** A code whose window has passed: it opens nothing, so it blocks nothing (R12). */
 const LAPSED_END = NOW - SIX_HOURS
 
-/** The locker o1 holds in most cases. */
+/**
+ * The locker o1 holds in most cases. R34 — every code here is synthetic and
+ * patterned on purpose: no passcode that was ever generated at a real lock may
+ * enter a fixture, however convenient an example it makes.
+ */
 const HELD = {
   lockId: LOCK_A,
   number: 1,
-  code: '0563456',
+  code: '1234567',
   passcodeId: 777,
   type: 'period' as const,
   start: NOW - 1_000,
@@ -180,7 +184,7 @@ describe('releaseLocker — the delete succeeds', () => {
       {
         lockId: LOCK_A,
         number: 1,
-        code: '0563456',
+        code: '1234567',
         passcodeId: 777,
         end: HELD.end,
         lastTriedAt: expect.any(Number),
@@ -251,7 +255,7 @@ describe.each([
       {
         lockId: LOCK_A,
         number: 1,
-        code: '0563456',
+        code: '1234567',
         passcodeId: 777,
         end: HELD.end,
         lastTriedAt: expect.any(Number),
@@ -628,7 +632,7 @@ describe('retryPendingDelete', () => {
   // name, so "which debt matters" has exactly one definition in the file.
   it('spends its one gateway call on the blocking debt, not on a lapsed one', async () => {
     const lapsed = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: LAPSED_END }
-    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: LIVE_END }
+    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '1234567', end: LIVE_END }
     patchOrder('o1', { lockerPendingDeletes: [lapsed, blocking], lockerPendingLockIds: [LOCK_A, LOCK_A] })
 
     const result = await retryPendingDelete({ orderId: 'o1', lockId: LOCK_A })
@@ -659,7 +663,7 @@ describe('retryPendingDelete', () => {
   // the id while a live debt still owes it and re-let a locker whose code opens.
   it('keeps the blocking debt when the lock refuses, having pruned the lapsed one', async () => {
     const lapsed = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 701, end: LAPSED_END }
-    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '0563456', end: LIVE_END }
+    const blocking = { ...OLD_DEBT, lockId: LOCK_A, number: 1, passcodeId: 777, code: '1234567', end: LIVE_END }
     patchOrder('o1', { lockerPendingDeletes: [lapsed, blocking], lockerPendingLockIds: [LOCK_A, LOCK_A] })
     h.deletePasscode.mockRejectedValue(new h.TTLockError(-3003, 'lock is busy'))
 

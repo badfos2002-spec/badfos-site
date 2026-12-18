@@ -74,7 +74,7 @@ const LOCKS = [
   { lockId: LOCK_UNNAMED, name: 'מנעול לוקר 3', battery: 90, mac: 'C5:40:E0:9C:8C:C3' },
 ]
 
-const PASSCODE = { id: 10236, code: '0563456', start: 1_764_000_000_000, end: 1_764_021_600_000 }
+const PASSCODE = { id: 10236, code: '1234567', start: 1_764_000_000_000, end: 1_764_021_600_000 }
 
 function seed() {
   return {

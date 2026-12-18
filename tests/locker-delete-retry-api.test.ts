@@ -66,7 +66,7 @@ const DEBT = {
   lockId: LOCK_A,
   number: 1,
   passcodeId: 777,
-  code: '0563456',
+  code: '1234567',
   end: LIVE_END,
   lastTriedAt: NOW - 1_000,
   reason: '-3003',
@@ -324,8 +324,8 @@ describe('POST /api/admin/ttlock/locker-delete-retry', () => {
     const res = await retryReq(VALID)
     const text = await res.text()
 
-    expect(text).not.toContain('0563456')
-    expect(loggedText(spies)).not.toContain('0563456')
+    expect(text).not.toContain('1234567')
+    expect(loggedText(spies)).not.toContain('1234567')
   })
 
   // §8.3 — the route inherits a platform default shorter than the 15-second
