@@ -291,7 +291,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     ])
     const { syncLockerPickups } = await load()
 
-    expect(await syncLockerPickups()).toMatchObject({ released: 1 })
+    expect(await syncLockerPickups({ budgetMs: 120_000 })).toMatchObject({ released: 1 })
     expect(fake.order('o1')?.pickedUpAt).toBe(PICKED_AT)
   })
 
@@ -371,7 +371,7 @@ describe('syncLockerPickups — what counts as a pickup', () => {
     mockFetch([LOGIN_OK, noise(1), noise(2), noise(3), noise(4), noise(5)])
     const { syncLockerPickups } = await load()
 
-    const out = await syncLockerPickups()
+    const out = await syncLockerPickups({ budgetMs: 120_000 })
 
     expect(out).toMatchObject({ checked: 1, released: 0, failed: 0 })
     // Still held, still showing the order — the safe side.
