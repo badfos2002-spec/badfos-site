@@ -2,6 +2,7 @@
 // payment-verified routes and lib/meta-purchase.ts use: collection(name).doc(id)
 // get/update, collection(name).where(...).limit(n).get(), and runTransaction.
 // TICKET-045 added, additively: the '>' operator and transaction.get(query).
+// TICKET-046D added, additively: 'array-contains-any', with Firestore's 1..30 limit.
 // Not a test file — imported by meta-purchase-*.test.ts.
 //
 // Two properties the tests depend on and a naive fake would not have:
@@ -129,6 +130,22 @@ export function createFakeOrdersDb(seed: Record<string, Record<string, Data>> = 
     // (R3). A document without the field matches nothing, as in Firestore.
     if (op === 'array-contains') {
       return Array.isArray(actual) && actual.includes(value)
+    }
+    // TICKET-046D — 'array-contains-any' is how "which of THESE locks owes a code"
+    // is asked in one query instead of one per lock. R63: Firestore rejects a list
+    // longer than 30, and a fake that accepts 31 happily would be green with no
+    // contact with the behaviour it claims to stand in for — so it refuses too,
+    // here, where there are eight locks and it costs nothing to put the wall up.
+    if (op === 'array-contains-any') {
+      if (!Array.isArray(value)) {
+        throw new Error('array-contains-any needs an array')
+      }
+      if (value.length === 0 || value.length > 30) {
+        throw new Error(
+          `array-contains-any takes 1..30 values, got ${value.length}`
+        )
+      }
+      return Array.isArray(actual) && value.some((v) => actual.includes(v))
     }
     return actual === value
   }
