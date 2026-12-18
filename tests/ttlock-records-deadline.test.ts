@@ -292,6 +292,38 @@ describe('readUnlockRecords — the sibling that carries a budget', () => {
     expect(records.map((r) => r.recordId)).toEqual([101, 102])
   })
 
+  // R53c — the auth chain's LENGTH, counted against the real client rather than
+  // asserted from a comment. It is five because accessTokenFor tries refresh and
+  // its catch falls through to a full login, and callV3 then logs in and resends
+  // on an auth errcode: refresh → login → send → login → send.
+  //
+  // This 5 is NOT MAX_RECORD_PAGES. The two are equal today by coincidence, which
+  // is exactly why the chain has its own name: a reader who "fixes" one to the
+  // other would make every budget follow the page cap instead of the auth chain,
+  // and nothing would go red.
+  it('one call is MAX_AUTH_CHAIN_FETCHES requests in the worst case', async () => {
+    const { readUnlockRecords, MAX_AUTH_CHAIN_FETCHES, MAX_RECORD_PAGES } = await load()
+    // A short-lived token, so the next call takes the refresh path.
+    mockFetch([
+      { ...LOGIN_OK, expires_in: 3600 },
+      page(1, 1, 101),
+      // The chain under test, in order:
+      { errcode: 10011, errmsg: 'invalid refresh token' }, // refresh fails
+      { ...LOGIN_OK, expires_in: 3600 }, //                   full login
+      { errcode: 10003, errmsg: 'invalid token' }, //          send, answered with an auth errcode
+      { ...LOGIN_OK, expires_in: 3600 }, //                    login again
+      page(1, 1, 102), //                                      resend
+    ])
+
+    await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() + 600_000 })
+    calls.length = 0
+    await readUnlockRecords({ lockId: LOCK_ID, since: SINCE, deadlineAt: Date.now() + 600_000 })
+
+    expect(calls).toHaveLength(MAX_AUTH_CHAIN_FETCHES)
+    // Stated as a fact, so the coincidence is on the record and not relied upon.
+    expect(MAX_AUTH_CHAIN_FETCHES).toBe(MAX_RECORD_PAGES)
+  })
+
   it('exports the two constants a caller needs to size its own budget (R52)', async () => {
     const { REQUEST_TIMEOUT_MS, MAX_RECORD_PAGES } = await load()
     expect(REQUEST_TIMEOUT_MS).toBe(15_000)
