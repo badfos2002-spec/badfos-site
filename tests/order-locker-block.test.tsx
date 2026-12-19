@@ -74,7 +74,14 @@ function res(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body }
 }
 
-type Routes = { locks?: unknown; assign?: unknown; release?: unknown; retry?: unknown; renew?: unknown }
+type Routes = {
+  locks?: unknown
+  assign?: unknown
+  release?: unknown
+  retry?: unknown
+  renew?: unknown
+  notify?: unknown
+}
 /** TICKET-046D — POST /api/admin/ttlock/locker-delete-retry, with its payload. */
 const RETRY_URL = '/api/admin/ttlock/locker-delete-retry'
 let retryBodies: unknown[] = []
@@ -83,11 +90,20 @@ let retryBodies: unknown[] = []
 const RENEW_URL = '/api/admin/ttlock/renew'
 let renewBodies: unknown[] = []
 
+/** TICKET-049A — POST /api/admin/ttlock/notify, with every body it was sent. The
+ *  route has shipped since 047A with NO caller at all, so every call recorded here
+ *  is new behaviour. */
+const NOTIFY_URL = '/api/admin/ttlock/notify'
+let notifyBodies: unknown[] = []
+const RESEND_BUTTON = 'שלח שוב ללקוח'
+const RESEND_BUSY = 'שולח שוב…'
+
 /** adminFetch לפי כתובת. כל כתובת שלא הוגדרה זורקת — כדי שקריאה לא צפויה תיראה. */
 function routes(map: Routes) {
   h.adminFetch.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === RETRY_URL) retryBodies.push(JSON.parse(String(init?.body ?? '{}')))
     if (url === RENEW_URL) renewBodies.push(JSON.parse(String(init?.body ?? '{}')))
+    if (url === NOTIFY_URL) notifyBodies.push(JSON.parse(String(init?.body ?? '{}')))
     if (url === LOCKS_URL) {
       if (!map.locks) throw new Error('locks route not stubbed')
       return map.locks
@@ -107,6 +123,10 @@ function routes(map: Routes) {
     if (url === RENEW_URL) {
       if (!map.renew) throw new Error('renew route not stubbed')
       return map.renew
+    }
+    if (url === NOTIFY_URL) {
+      if (!map.notify) throw new Error('notify route not stubbed')
+      return map.notify
     }
     throw new Error(`unexpected adminFetch: ${url}`)
   })
@@ -201,6 +221,7 @@ function urlsCalled(): string[] {
 beforeEach(() => {
   retryBodies = []
   renewBodies = []
+  notifyBodies = []
   h.adminFetch.mockReset()
   routes({ locks: res(200, { locks: LOCKS }) })
   Object.defineProperty(navigator, 'clipboard', {
@@ -570,6 +591,23 @@ describe('שטחי לחיצה במובייל', () => {
     for (const name of [RENEW_CONFIRM, 'ביטול']) {
       expect(screen.getByRole('button', { name }).className).toMatch(/\bh-11\b|\bmin-h-\[44px\]/)
     }
+  })
+
+  it('«שלח שוב ללקוח» גם הוא, והרצפה אינה מאחורי prefix (TICKET-049A)', async () => {
+    routes({ locks: res(200, { locks: LOCKS }) })
+    await renderExpanded([notified(leg(false, 'whatsapp_failed'), leg(true))], 1601)
+
+    // 048B's floor was forgotten here and caught only AFTER the report — deleting it
+    // from all three buttons reddened 0 of 166. This case is the reason the next one
+    // cannot repeat that.
+    //
+    // NOT the `\b…\b` regex the three cases above use: `\bh-11\b` matches INSIDE
+    // `sm:h-11`, because `\b` sits happily between `:` and `h`. A floor that only
+    // applies from the `sm` breakpoint is no floor at 390 — which is the width this
+    // whole describe exists for (049 candidate no. 6). `(^|\s)` is what refuses it.
+    const cls = within(block()).getByRole('button', { name: RESEND_BUTTON }).className
+    expect(cls).toMatch(/(^|\s)(h-11|min-h-\[44px\])(\s|$)/)
+    expect(cls).not.toMatch(/(^|\s)sm:(h-11|min-h-\[44px\])(\s|$)/)
   })
 })
 
@@ -1379,5 +1417,458 @@ describe('TICKET-048B — קוד שפג בכרטיס (TDD 4/5/7, R38)', () => {
 
     const option = within(block()).getByRole('option', { name: 'לוקר 3 — תפוס (#1601)' }) as HTMLOptionElement
     expect(option.disabled).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-049A — «שלח שוב ללקוח»: הצרכן הראשון של /api/admin/ttlock/notify
+// ---------------------------------------------------------------------------
+//
+// הראוט מוזג ב-047A ונשאר בלי קורא: `git grep "ttlock/notify"` על הבסיס 4fd670a
+// מחזיר את קובץ הראוט ואת הסוויטה שלו בלבד. כלומר הבעלים ראה «וואטסאפ לא נשלח»
+// ולא הייתה לו שום פעולה. הבדיקות כאן הן על הכפתור בלבד — הראוט בדוק משלו
+// (tests/locker-notify-api.test.ts) ואינו שייך לטיקט הזה.
+//
+// TDD 7 — אין רשת אמיתית: `tests/setup.ts` חוסם, `adminFetch` ממוקק, ו-`routes()`
+// זורק על כל כתובת שלא הוגדרה, כך שקריאה לא צפויה נראית מיד.
+
+/**
+ * שלושת המשפטים הרגעיים, כפי שהוכרעו (יואב, 19.12.2026) — **«ניסינו» ולא «נשלח»,
+ * וזה העיקר.** `notifyLockerCustomer` לעולם אינו זורק, ולכן הראוט מחזיר 200
+ * `{ notify }` גם כששתי הרגליים `sent:false`; ובנתיב החי היום רגל הוואטסאפ נכשלת
+ * ב**כל** לחיצה, כי `MANYCHAT_PICKUP_LOCKER_FLOW_NS` אינו קיים בפרודקשן
+ * (`manychat.ts:491-496`, וההערה שם אומרת זאת במפורש). «ההודעה נשלחה שוב» על
+ * `res.ok` היה אפוא משפט שקרי בכל לחיצה — מחלקת ה-✓ ש-R43 פסל.
+ *
+ * המשפט טוען על **הקריאה**, לא על מה שהלקוח קיבל. R43 חל גם כששתי הרגליים `true`:
+ * הצלחת הוואטסאפ פירושה שהתבנית יצאה, לא שהקוד הגיע.
+ */
+const RESEND_SOME = 'ניסינו לשלוח שוב — הפירוט בשורות למטה'
+const RESEND_NONE = 'ניסינו לשלוח שוב, ואף הודעה לא יצאה'
+const RESEND_FAILED = 'לא הצלחנו לשלוח שוב'
+
+/** תשובת 200 של הראוט: `{ notify }` ובו שתי רגליים. */
+function notifyRes(whatsapp: ReturnType<typeof leg>, email: ReturnType<typeof leg>) {
+  return res(200, { notify: { whatsapp, email } })
+}
+
+/** הזמנה שיש עליה רישום שליחה — המצב היחיד שבו הכפתור קיים. ברירת המחדל היא
+ *  **הנתיב החי**: הוואטסאפ נכשל, המייל יצא. */
+function withNotify(
+  whatsapp = leg(false, 'whatsapp_failed'),
+  email = leg(true)
+): Record<string, unknown> {
+  return notified(whatsapp, email)
+}
+
+async function resend(response: unknown, order = withNotify()) {
+  routes({ locks: res(200, { locks: LOCKS }), notify: response })
+  await renderExpanded([order], 1601)
+  fireEvent.click(within(block()).getByRole('button', { name: RESEND_BUTTON }))
+  await act(async () => {})
+}
+
+describe('TICKET-049A — «שלח שוב ללקוח»: הכפתור ומשטח הבקשה', () => {
+  it('מופיע רק כשיש לוקר וגם רישום שליחה (TDD 1)', async () => {
+    await renderExpanded([withNotify()], 1601)
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
+
+    cleanup()
+    // לוקר **בלי** `notify` — הזמנות מלפני 047, והמרוץ של 047A — נשאר בלי כפתור
+    // ביודעין (מועמד 049 מס' 7), אף שהראוט היה מקבל את הקריאה: «שלח שוב» בלי
+    // שליחה ראשונה הוא פיצ'ר אחר. הגבול נבדק כאן כדי שלא ייסגר בשקט לכאן או לכאן.
+    await renderExpanded([holderOrder()], 1601)
+    expect(within(block()).queryByRole('button', { name: RESEND_BUTTON })).toBeNull()
+
+    cleanup()
+    await renderExpanded([pickupOrder()])
+    expect(within(block()).queryByRole('button', { name: RESEND_BUTTON })).toBeNull()
+  })
+
+  it('לחיצה שולחת קריאה אחת, ובגוף יש orderId בלבד (TDD 2)', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+
+    // `toEqual` ולא `toMatchObject`: שדה נוסף חייב להאדים, ו-`expectedPasscodeId`
+    // הוא השדה שמעתיקים לכאן מ-renew בלי לחשוב. הוא אינו חסר כאן — **השומר כבר
+    // קיים, בשכבה היחידה שבה הוא אומר משהו:** `notify/route.ts:43` קורא את
+    // ה-passcodeId מהמסמך ומצמיד אותו, ו-`locker-notify.ts:136`+`:156` מסרבים
+    // לשלוח ולרשום אם הקוד התחלף באמצע הטיסה. שדה כזה מהדפדפן היה משכפל שומר קיים
+    // ברמה הלא-נכונה, ו-§8.1 אוסר על הראוט לקחת ערכים כאלה מהלקוח ממילא.
+    expect(notifyBodies).toEqual([{ orderId: 'o2' }])
+    expect(urlsCalled().filter(u => u === NOTIFY_URL)).toHaveLength(1)
+  })
+
+  it('אין רשת אמיתית: רק המנעולים וה-notify נקראים (TDD 7)', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+
+    for (const url of urlsCalled()) expect([LOCKS_URL, NOTIFY_URL]).toContain(url)
+    expect(urlsCalled()).toContain(NOTIFY_URL)
+  })
+})
+
+describe('TICKET-049A — התצוגה נגזרת מהמסמך, לא מהתשובה (TDD 3 — הגלאי המרכזי)', () => {
+  it('200 עם notify הפוך מזה שבמסמך — המסך מציג את זה שבמסמך', async () => {
+    // המסמך: הוואטסאפ נכשל, המייל יצא. התשובה אומרת את ההפך **בשתי** הרגליים.
+    await resend(notifyRes(leg(true), leg(false, 'no_email')))
+
+    // הקריאה באמת קרתה. בלי השורה הזאת כל ה-`it` עובר גם מול כפתור שאינו עושה
+    // דבר — «המסך מציג את המסמך» היא טענה שלילית, והיא נכונה גם כשלא קרה כלום
+    // (R74: טענה על התוכן אינה טענה שהדבר קרה).
+    expect(urlsCalled().filter(u => u === NOTIFY_URL)).toHaveLength(1)
+    // והתשובה אכן נצרכה — המשפט הרגעי נגזר ממנה, ולכן הוא עד לכך שה-200 הגיע
+    // והוכרע. בלעדיו «לא קראנו לתשובה בכלל» ו«קראנו ולא חיווטנו» נראים זהים.
+    expect(within(block()).getByText(RESEND_SOME)).toBeTruthy()
+
+    const scope = within(block())
+    expect(scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')).toBeTruthy()
+    expect(scope.getByText('מייל: הקוד נשלח')).toBeTruthy()
+    // ומה שהתשובה הייתה מציירת אילו חוּוטה לתצוגה:
+    expect(scope.queryByText('וואטסאפ: התבנית יצאה')).toBeNull()
+    expect(scope.queryByText('מייל לא נשלח (לא נשלח מייל: אין כתובת מייל בהזמנה)')).toBeNull()
+  })
+
+  it('ומה שכן מזיז את שתי השורות הוא המסמך עצמו', async () => {
+    await resend(notifyRes(leg(true), leg(false, 'no_email')))
+
+    // בלי הכיוון הזה, שתי ההשוואות שלמעלה עוברות גם על שורות מקובעות או על שורות
+    // שאינן מורכבות כלל. כאן נראה שהן **יכולות** להשתנות, ושמה שמשנה אותן הוא
+    // המאזין החי: `onOrdersSnapshot` → `setOrders` (page.tsx:119-121).
+    await act(async () => {
+      h.emit!([withNotify(leg(true), leg(false, 'no_email'))])
+    })
+
+    const scope = within(block())
+    expect(scope.getByText('וואטסאפ: התבנית יצאה')).toBeTruthy()
+    expect(scope.getByText('מייל לא נשלח (לא נשלח מייל: אין כתובת מייל בהזמנה)')).toBeTruthy()
+  })
+})
+
+describe('TICKET-049A — המשפט הרגעי: «ניסינו», לא «נשלח» (TDD 8)', () => {
+  it.each([
+    ['שתי הרגליים יצאו', leg(true), leg(true), RESEND_SOME],
+    ['רק המייל יצא — הנתיב החי היום', leg(false, 'whatsapp_failed'), leg(true), RESEND_SOME],
+    ['רק התבנית יצאה', leg(true), leg(false, 'no_email'), RESEND_SOME],
+    ['אף רגל לא יצאה, ועדיין 200', leg(false, 'whatsapp_failed'), leg(false, 'no_email'), RESEND_NONE],
+  ])('%s → המשפט שבטבלה', async (_case, whatsapp, email, expected) => {
+    await resend(notifyRes(whatsapp, email))
+
+    expect(within(block()).getByText(expected)).toBeTruthy()
+    // ושהמשפט השני אינו שם: בלי זה «תמיד להציג את הראשון» עובר את שלוש השורות
+    // הראשונות, וזה בדיוק הגלאי של «200 אינו נשלח».
+    const other = expected === RESEND_SOME ? RESEND_NONE : RESEND_SOME
+    expect(within(block()).queryByText(other)).toBeNull()
+  })
+
+  it('שני המשפטים שונים, ואף אחד אינו טוען שההודעה או הקוד הגיעו ללקוח (R43)', () => {
+    expect(RESEND_SOME).not.toBe(RESEND_NONE)
+    for (const text of [RESEND_SOME, RESEND_NONE]) {
+      expect(text).toContain('ניסינו')
+      expect(text).not.toContain('נשלח ללקוח')
+      expect(text).not.toContain('הקוד נשלח')
+    }
+  })
+
+  it('המשפט אינו מצטט את מחרוזות §7, אחרת הגלאי המרכזי מת', () => {
+    // אילו המשפט הרגעי היה מדפיס «וואטסאפ: התבנית יצאה» מתוך התשובה, TDD 3 לא היה
+    // יכול להבחין בין הודעה רגעית מותרת לבין תצוגה מחווטת לתשובה.
+    for (const text of [RESEND_SOME, RESEND_NONE, RESEND_FAILED]) {
+      expect(text).not.toContain('וואטסאפ')
+      expect(text).not.toContain('מייל')
+    }
+  })
+
+  it('ה-reason של התשובה לעולם אינו מגיע למסך (R35)', async () => {
+    // R34 — טלפון וקוד סינתטיים. רגל הוואטסאפ מכניסה ל-`reason` טקסט חריגה גולמי
+    // (`manychat.ts:526`), ולכן תשובה היא מקור אפשרי לקוד ולטלפון בדיוק כמו המסמך.
+    await resend(notifyRes(leg(false, 'unparseable IL phone: 0509998877 code 14418730'), leg(false, 'no_email')))
+
+    const text = block().textContent ?? ''
+    expect(text).not.toContain('0509998877')
+    expect(text).not.toContain('14418730')
+    expect(within(block()).getByText(RESEND_NONE)).toBeTruthy()
+  })
+})
+
+describe('TICKET-049A — המשפט מוצמד ל-passcodeId שלו (TDD 9 / F6)', () => {
+  it('נעלם כשהכרטיס עובר לקוד אחר', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+    expect(within(block()).getByText(RESEND_SOME)).toBeTruthy()
+
+    // «שחרר ואז שייך» מביא לכרטיס קוד אחר לגמרי. המשפט מתאר שליחה אחת, של הקוד
+    // ההוא, ובלי ההצמדה הוא היה יושב ליד שיוך חדש. זהות בלבד — את הזמן כבר מטפל
+    // הניסוח בזמן עבר (F6).
+    const moved = withNotify(leg(true), leg(true))
+    ;(moved.locker as Record<string, unknown>).passcodeId = 4242
+    await act(async () => {
+      h.emit!([moved])
+    })
+
+    expect(within(block()).queryByText(RESEND_SOME)).toBeNull()
+  })
+
+  it('ונשאר כל עוד זה אותו קוד', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+
+    // הכיוון השני, אחרת «אל תציג לעולם» היה עובר את הבדיקה שמעליה.
+    await act(async () => {
+      h.emit!([withNotify(leg(true), leg(true))])
+    })
+
+    expect(within(block()).getByText(RESEND_SOME)).toBeTruthy()
+  })
+})
+
+describe('TICKET-049A — הטוקנים והכשלים (TDD 4/5, R68)', () => {
+  /** `server_error` **אינו** ב-`lockerErrorText` ונשאר בגנרית במכוון (הכרעת יואב):
+   *  הוא תפיסת-הכול של throw לא צפוי, ומשפט עברית ייעודי היה מרמז שאנחנו יודעים
+   *  מה קרה. הגנרית נושאת את הסטטוס, וזה מה שדרוש לאבחון. השורה כאן קיימת כדי
+   *  שהוספת טוקן «לשם שלמות» תצטרך לעבור כאן קודם. */
+  const CASES: [string, number, string][] = [
+    ['bad_params', 400, 'הפרמטרים לא תקינים'],
+    ['order_not_found', 404, 'ההזמנה לא נמצאה'],
+    ['order_has_no_locker', 409, 'ההזמנה כבר לא מחזיקה לוקר — רענן את הדף'],
+    ['server_error', 500, 'השרת החזיר שגיאה (500)'],
+  ]
+
+  it.each(CASES)('%s → ההודעה שבטבלה', async (token, status, message) => {
+    await resend(res(status, { error: token }))
+
+    expect(within(block()).getByRole('alert').textContent).toBe(message)
+    // ושום משפט הצלחה לצידה — כישלון הקריאה אינו «ניסינו לשלוח שוב».
+    expect(within(block()).queryByText(RESEND_SOME)).toBeNull()
+    expect(within(block()).queryByText(RESEND_NONE)).toBeNull()
+  })
+
+  it('טוקן שאינו מוכר → הגנרית, ולא שתיקה ולא אנגלית (R68)', async () => {
+    await resend(res(418, { error: 'a_token_no_screen_knows' }))
+
+    const alert = within(block()).getByRole('alert')
+    expect(alert.textContent).toBe('השרת החזיר שגיאה (418)')
+    expect(alert.textContent).not.toContain('a_token_no_screen_knows')
+  })
+
+  it('נפילת הרשת עצמה אומרת משהו, ולא נבלעת (TDD 5)', async () => {
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      throw new Error('network down')
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RESEND_BUTTON }))
+    await act(async () => {})
+
+    expect(within(block()).getByRole('alert').textContent).toBe(RESEND_FAILED)
+  })
+
+  it('כישלון אינו מוחק את מה שהמסמך אומר על השליחה הקודמת', async () => {
+    await resend(res(500, { error: 'server_error' }))
+
+    const scope = within(block())
+    // R74 — **נמדד, לא נקרא.** מול סטאב שמחזיר 200 קבוע, הגרסה הראשונה של ה-`it`
+    // הזה עברה: היא טענה על **תוכן** השורות בלי לקבוע שהכישלון בכלל קרה, וזאת בדיוק
+    // המשפחה של «הלוג אינו נושא את הקוד» שעבר בלי שיהיה לוג. השורה הזאת היא מה
+    // שהופך את ה-`it` לטענה על תרחיש כישלון.
+    expect(scope.getByRole('alert').textContent).toBe('השרת החזיר שגיאה (500)')
+    expect(scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')).toBeTruthy()
+    expect(scope.getByText('מייל: הקוד נשלח')).toBeTruthy()
+  })
+})
+
+describe('TICKET-049A — נעילה בזמן הקריאה (TDD 6)', () => {
+  it('הכפתור קורא «שולח שוב…», חסום, ולחיצה שנייה אינה שולחת', async () => {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === NOTIFY_URL)
+        return new Promise(resolve => {
+          finish = resolve
+        })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RESEND_BUTTON }))
+    await act(async () => {})
+
+    // לחיצה כפולה = שתי הודעות ללקוח על אותו קוד, ושני רישומים. הראוט יענה 200
+    // לשתיהן, ולכן אין שום דבר למטה שיעצור את השנייה.
+    const busy = within(block()).getByRole('button', { name: RESEND_BUSY }) as HTMLButtonElement
+    expect(busy.disabled).toBe(true)
+    fireEvent.click(busy)
+    await act(async () => {})
+    expect(urlsCalled().filter(u => u === NOTIFY_URL)).toHaveLength(1)
+
+    await act(async () => {
+      finish(notifyRes(leg(true), leg(true)))
+    })
+
+    // ומשתחרר בסוף: בלי זה שליחה אחת נועלת את הכפתור לנצח.
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-049A — שני פגמים שנתפסו אחרי קומיט המימוש הראשון
+// ---------------------------------------------------------------------------
+//
+// שניהם נתפסו בקריאת הצילום, לא בבדיקה: אימות המרקאפ בהארנס משווה **מחרוזות
+// מחלקה**, ולא סדר אלמנטים ולא תוויות־מצב — ולכן שניהם עברו אותו.
+
+describe('TICKET-049A — ההודעה מצביעה לאן שהיא אומרת', () => {
+  it('יושבת מעל שתי השורות, כי היא מפנה «למטה»', async () => {
+    await resend(notifyRes(leg(true), leg(true)))
+
+    const scope = within(block())
+    const notice = scope.getByText(RESEND_SOME)
+    // שורת המסמך, לא שורת התשובה: התשובה אומרת ששתי הרגליים יצאו, והמסך מציג את
+    // מה שבמסמך (TDD 3). הגרסה הראשונה של ה-`it` הזה חיפשה את שורת התשובה והאדימה
+    // מהסיבה הלא-נכונה — היא סתרה את ההכרעה המרכזית של הטיקט בלי לומר זאת.
+    const waRow = scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')
+
+    // המשפט אומר «הפירוט בשורות למטה». כשההודעה מרונדרת **אחרי** השורות, «למטה»
+    // מצביע על שלושת הכפתורים, והמשפט נעשה שקרי על המסך — בדיוק המחלקה שהטיקט
+    // הזה קיים בשבילה. הסדר ב-DOM הוא הטענה, ולא המרחק בפיקסלים.
+    expect(notice.compareDocumentPosition(waRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('והקשר בין הניסוח לסדר נעול: מי שיהפוך את הכיוון חייב לעבור כאן', () => {
+    // בלי השורה הזאת אפשר «לתקן» את הפגם בכיוון השני — לשנות את המילה ל«למעלה»
+    // ולהשאיר את הסדר — והבדיקה שמעליה הייתה מאדימה בלי שאיש יבין למה.
+    expect(RESEND_SOME).toContain('למטה')
+  })
+})
+
+describe('TICKET-049A — תווית העסוק שייכת לפעולה שלה (R71)', () => {
+  /** פעולה אחרת של הכרטיס תלויה באוויר, בזמן שבלוק ה-notify מורכב מעליה. */
+  async function releaseInFlight() {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === RELEASE_URL)
+        return new Promise(resolve => {
+          finish = resolve
+        })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר לוקר' }))
+    await act(async () => {})
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר' }))
+    await act(async () => {})
+    return () => finish(res(200, {}))
+  }
+
+  it('שחרור באוויר אינו הופך את כפתור השליחה ל«שולח שוב…»', async () => {
+    const done = await releaseInFlight()
+
+    // `busy` משותף לשיוך, לשחרור, לחידוש ולשליחה. עד הטיקט הזה ארבע התוויות היו
+    // סותרות זו את זו — דיאלוג פתוח הסתיר את הכפתורים האחרים — ולכן השיתוף לא
+    // הזיק. בלוק ה-notify מורכב מעל הטרנרי, והוא הראשון שנראה יחד עם דיאלוג פתוח.
+    expect(within(block()).queryByRole('button', { name: RESEND_BUSY })).toBeNull()
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
+
+    await act(async () => {
+      done()
+    })
+  })
+
+  it('אבל הכפתור עדיין חסום בזמן אותו שחרור — הנעילה נשמרת, רק הטקסט נגמל', async () => {
+    const done = await releaseInFlight()
+
+    // הקוטל של התיקון עצמו: `disabled={resending}` במקום `disabled={busy || resending}`
+    // היה מרפא את התווית ופותח לחיצה על שליחה חוזרת באמצע שחרור.
+    const btn = within(block()).getByRole('button', { name: RESEND_BUTTON }) as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+
+    await act(async () => {
+      done()
+    })
+  })
+
+  it('ושליחה חוזרת באוויר אינה הופכת את «שחרר» ל«משחרר…»', async () => {
+    let finish: (value: unknown) => void = () => {}
+    h.adminFetch.mockImplementation(async (url: string) => {
+      if (url === LOCKS_URL) return res(200, { locks: LOCKS })
+      if (url === NOTIFY_URL)
+        return new Promise(resolve => {
+          finish = resolve
+        })
+      throw new Error(`unexpected adminFetch: ${url}`)
+    })
+    await renderExpanded([withNotify()], 1601)
+    fireEvent.click(within(block()).getByRole('button', { name: RESEND_BUTTON }))
+    await act(async () => {})
+
+    // «שחרר לוקר» אינו נושא `disabled`, ולכן הבעלים באמת מגיע לדיאלוג בזמן הזה.
+    fireEvent.click(within(block()).getByRole('button', { name: 'שחרר לוקר' }))
+    await act(async () => {})
+
+    expect(within(block()).getByRole('button', { name: 'שחרר' })).toBeTruthy()
+    expect(within(block()).queryByRole('button', { name: 'משחרר…' })).toBeNull()
+
+    await act(async () => {
+      finish(notifyRes(leg(true), leg(true)))
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TICKET-049A — קוד שפג אינו ניתן לשליחה חוזרת (הכרעת יואב, 19.12)
+// ---------------------------------------------------------------------------
+//
+// `isUsableLockerWindow` (manychat.ts:396-404) בודק **משך בלבד**: `one_time` מחזיר
+// true ללא תנאי, ו-`period` דורש `end - start >= שעה`. **אף ענף אינו בודק אם ה-end
+// עבר.** כלומר שליחה חוזרת על קוד שפג יוצאת באמת, והמייל נושא קוד שאינו פותח —
+// מתחת לשורה שהכרטיס עצמו מדפיס ואומרת שהקוד פג. כפתור ששולח קוד מת גרוע מהיעדר
+// כפתור: הלקוח מקבל משהו שנראה כמו עזרה ואינו.
+describe('TICKET-049A — קוד שפג אינו ניתן לשליחה חוזרת', () => {
+  const NOW_049 = Date.parse('2026-12-19T09:00:00Z')
+  const LAPSED_049 = Date.parse('2026-12-19T08:00:00Z')
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(NOW_049)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** הזמנה עם רישום שליחה **וקוד שפג** — שני התנאים שהכפתור היה נשען עליהם. */
+  function lapsedWithNotify() {
+    const o = withNotify()
+    ;(o.locker as Record<string, unknown>).end = LAPSED_049
+    return o
+  }
+
+  it('אין כפתור, אף שיש גם לוקר וגם notify', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    expect(within(block()).queryByRole('button', { name: RESEND_BUTTON })).toBeNull()
+  })
+
+  it('ואין בור לבעלים: הכרטיס אומר שהקוד פג ומציע «קוד חדש»', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    // המסלול הנכון כבר קיים ואינו דורש עברית חדשה — «קוד חדש ושלח ללקוח» עושה את
+    // שתי הפעולות יחד. בלי ה-`it` הזה, «פשוט להסתיר» היה עובר את הבדיקה שמעליו.
+    const scope = within(block())
+    expect(scope.getByText(`הקוד פג ב-${formatEnd(LAPSED_049)} — ההזמנה עדיין בלוקר 3`)).toBeTruthy()
+    expect(scope.getByRole('button', { name: 'קוד חדש' })).toBeTruthy()
+  })
+
+  it('ושתי שורות הרישום נשארות — מה שנשלח פעם עדיין מדווח', async () => {
+    await renderExpanded([lapsedWithNotify()], 1601)
+
+    // הסתרת הכפתור אינה הסתרת ההיסטוריה: §7 מדווח על השליחה שכן קרתה, והיא עדיין
+    // המידע היחיד שיש לבעלים על מה שהלקוח קיבל.
+    const scope = within(block())
+    expect(scope.getByText('וואטסאפ לא נשלח (שליחת הוואטסאפ נכשלה)')).toBeTruthy()
+    expect(scope.getByText('מייל: הקוד נשלח')).toBeTruthy()
+  })
+
+  it('וקוד חי באותה פיקסצ\'רה כן נושא כפתור — אחרת «אל תרכיב לעולם» היה עובר', async () => {
+    const live = withNotify()
+    ;(live.locker as Record<string, unknown>).end = NOW_049 + 3_600_000
+    await renderExpanded([live], 1601)
+
+    expect(within(block()).getByRole('button', { name: RESEND_BUTTON })).toBeTruthy()
   })
 })
