@@ -343,6 +343,18 @@ export default function OrderLockerBlock({
   // assign» must not leave it standing beside a brand-new assignment. Identity only
   // — the past tense already takes care of time.
   const [resendNotice, setResendNotice] = useState<{ passcodeId: number; text: string } | null>(null)
+  // TICKET-049A — a flag of this action's OWN, for the LABEL only. `busy` is shared by
+  // assign, release, renew and resend, and until this ticket that was harmless because
+  // the four labels could never be on screen together — an open dialog hid the rest.
+  // The notify block mounts ABOVE that ternary, so it is the first thing visible beside
+  // an open dialog: on shared `busy` a release in flight renamed this button «שולח
+  // שוב…» while nothing was being sent. The disabled state still reads `busy` as well,
+  // so a release in flight still blocks this button. It deliberately does NOT raise
+  // the shared `busy` either: doing so renamed the OPEN release dialog's button to
+  // «משחרר…» while a resend was the thing in flight. The two actions are
+  // independent and the server settles the race by passcodeId (§6), so neither needs
+  // to freeze the other — only the words follow the action (R71).
+  const [resending, setResending] = useState(false)
 
   // הטעינה מתבקשת רק כשהכרטיס הזה באמת צריך רשימה. העמוד אחראי לכך שתהיה
   // קריאה אחת בלבד (ref guard), גם כשכמה כרטיסים פתוחים.
@@ -478,7 +490,7 @@ export default function OrderLockerBlock({
    * never be pinned to a code the card moved on to while the request was in flight.
    */
   async function resendToCustomer(passcodeId: number) {
-    setBusy(true)
+    setResending(true)
     setError(null)
     setResendNotice(null)
     try {
@@ -497,7 +509,7 @@ export default function OrderLockerBlock({
         body: JSON.stringify({ orderId: order.id }),
       })
       const body = await res.json().catch(() => ({}))
-      setBusy(false)
+      setResending(false)
       if (!res.ok) {
         setError(lockerErrorText(res.status, body))
         return
@@ -511,7 +523,7 @@ export default function OrderLockerBlock({
       const anySent = notify?.whatsapp?.sent === true || notify?.email?.sent === true
       setResendNotice({ passcodeId, text: anySent ? RESEND_SOME : RESEND_NONE })
     } catch {
-      setBusy(false)
+      setResending(false)
       setError(RESEND_FAILED)
     }
   }
@@ -580,6 +592,18 @@ export default function OrderLockerBlock({
 
             {order.locker?.notify && (
               <>
+                {/* TICKET-049A — ABOVE the two rows, because the sentence says «הפירוט
+                    בשורות למטה». Rendered after them it pointed at the three buttons
+                    instead, which is a false sentence on screen — this ticket's own class.
+                    The rows themselves stay the DOCUMENT's claim and are never rewritten
+                    from the response: `onOrdersSnapshot` is a live listener
+                    (`lib/db.ts:298` → `setOrders`), so a resend's real result arrives on
+                    its own. This notice is the only thing the click itself may assert,
+                    and it is evidence about THIS call. */}
+                {resendNotice?.passcodeId === order.locker.passcodeId && (
+                  <p className="break-words text-sm font-medium text-gray-900">{resendNotice.text}</p>
+                )}
+
                 <div className="space-y-1 text-sm text-gray-600">
                   <p>
                     {order.locker.notify.whatsapp.sent
@@ -593,30 +617,36 @@ export default function OrderLockerBlock({
                   </p>
                 </div>
 
-                {/* TICKET-049A — the two rows above stay the DOCUMENT's claim and are
-                    never rewritten from the response: `onOrdersSnapshot` is a live
-                    listener (`lib/db.ts:298` → `setOrders`), so a resend's real result
-                    arrives on its own. This notice is the only thing the click itself
-                    may assert, and it is evidence about THIS call. */}
-                {resendNotice?.passcodeId === order.locker.passcodeId && (
-                  <p className="break-words text-sm font-medium text-gray-900">{resendNotice.text}</p>
-                )}
+                {/* Mounted only on a code that is still LIVE. `isUsableLockerWindow`
+                    (`lib/manychat.ts:396-404`) checks the window's LENGTH and never
+                    whether `end` has passed — `one_time` returns true unconditionally,
+                    `period` only asks for an hour between start and end — so a resend
+                    on a lapsed code really goes out and the email really carries a code
+                    that opens nothing, directly under the card's own «הקוד פג» line. A
+                    button that sends a dead code is worse than no button: it looks like
+                    help and is not. «קוד חדש» is the route out and already does both
+                    steps at once.
+                    **This gate is at the WRONG LEVEL and only holds while this button is
+                    the route's only consumer** — the real fix belongs in `lib`, and is
+                    049 candidate no. 9. Do not read this as the window being guarded.
 
-                {/* The button is mounted only where there IS a `notify`: a locker with
+                    And mounted only where there IS a `notify`: a locker with
                     no record — orders from before 047, and 047A's race — keeps no
                     button, knowingly (049 candidate no. 7), though the route would
                     accept the call. «שלח שוב» with no first send is a different
                     feature. `min-h-[44px] py-2` and not `h-11`, for 048B's reason: the
                     label can wrap, and a FIXED 44px box then overflows while reporting
                     a tidy 44. The floor stays; the box grows. */}
+                {locker.end > Date.now() && (
                 <button
                   type="button"
                   onClick={() => resendToCustomer(locker.passcodeId)}
-                  disabled={busy}
+                  disabled={busy || resending}
                   className="min-h-[44px] w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-base font-medium disabled:opacity-60 sm:w-auto"
                 >
-                  {busy ? 'שולח שוב…' : 'שלח שוב ללקוח'}
+                  {resending ? 'שולח שוב…' : 'שלח שוב ללקוח'}
                 </button>
+                )}
               </>
             )}
 
