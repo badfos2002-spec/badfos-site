@@ -37,6 +37,8 @@ const SOURCES: [string, string | undefined][] = [
 const VARIANTS = [...new Set(SOURCES.map(([p, t]) => getModel3D(p, t)!.variant))]
 
 describe('TICKET-050 — הדגל מחזיר את הרמה שנבחרה, בדיוק', () => {
+  // גלאי-מלאי, ירוק מטבעו: נועל את המספר שהבדיקות שמתחתיו מצהירות עליו. אם
+  // יתווסף ווריאנט 16, הטענה «כל הווריאנטים» נשברת בקול ולא בשקט.
   it('הרשימה מכסה את כל 15 הווריאנטים של getModel3D', () => {
     expect(VARIANTS).toHaveLength(15)
   })
@@ -90,6 +92,9 @@ describe('TICKET-050 — בלי הדגל שום דבר לא זז (טבלה נע�
 })
 
 describe('TICKET-050 — המזהה והתווית', () => {
+  // ריקה היום: TRUE_BLACK_ID הוא undefined, ולכן isHexColor מחזיר false ואין
+  // פלטה שמכילה id undefined. מקבלת תוכן ברגע שהקבוע נולד, והמוטציה שתאדים
+  // אותה אז היא TRUE_BLACK_ID = '#000000'.
   it('המזהה אינו hex ואינו מתנגש באף פלטה של מוצרי הסקיצה', () => {
     expect(isHexColor(TRUE_BLACK_ID)).toBe(false)
     for (const p of SKETCH_PRODUCTS) {
@@ -102,6 +107,9 @@ describe('TICKET-050 — המזהה והתווית', () => {
     expect(getColorLabel(TRUE_BLACK_ID)).toBe(TRUE_BLACK_LABEL)
   })
 
+  // ריקה היום: getColorLabel(undefined) מחזיר undefined, שאינו אף אחד משני
+  // הערכים שנשללים כאן. היא צמודה לאחותה האדומה שמעליה, ומקבלת תוכן עם
+  // הקבועים; המוטציה שתאדים אותה אז היא TRUE_BLACK_LABEL = 'שחור'.
   it('והתווית אינה «צבע מותאם» ואינה התווית של הפריסט black', () => {
     expect(getColorLabel(TRUE_BLACK_ID)).not.toBe('צבע מותאם')
     expect(getColorLabel(TRUE_BLACK_ID)).not.toBe(getColorLabel('black'))
