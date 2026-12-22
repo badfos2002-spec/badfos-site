@@ -66,7 +66,7 @@ const pickType = (name: string) => fireEvent.click(within(productCard()).getByRo
 const circle = () => within(colorCard()).getByRole('button', { name: TRUE_BLACK_LABEL })
 const colorHeading = () => screen.getByRole('heading', { name: /^צבע/ }).textContent ?? ''
 
-afterEach(() => cleanup())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 beforeEach(() => {
   // jsdom has no matchMedia; useCoarsePointer calls it on mount. Same stub
@@ -225,6 +225,14 @@ describe('TICKET-050 — שמירה, פתיחה לעריכה ושכפול', () =
   })
 
   it('«שכפל» כותב color: true-black', async () => {
+    // שכפול מעתיק את הקובץ הקיים דרך /api/design-proxy — נתיב same-origin שלנו,
+    // כי כתובות ההורדה של Firebase מוגשות בלי כותרות CORS. tests/setup.ts חוסם
+    // fetch אמיתי בכוונה, ולכן הוא מוחלף כאן לבדיקה הזו בלבד ומוחזר ב-afterEach.
+    // אין בכך ריכוך: מה שנבדק הוא מה ש-createSharedDesign מקבל בפועל.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      blob: async () => new Blob(['x'], { type: 'image/png' }),
+    })))
     db.history.push(docWith(TRUE_BLACK_ID))
     render(<AdminSketchesPage />)
     fireEvent.click(await screen.findByRole('button', { name: /פתח לעריכה/ }))
