@@ -737,8 +737,8 @@ export default function AdminOrdersPage() {
                       {!isManualOrder(order) && (
                         <button
                           className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 px-2.5 shadow-sm inline-flex items-center gap-1"
-                          title="עריכת ההזמנה"
-                          aria-label="עריכת ההזמנה"
+                          title={`עריכת הזמנה #${order.orderNumber}`}
+                          aria-label={`עריכת הזמנה #${order.orderNumber}`}
                           onClick={(e) => { e.stopPropagation(); setEditingSiteOrder(order) }}
                         >
                           <Pencil className="w-4 h-4" />
