@@ -53,6 +53,7 @@ const url = (file: string) =>
 const OLD_FRONT = url('front-old.png')
 const NEW_FRONT = url('front-new.png')
 const OLD_4X = url('0_front_full-upscaled.png')
+const NEW_BACK = url('back-new.png')
 
 const seed = () => ({
   orders: {
@@ -139,46 +140,58 @@ describe('§4.10 — the print path picks up the edit by itself', () => {
     expect((h.fake.order('order-1')!.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
   })
 
-  it('a RE-ADDED area does not inherit the orphan record — through the route, not the core', async () => {
-    // The lead brought this to the route layer on purpose. The core test says
-    // which keys buildOrderEdit asks to delete; that the route then deletes
-    // them is a DERIVATION, true only while the route keeps doing it, and no
-    // test would shout if it stopped.
+  it('an ADD deletes an orphan record that was already sitting there', async () => {
+    // Rewritten. The previous version removed the area and then added it back —
+    // but the REMOVE already deleted the record, so «no record after the add»
+    // held even if the add deleted nothing. A fixture whose setup already
+    // satisfies the claim is not a detector; the preparation was producing the
+    // result the test was supposed to demand of the code. איתן caught it by
+    // running the G mutant: only the pure-core case failed.
     //
-    // And this is the only failure in the ticket that is SILENT. Remove an area
-    // and add it back: if its upscale record survives, the record is `done`,
-    // carries the OLD design's 4x URL, and the zip ships that to print while
-    // every screen shows the new design. Everything else here fails loudly.
-    const removed = await editSiteOrder(new NextRequest('https://badfos.co.il/api/admin/order-edit', {
-      method: 'PATCH',
-      headers: { authorization: 'Bearer good-token', 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'order-1', items: [{ index: 0, areas: [{ area: 'front_full', op: 'remove' }] }] }),
-    }))
-    expect(removed.status).toBe(200)
-    // The record is gone with the area: nothing is left to inherit.
-    expect((h.fake.order('order-1')!.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
+    // Here the orphan is simply THERE at the start: `upscales['0_back']` is
+    // `done`, carries the old 4x URL, and has no matching entry in `designs` —
+    // which is exactly what a swept or previously-removed area leaves behind.
+    // Nothing deletes it on the way in, so the assertion can only pass if the
+    // ADD itself deletes it.
+    h.fake = createFakeOrdersDb({
+      orders: {
+        'order-1': {
+          ...seed().orders['order-1'],
+          upscales: {
+            '0_front_full': { status: 'done', url: OLD_4X, sourceUrl: OLD_FRONT, predictionId: 'pred-old' },
+            '0_back': { status: 'done', url: url('0_back-upscaled.png'), sourceUrl: url('back-ancient.png'), predictionId: 'pred-back-old' },
+          },
+        },
+      },
+    })
+    const before = h.fake.order('order-1')!
+    // The premise, asserted rather than assumed: the record is there, it is
+    // `done`, and no design in the item corresponds to it.
+    expect((before.upscales as Record<string, any>)['0_back'].status).toBe('done')
+    expect((before.items as any[])[0].designs.some((d: any) => d.area === 'back')).toBe(false)
 
-    const readded = await editSiteOrder(new NextRequest('https://badfos.co.il/api/admin/order-edit', {
+    const res = await editSiteOrder(new NextRequest('https://badfos.co.il/api/admin/order-edit', {
       method: 'PATCH',
       headers: { authorization: 'Bearer good-token', 'content-type': 'application/json' },
       body: JSON.stringify({
         id: 'order-1',
-        items: [{ index: 0, areas: [{ area: 'front_full', op: 'set', imageUrl: NEW_FRONT, fileName: 'front-new.png' }] }],
+        items: [{ index: 0, areas: [{ area: 'back', op: 'set', imageUrl: NEW_BACK, fileName: 'back-new.png' }] }],
       }),
     }))
-    expect(readded.status).toBe(200)
+    expect(res.status).toBe(200)
 
     const after = h.fake.order('order-1')!
-    // The area is back, with the NEW design…
-    expect((after.items as any[])[0].designs.find((d: any) => d.area === 'front_full').imageUrl).toBe(NEW_FRONT)
-    // …and no upscale record at all. Not a stale one, not a `done` one: none.
-    expect((after.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
+    expect((after.items as any[])[0].designs.find((d: any) => d.area === 'back').imageUrl).toBe(NEW_BACK)
+    // The claim. The orphan must be gone, and only the ADD can have done it.
+    expect((after.upscales as Record<string, unknown>)['0_back']).toBeUndefined()
+    // The untouched area keeps its own record — the add deletes its own key, not every key.
+    expect((after.upscales as Record<string, any>)['0_front_full'].status).toBe('done')
 
-    // And the consequence that makes it matter: the print path now re-enrols it
-    // and sends the new file, instead of shipping the old 4x render.
+    // And the consequence: the print path now renders the design just uploaded
+    // instead of shipping a 4x render of a design the order no longer has.
     const run = await runUpscaleForOrder('order-1')
     expect(run.created).toBe(1)
-    expect((h.createUpscalePrediction.mock.calls[0] as unknown as [string])[0]).toBe(NEW_FRONT)
+    expect((h.createUpscalePrediction.mock.calls[0] as unknown as [string])[0]).toBe(NEW_BACK)
   })
 
   it('the new prediction replaces the record, so the zip can no longer reach the old 4x URL', async () => {
