@@ -58,9 +58,12 @@ export function buildPaymentItems(items: CartItem[]): Record<string, unknown>[] 
  * customer would either be stopped for nothing or charged for a size we cannot
  * make. TICKET-051's order-edit route and form read it too.
  *
- * Returns one entry per offending LINE, naming the sizes on it, so the cart can
- * put the message on that row instead of showing a page-level "something is
- * wrong". An empty array means the cart is payable as far as sizes go.
+ * Returns one entry per offending LINE, naming the sizes on it. The CART no
+ * longer reads this — the user asked for no wording about 4XL anywhere
+ * («בלי נוסח של יופיע בשום מקום»), so a stale cart loses the units silently at
+ * hydration instead (stripUnorderableSizes in hooks/useCart.ts). This function
+ * stays because /api/payment/create still refuses such a payload, with its own
+ * existing generic error and no new Hebrew.
  *
  * WHAT THIS CAN PROMISE: that a 4XL unit cannot be PAID FOR. It is not a
  * promise that one cannot be CREATED — the order document is written straight
@@ -86,11 +89,6 @@ export function unorderableCartLines(
     if (bad.length > 0) out.push({ itemId: String(item?.id ?? ''), sizes: bad })
   }
   return out
-}
-
-/** The line-level message the customer reads in the cart (R35). */
-export function unorderableSizeMessage(size: string): string {
-  return `מידה ${size} כבר לא זמינה להזמנה — הסירו את הפריט הזה מהעגלה כדי להמשיך.`
 }
 
 /**

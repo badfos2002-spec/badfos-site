@@ -14,7 +14,7 @@ import { createSharedCart, createOrder, getOrdersPaused } from '@/lib/db'
 import { uploadBase64Image, uploadDesignFile, generateUniqueFileName } from '@/lib/storage'
 import { preparePrintDataUrl, printUploadErrorMessage, isDesignUploadError } from '@/lib/print-image'
 import { calculateOrderTotal } from '@/lib/pricing'
-import { buildPaymentItems, unorderableCartLines, unorderableSizeMessage } from '@/lib/payment-verify'
+import { buildPaymentItems } from '@/lib/payment-verify'
 import { normalizeEnlarge } from '@/lib/enlarge'
 import { EXPRESS_PICKUP, CONTACT_INFO, applyPricingOverrides } from '@/lib/constants'
 import type { CustomerInfo, Shipping } from '@/lib/types'
@@ -220,24 +220,11 @@ export default function CartPage() {
     }
   }, [items])
 
-  /**
-   * Lines carrying a size customers can no longer order (TICKET-053) — e.g. a
-   * cart saved in localStorage while 4XL was still sold.
-   *
-   * The same rule the server applies, so the cart never offers a charge
-   * /api/payment/create would refuse. The message itself is rendered by
-   * CartItem, on the offending row; here it only closes the gate.
-   */
-  const blockedLines = unorderableCartLines(items)
-
   // The green "ready" pulse next to the secure-payment note: everything needed
   // to start a charge is filled in. It is also the trigger for the payment-link
-  // prefetch below — which is why blockedLines belongs here too: a prefetch for
-  // a cart the server will refuse would burn a Grow link on every keystroke
-  // pause and log an amount failure for a customer who was never going to pay.
+  // prefetch below.
   const paymentReady =
     !ordersPaused &&
-    blockedLines.length === 0 &&
     !!customerInfo &&
     !!shipping &&
     /^05\d{8}$/.test(customerInfo.phone) &&
@@ -364,19 +351,6 @@ export default function CartPage() {
     }
     if (!customerInfo || !shipping || (items.length === 0 && packageItems.length === 0)) {
       alert('נא למלא את כל הפרטים')
-      return
-    }
-
-    // TICKET-053 — the button is already disabled for these, so reaching this
-    // line means the cart changed under an open page. It matters because
-    // handleCheckout PERSISTS the order before it ever asks for a payment link:
-    // without this, a cart that became unorderable mid-flight would still
-    // create an order document that no charge can follow. Read from the live
-    // store, not from the render snapshot, for the same reason buildPaymentPlan
-    // does.
-    const liveBlocked = unorderableCartLines(useCart.getState().items)
-    if (liveBlocked.length > 0) {
-      alert(unorderableSizeMessage(liveBlocked[0].sizes[0]))
       return
     }
 
@@ -1054,7 +1028,7 @@ export default function CartPage() {
               onDiscountApplied={(discount, code) => { setCouponDiscount(discount); if (code) setCouponCode(code) }}
               onCheckout={handleCheckout}
               loading={loading}
-              canCheckout={blockedLines.length === 0 && !!customerInfo && !!shipping && (items.length > 0 || packageItems.length > 0)}
+              canCheckout={!!customerInfo && !!shipping && (items.length > 0 || packageItems.length > 0)}
               paymentReady={paymentReady}
               ordersPaused={ordersPaused}
               ordersPausedTitle={ORDERS_PAUSED_TITLE}

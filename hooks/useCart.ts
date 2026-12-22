@@ -9,6 +9,7 @@ import {
   calculateTotalPrice,
   generateCartItemId,
 } from '@/lib/pricing'
+import { isCustomerOrderableSize } from '@/lib/constants'
 
 interface CartStore {
   items: CartItem[]
@@ -27,6 +28,49 @@ interface CartStore {
   getCartTotal: () => number
   getCartItemCount: () => number
   getCartSubtotal: () => number
+}
+
+/**
+ * Drop sizes the customer may no longer order from a restored cart (TICKET-053).
+ *
+ * A cart saved in localStorage while 4XL was still sold would otherwise come
+ * back holding a size nobody can buy. The user's instruction was «בלי נוסח של
+ * יופיע בשום מקום» — no wording about it anywhere — so the units are removed
+ * without a message, a toast or a banner, and a line left with nothing is
+ * removed with them.
+ *
+ * NOT a new kind of behaviour: the stale-row effect in SizeQuantityStep already
+ * drops rows the chosen cut does not offer, silently, on mount. This is the
+ * same rule one layer earlier, where a restored cart enters.
+ *
+ * An UNTOUCHED line is returned BY REFERENCE, not rebuilt. Rebuilding every
+ * line here would re-price the whole cart at today's prices on every page load,
+ * which is repriceItems' job and is called deliberately at checkout — not a
+ * side effect of hydration.
+ */
+export function stripUnorderableSizes(items: CartItem[]): CartItem[] {
+  const out: CartItem[] = []
+  for (const item of items || []) {
+    const all = item?.sizes || []
+    const kept = all.filter((s) =>
+      isCustomerOrderableSize(s?.size, item.productType, item.fabricType)
+    )
+    if (kept.length === all.length) {
+      out.push(item)
+      continue
+    }
+    const totalQuantity = calculateTotalQuantity(kept)
+    if (totalQuantity === 0) continue
+    const pricePerUnit = calculateItemPrice({ ...item, sizes: kept })
+    out.push({
+      ...item,
+      sizes: kept,
+      totalQuantity,
+      pricePerUnit,
+      totalPrice: calculateTotalPrice(pricePerUnit, totalQuantity),
+    })
+  }
+  return out
 }
 
 export const useCart = create<CartStore>()(
@@ -283,6 +327,16 @@ export const useCart = create<CartStore>()(
     {
       name: 'badfos-cart-storage',
       partialize: (state) => ({ items: state.items, packageItems: state.packageItems }),
+      // Strip withdrawn sizes as the stored cart comes back in, before any
+      // component reads the store, so a 4XL row is never rendered at all.
+      merge: (persisted, current) => {
+        const saved = (persisted ?? {}) as Partial<CartStore>
+        return {
+          ...current,
+          ...saved,
+          items: stripUnorderableSizes(saved.items ?? []),
+        }
+      },
     }
   )
 )

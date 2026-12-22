@@ -13,7 +13,6 @@ import { capMockups, DESIGN_AREA_OVERLAYS, overlayStyle, tshirtMockupSrc } from 
 import { createSharedDesign } from '@/lib/db'
 import DesignAreaLines from './DesignAreaLines'
 import { enlargeScale, normalizeEnlarge } from '@/lib/enlarge'
-import { unorderableCartLines, unorderableSizeMessage } from '@/lib/payment-verify'
 
 interface CartItemProps {
   item: CartItemType
@@ -195,11 +194,6 @@ export default function CartItem({ item }: CartItemProps) {
     }
   }
 
-  // Sizes on THIS line that customers can no longer order (TICKET-053).
-  // Computed from the shared rule, so this row says exactly what
-  // /api/payment/create would refuse — not a second opinion about it.
-  const blockedSizes = unorderableCartLines([item])[0]?.sizes ?? []
-
   // Check which views have designs
   const hasFrontDesigns = item.designs.some(d => DESIGN_AREA_OVERLAYS[d.area]?.view === 'front')
   const hasBackDesigns = item.designs.some(d => DESIGN_AREA_OVERLAYS[d.area]?.view === 'back')
@@ -294,27 +288,12 @@ export default function CartItem({ item }: CartItemProps) {
                   {item.sizes.map((size) => (
                     <span
                       key={size.size}
-                      className={
-                        blockedSizes.includes(size.size)
-                          ? 'text-sm bg-red-50 text-red-800 ring-1 ring-red-200 px-2 py-1 rounded'
-                          : 'text-sm bg-gray-100 px-2 py-1 rounded'
-                      }
+                      className="text-sm bg-gray-100 px-2 py-1 rounded"
                     >
                       {size.size}: {size.quantity}
                     </span>
                   ))}
                 </div>
-                {/* TICKET-053 — a size this line still carries but customers can
-                    no longer order (a cart saved in localStorage before 4XL came
-                    off). The message belongs HERE, on the line, not in a page
-                    banner: a customer with several designs has to know which one
-                    to act on. The units are left exactly as they are — removing
-                    or re-sizing them quietly is what the ticket forbids. */}
-                {blockedSizes.map((size) => (
-                  <p key={size} role="alert" className="text-sm text-red-700 mt-2 max-w-prose">
-                    {unorderableSizeMessage(size)}
-                  </p>
-                ))}
               </div>
               {item.designs.length > 0 && (
                 <Button
