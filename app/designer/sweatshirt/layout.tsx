@@ -40,7 +40,11 @@ export default function SweatshirtLayout({ children }: { children: React.ReactNo
             '@type': 'Product',
             name: 'סווטשירט בעיצוב אישי',
             description: 'סווטשירט מודפס בהתאמה אישית — העלו עיצוב, בחרו מידה והזמינו.',
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il' + encodeURI('/assets/סווטשרט חזית.webp'),
+              'https://badfos.co.il' + encodeURI('/assets/סווטשירט גב.webp'),
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

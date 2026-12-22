@@ -40,7 +40,12 @@ export default function TshirtLayout({ children }: { children: React.ReactNode }
             '@type': 'Product',
             name: 'חולצה בעיצוב אישי',
             description: 'חולצה מודפסת בהתאמה אישית — בחרו בד (כותנה, דרייפיט, פולו, אוברסייז), צבע ועיצוב.',
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il/assets/64ab08d41_IMG_3252.jpg',
+              'https://badfos.co.il/assets/17c316b38_a3e2972a-35b1-4c08-a15d-c61ebe4f68712.jpg',
+              'https://badfos.co.il/assets/a189e74e3_IMG_0490.jpg',
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

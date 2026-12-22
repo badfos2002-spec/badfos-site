@@ -40,7 +40,10 @@ export default function BabyLayout({ children }: { children: React.ReactNode }) 
             '@type': 'Product',
             name: 'בגד גוף לתינוק בעיצוב אישי',
             description: 'בגד גוף לתינוק בהדפסה אישית — מידות מנולד עכשיו עד 24 חודשים. מתנה מושלמת ליולדת.',
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il/assets/baby-white.webp',
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

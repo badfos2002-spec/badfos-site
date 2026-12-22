@@ -40,7 +40,12 @@ export default function BuffLayout({ children }: { children: React.ReactNode }) 
             '@type': 'Product',
             name: 'באף בעיצוב אישי',
             description: 'באף מודפס בהתאמה אישית — העלו עיצוב והדפיסו. מתאים לצבא, ספורט ואירועים.',
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il' + encodeURI('/assets/באף אדום.webp'),
+              'https://badfos.co.il' + encodeURI('/assets/באף כחול.webp'),
+              'https://badfos.co.il' + encodeURI('/assets/באף ירוק.webp'),
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

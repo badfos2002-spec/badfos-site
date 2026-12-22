@@ -40,7 +40,12 @@ export default function ApronLayout({ children }: { children: React.ReactNode })
             '@type': 'Product',
             name: 'סינר בעיצוב אישי',
             description: 'סינר מודפס בהתאמה אישית — העלו עיצוב והדפיסו. מושלם למטבח או כמתנה.',
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il' + encodeURI('/assets/סינר שחור.webp'),
+              'https://badfos.co.il' + encodeURI('/assets/סינר לבן.webp'),
+              'https://badfos.co.il' + encodeURI('/assets/סינר נייבי.webp'),
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',
