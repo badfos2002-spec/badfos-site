@@ -1,0 +1,110 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, cleanup, within } from '@testing-library/react'
+
+// TICKET-051 §4.4 + §3ד — the «נערכה» badge.
+//
+// «נערכה» is the user's own word and the only label this ticket is allowed to
+// use (R35). It is the WHOLE signal: no change list, no history, no email, no
+// notification. It is also the sign that "what gets printed is not what was
+// paid for" — the card keeps showing the paid quantity at `כמות`, while the
+// per-size row right above it (`מידה: M(6), L(5)`) already shows the edited
+// truth, which is why §3ה needs no new text at all.
+//
+// §3ד: BOTH edit paths write the same `editedAt` field. One truth field, or the
+// badge says «נערכה» on one path and stays silent on the other, and nobody will
+// remember why.
+const h = vi.hoisted(() => {
+  const base = {
+    customer: { firstName: 'דנה', lastName: 'לוי', phone: '0501234567', email: 'd@example.com' },
+    shipping: { method: 'pickup' },
+    items: [],
+    subtotal: 370,
+    discount: 0,
+    total: 370,
+    createdAt: { toDate: () => new Date('2026-12-20T10:00:00Z') },
+    updatedAt: { toDate: () => new Date('2026-12-22T14:30:00Z') },
+  }
+  return {
+    orders: [
+      // Edited: carries editedAt.
+      { ...base, id: 'o-edited', orderNumber: 1601, status: 'paid', editedAt: { toDate: () => new Date('2026-12-22T14:30:00Z') } },
+      // Never edited: the completeness lock for §4.4.
+      { ...base, id: 'o-clean', orderNumber: 1602, status: 'paid' },
+    ],
+  }
+})
+
+vi.mock('@/lib/db', () => ({
+  onOrdersSnapshot: (cb: (orders: unknown[]) => void) => {
+    cb(h.orders)
+    return () => {}
+  },
+  getAllOrders: vi.fn(),
+  updateOrderStatus: vi.fn(),
+  deleteDocument: vi.fn(),
+  createCoupon: vi.fn(),
+  createRecoveryCoupon: vi.fn(),
+  updateDocument: vi.fn(),
+  deductInventory: vi.fn(),
+  markAbandonedOrders: vi.fn(),
+}))
+vi.mock('@/lib/firebase', () => ({ auth: { currentUser: { getIdToken: async () => 'test-token' } } }))
+vi.mock('@/lib/admin-fetch', () => ({ adminFetch: vi.fn() }))
+vi.mock('@/components/admin/ManualOrderForm', () => ({ default: () => null }))
+vi.mock('@/components/admin/SketchLinkButton', () => ({ default: () => null }))
+vi.mock('@/components/admin/OrderItem3DButton', () => ({ default: () => null }))
+vi.mock('@/components/admin/OrderZipButton', () => ({ default: () => null }))
+vi.mock('@/lib/firebase-admin', () => ({ adminDb: {}, adminStorage: {}, adminAuth: {}, adminSdkUnavailable: () => null }))
+
+import AdminOrdersPage from '@/app/admin/orders/page'
+
+afterEach(cleanup)
+
+/** The card of one order, found by its number. */
+const cardOf = (orderNumber: number) => {
+  const heading = screen.getByText(`הזמנה #${orderNumber}`)
+  const card = heading.closest('div.bg-white') ?? heading.parentElement!
+  return card as HTMLElement
+}
+
+describe('the «נערכה» badge', () => {
+  it('appears on an edited order and NOT on one nobody touched', () => {
+    render(<AdminOrdersPage />)
+
+    // Both halves in one case: "the badge is absent" alone would pass against a
+    // page that never renders it at all (R83).
+    expect(within(cardOf(1601)).getByText('נערכה')).toBeInTheDocument()
+    expect(within(cardOf(1602)).queryByText('נערכה')).toBeNull()
+  })
+
+  it('carries the date of the last edit in its title', () => {
+    render(<AdminOrdersPage />)
+
+    const badge = within(cardOf(1601)).getByText('נערכה')
+    // §2.5 allows the edit date in the title and nothing more. The assertion is
+    // on the DATE, not merely on a non-empty title.
+    expect(badge.getAttribute('title')).toContain(
+      new Date('2026-12-22T14:30:00Z').toLocaleDateString('he-IL')
+    )
+  })
+
+  it('is exactly one word — no change list and no history beside it', () => {
+    render(<AdminOrdersPage />)
+    expect(within(cardOf(1601)).getByText('נערכה').textContent?.trim()).toBe('נערכה')
+  })
+})
+
+describe('the edit button', () => {
+  it('offers editing on a site order', () => {
+    render(<AdminOrdersPage />)
+    expect(within(cardOf(1601)).getByRole('button', { name: 'עריכת ההזמנה' })).toBeInTheDocument()
+  })
+
+  it('is a touch target of at least 44px, unlike the 32px row it sits in', () => {
+    render(<AdminOrdersPage />)
+    // §5: a NEW control obeys the ≥44px rule. The neighbouring buttons are h-8
+    // (32px) and stay as they are — this ticket does not restyle them.
+    const btn = within(cardOf(1601)).getByRole('button', { name: 'עריכת ההזמנה' })
+    expect(btn.className).toMatch(/\bh-11\b/)
+  })
+})
