@@ -10,6 +10,7 @@ import { buildWazeLink } from '@/lib/url-validation'
 import { auth } from '@/lib/firebase'
 import type { Order, DesignUpscale, OrderLocker } from '@/lib/types'
 import ManualOrderForm from '@/components/admin/ManualOrderForm'
+import OrderEditForm from '@/components/admin/OrderEditForm'
 import { isManualOrder, paymentMethodLabel } from '@/lib/manual-order'
 import SketchLinkButton from '@/components/admin/SketchLinkButton'
 import OrderItem3DButton from '@/components/admin/OrderItem3DButton'
@@ -102,6 +103,8 @@ export default function AdminOrdersPage() {
   const [zipOrderId, setZipOrderId] = useState<string | null>(null)
   const [showManualForm, setShowManualForm] = useState(false)
   const [editingOrder, setEditingOrder] = useState<Order | null>(null)
+  // TICKET-051 — עריכת הזמנת אתר (מידות ואזורי הדפסה). מסלול נפרד מהעריכה הידנית.
+  const [editingSiteOrder, setEditingSiteOrder] = useState<Order | null>(null)
   // TICKET-045B — רשימת המנעולים נטענת פעם אחת לכל ביקור בעמוד, מתוך העמוד
   // ולא מתוך הכרטיס: כמה כרטיסים פתוחים לא פותחים כמה קריאות, ושומרת העצלנות
   // היא שעמוד שלא נגעו בו בלוקר שלו לא מדבר עם TTLock בכלל.
@@ -552,6 +555,16 @@ export default function AdminOrdersPage() {
         />
       )}
 
+      {/* TICKET-051 — עריכת הזמנת אתר; הכרטיס מתעדכן לבד מה-onSnapshot */}
+      {editingSiteOrder && (
+        <OrderEditForm
+          key={editingSiteOrder.id}
+          order={editingSiteOrder}
+          onClose={() => setEditingSiteOrder(null)}
+          onSaved={() => setEditingSiteOrder(null)}
+        />
+      )}
+
       <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="relative">
@@ -664,6 +677,17 @@ export default function AdminOrdersPage() {
                             הערה
                           </span>
                         )}
+                        {/* TICKET-051 — «נערכה» היא כל הסימן: אין רשימת שינויים, אין
+                            היסטוריה ואין הודעה ללקוח. הכמות הערוכה כבר גלויה בשורת
+                            «מידה» שמתחת, ולכן אין כאן טקסט נוסף. */}
+                        {order.editedAt && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full bg-slate-700 text-white text-xs font-bold px-2.5 py-0.5 ring-2 ring-slate-400 shadow-sm whitespace-nowrap"
+                            title={`נערכה ${order.editedAt.toDate?.()?.toLocaleDateString('he-IL') ?? ''}`}
+                          >
+                            נערכה
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm text-gray-600 mt-0.5 truncate">{customerName} &bull; {date}</p>
                     </div>
@@ -708,6 +732,17 @@ export default function AdminOrdersPage() {
                           {(order as any).reviewRequestSentAt && (
                             <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white" />
                           )}
+                        </button>
+                      )}
+                      {!isManualOrder(order) && (
+                        <button
+                          className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 px-2.5 shadow-sm inline-flex items-center gap-1"
+                          title={`עריכת הזמנה #${order.orderNumber}`}
+                          aria-label={`עריכת הזמנה #${order.orderNumber}`}
+                          onClick={(e) => { e.stopPropagation(); setEditingSiteOrder(order) }}
+                        >
+                          <Pencil className="w-4 h-4" />
+                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">ערוך</span>
                         </button>
                       )}
                       {isManualOrder(order) && (

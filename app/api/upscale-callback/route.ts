@@ -23,6 +23,38 @@ export const maxDuration = 60
  * next to the original (designs/<orderId>/<key>-upscaled.png), save URL.
  * On failed: mark failed — the original design stays fully usable.
  */
+/**
+ * Commit a finished prediction's result — but only if the record we are
+ * answering is STILL the one we created, re-read inside the transaction.
+ *
+ * TICKET-051 — the order editor deletes `upscales[itemIdx_areaId]` when an area
+ * is replaced or removed. The early guard above cannot cover that: it reads a
+ * snapshot taken BEFORE the download/upload window, and an edit that lands
+ * inside that window leaves this function about to write with a dot-path, which
+ * RECREATES the deleted key carrying `status:'done'` and the previous 4x URL.
+ * The print zip would then ship the old design at 4x, and `upscale-order.ts:280`
+ * excludes `done` from healing, so the zombie would never be repaired.
+ *
+ * The check covers all four terminal writes with no exemption, including the
+ * failure paths. A `failed` zombie does get healed today — but that is a
+ * property of today's healing logic, and an exemption resting on it would make
+ * a distant rule load-bearing for someone who changes healing next year (R82).
+ */
+async function commitIfStillOurs(
+  orderRef: FirebaseFirestore.DocumentReference,
+  key: string,
+  predictionId: string,
+  patch: Record<string, unknown>
+): Promise<boolean> {
+  return await adminDb.runTransaction(async (tx) => {
+    const fresh = await tx.get(orderRef)
+    const entry = fresh.data()?.upscales?.[key]
+    if (!entry || entry.predictionId !== predictionId) return false
+    tx.update(orderRef, patch)
+    return true
+  })
+}
+
 export async function POST(request: NextRequest) {
   try {
     const url = new URL(request.url)
@@ -68,12 +100,13 @@ export async function POST(request: NextRequest) {
       // Safety net: an oversized input isn't a real failure — the original is
       // already high-res, so fall back to it as the print file (not "failed").
       if (PIXEL_LIMIT_ERROR.test(reason) && typeof entry.sourceUrl === 'string' && entry.sourceUrl) {
-        await orderRef.update({
+        const written = await commitIfStillOurs(orderRef, key, predictionId, {
           [`upscales.${key}.status`]: 'done',
           [`upscales.${key}.url`]: entry.sourceUrl,
           [`upscales.${key}.alreadyHighRes`]: true,
           [`upscales.${key}.completedAt`]: new Date(),
         })
+        if (!written) return NextResponse.json({ success: true, vanished: true })
         console.log(`Upscale callback: order ${orderId} [${key}] input too large for model — using original as print file`)
         // A swept order whose last area just completed gets its designsDeleted
         // flags cleared so the admin downloads work again (never throws).
@@ -82,11 +115,12 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json({ success: true, alreadyHighRes: true })
       }
-      await orderRef.update({
+      const written = await commitIfStillOurs(orderRef, key, predictionId, {
         [`upscales.${key}.status`]: 'failed',
         [`upscales.${key}.error`]: reason,
         [`upscales.${key}.completedAt`]: new Date(),
       })
+      if (!written) return NextResponse.json({ success: true, vanished: true })
       console.error(`Upscale callback: prediction ${predictionId} ${status} for order ${orderId} [${key}]: ${reason}`)
       return NextResponse.json({ success: true, failed: true })
     }
@@ -94,11 +128,12 @@ export async function POST(request: NextRequest) {
     // Real-ESRGAN output is a single URL (be lenient about array form)
     const output = Array.isArray(body.output) ? body.output[0] : body.output
     if (typeof output !== 'string' || !output.startsWith('https://')) {
-      await orderRef.update({
+      const written = await commitIfStillOurs(orderRef, key, predictionId, {
         [`upscales.${key}.status`]: 'failed',
         [`upscales.${key}.error`]: 'missing output url',
         [`upscales.${key}.completedAt`]: new Date(),
       })
+      if (!written) return NextResponse.json({ success: true, vanished: true })
       return NextResponse.json({ success: true, failed: true })
     }
 
@@ -123,11 +158,18 @@ export async function POST(request: NextRequest) {
     const downloadUrl =
       `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(filePath)}?alt=media&token=${downloadToken}`
 
-    await orderRef.update({
+    // The upload above already happened, so a refusal here leaves a file in
+    // Storage that nothing references. That is deliberate and needs no code: it
+    // joins the existing orphan policy (the reference scan + the closed-order
+    // cleanup), and re-adding the same areaId writes the same deterministic path
+    // and overwrites it. Do NOT "fix" this by deleting the file here — a delete
+    // inside the callback is exactly the write this guard exists to prevent.
+    const written = await commitIfStillOurs(orderRef, key, predictionId, {
       [`upscales.${key}.status`]: 'done',
       [`upscales.${key}.url`]: downloadUrl,
       [`upscales.${key}.completedAt`]: new Date(),
     })
+    if (!written) return NextResponse.json({ success: true, vanished: true })
 
     console.log(`Upscale callback: order ${orderId} [${key}] done (${Math.round(buffer.length / 1024)}KB)`)
     // A swept order whose last area just completed gets its designsDeleted
