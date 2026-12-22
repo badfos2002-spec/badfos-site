@@ -450,9 +450,29 @@ describe('the rule, and then the wiring that actually invokes it', () => {
 
     // (a) Token swap only: anything the 4XL journey says and the 3XL journey
     // does not shows up here, whatever its wording.
+    //
+    // THE NORMALISATION IS ONE-SIDED, and the record says so because the wrong
+    // lesson was drawn from it once already: 4XL→3XL is mapped only over
+    // `four`. An UNCONDITIONAL message carrying a literal «4XL» is therefore
+    // rewritten on one side and not the other, and (a) fails on the difference
+    // — by that asymmetry, NOT by design. Normalise both sides and such a
+    // message would pass (a) and only (b) would catch it. So do not read (a) as
+    // the detector for unconditional messages: the proof that (b) stands on its
+    // own is an unconditional alert with no «4XL» anywhere in it, which fails
+    // (b) alone. Mapping the 4XL journey onto the 3XL journey's vocabulary is
+    // exactly the differential's job; the extra catch is a bonus, not a design.
     expect(four.map((m) => m.split('4XL').join('3XL'))).toEqual(three)
 
     // (b) No alert on either journey names a size.
+    //
+    // SCOPE, stated so the next reader does not over-read the green: this
+    // journey reaches ONE of CartPage's nine alert paths — the genuine
+    // PAYMENT_LINK_FAILED_MESSAGE, because the mocked order returns no payment
+    // url. The other eight are tolerated here only because they never fire, so
+    // their tolerance is NOT under test, and an unconditional alert sitting on
+    // a path this journey never reaches (paused orders, an invalid phone, a
+    // personal coupon…) would not be caught at all. That is a limit of the
+    // journey's reach, not of the rule.
     for (const said of [...three, ...four]) {
       for (const size of STANDARD_SIZES) {
         expect(said).not.toMatch(new RegExp(`(^|[^A-Za-z0-9])${size.id}([^A-Za-z0-9]|$)`))
