@@ -4,6 +4,7 @@ import Link from 'next/link'
 import Image from 'next/image'
 import { Card, CardContent } from '@/components/ui/card'
 import { PRODUCT_CATEGORIES } from '@/lib/constants'
+import { DESIGNER_OG } from '@/lib/designer-og'
 
 // Warm the 3D model into the browser cache when a category is hovered/tapped,
 // so the designer opens with the model ready (no loader needed).
@@ -25,46 +26,40 @@ function warmModel(id: string) {
   fetch(url).catch(() => {})
 }
 
-const categoryDetails: Record<string, { title: string; description: string; image?: string }> = {
+// The card image is NOT repeated here: it lives in lib/designer-og.ts beside the
+// share image derived from it, so one edit moves both and they cannot drift.
+const categoryDetails: Record<string, { title: string; description: string }> = {
   tshirt: {
     title: 'חולצות בעיצוב אישי',
     description: 'הדפסה איכותית על מגוון חולצות כותנה ודרייפיט',
-    image: '/assets/תמונת קטגורייה חולצות.webp',
   },
   sweatshirt: {
     title: 'סווטשרטים',
     description: 'סווטשרטים חמים ואיכותיים עם הדפסה אישית',
-    image: '/assets/סווטשרטים.webp',
   },
   cap: {
     title: 'כובעים',
     description: 'מגוון כובעים עם הדפסה בעיצוב אישי',
-    image: '/assets/a82d25357_.webp',
   },
   buff: {
     title: 'באפים',
     description: 'באפים ייחודיים עם העיצוב שלך',
-    image: '/assets/רקע קטגוריית באפים.webp',
   },
   tote: {
     title: 'תיקים',
     description: 'תיקי בד קנבס איכותיים עם הדפסה בעיצוב אישי',
-    image: '/assets/tote-category.jpg',
   },
   vest: {
     title: 'וסטים זוהרים',
     description: 'וסטים זוהרים לעבודה ולאירועים עם הדפסה בעיצוב אישי',
-    image: '/assets/vest-category.jpg',
   },
   apron: {
     title: 'סינרים',
     description: 'סינרים מעוצבים להדפסה אישית',
-    image: '/assets/סינרים תמונת קטגוריה.webp',
   },
   baby: {
     title: 'בגדי תינוקות',
     description: 'בגד גוף לתינוק בעיצוב אישי — מתנה מושלמת',
-    image: '/assets/baby-category.webp',
   },
 }
 
@@ -73,6 +68,7 @@ export default function ProductSelector() {
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8 max-w-none mx-auto">
       {PRODUCT_CATEGORIES.map((category) => {
         const details = categoryDetails[category.id]
+        const cardImage = DESIGNER_OG[category.id]?.source
         const isComingSoon = 'comingSoon' in category && Boolean((category as { comingSoon?: boolean }).comingSoon)
         // Extract the border-* class from category.color so the inner divider matches
         const borderClass = category.color.match(/border-[a-z]+-\d+/)?.[0] || 'border-gray-200'
@@ -101,9 +97,9 @@ export default function ProductSelector() {
                 </div>
               )}
               <div className="relative w-full flex-1 overflow-hidden rounded-t-xl">
-                {details.image ? (
+                {cardImage ? (
                   <Image
-                    src={details.image}
+                    src={cardImage}
                     alt={details.title}
                     fill
                     className="object-cover"

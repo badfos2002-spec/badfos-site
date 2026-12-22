@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.tote
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/tote' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/assets/tote-category.jpg', width: 1000, height: 792, alt: 'בדפוס - תיק בד מודפס' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - תיק בד מודפס' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב תיק בד בהדפסה אישית | בדפוס',
     description: 'עצבו תיק בד בהדפסה אישית',
-    images: ['https://badfos.co.il/assets/tote-category.jpg'],
+    images: [OG_URL],
   },
 }
 
@@ -33,7 +40,7 @@ export default function ToteLayout({ children }: { children: React.ReactNode }) 
             '@type': 'Product',
             name: 'תיק בד בעיצוב אישי',
             description: 'עצבו תיק בד בהדפסה אישית — תיק קנבס עם תחתית מתרחבת או תיק שרוכים, בבז׳, לבן או שחור. מעלים ציור, שם או לוגו ורואים תצוגה מקדימה. גם ביחידה אחת.',
-            image: 'https://badfos.co.il/assets/tote-category.jpg',
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

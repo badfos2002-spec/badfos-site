@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.vest
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/vest' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/assets/vest-category.jpg', width: 1000, height: 750, alt: 'בדפוס - וסט זוהר מודפס' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - וסט זוהר מודפס' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב וסט זוהר בהדפסה אישית | בדפוס',
     description: 'עצבו וסט זוהר בהדפסה אישית',
-    images: ['https://badfos.co.il/assets/vest-category.jpg'],
+    images: [OG_URL],
   },
 }
 
@@ -33,7 +40,7 @@ export default function VestLayout({ children }: { children: React.ReactNode }) 
             '@type': 'Product',
             name: 'וסט זוהר בעיצוב אישי',
             description: 'עצבו וסט זוהר בהדפסה אישית — שם החברה על הגב וסמל על החזה, בצהוב או כתום זוהר. לצוותי שטח, הפקה ומתנדבים. מעצבים אונליין, גם ביחידה אחת.',
-            image: 'https://badfos.co.il/assets/vest-category.jpg',
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',
