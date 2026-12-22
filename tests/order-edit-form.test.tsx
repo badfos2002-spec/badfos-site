@@ -252,6 +252,34 @@ describe('what the form refuses to do', () => {
     expect(await screen.findByText('נדרשת התחברות מחדש')).toBeInTheDocument()
   })
 
+  it('tells the admin to sign in again when adminFetch THROWS not_signed_in', async () => {
+    // The branch the lead actually asked for, and the one that shipped without
+    // a detector. `admin-fetch.ts:6` throws `new Error('not_signed_in')` when
+    // there is no token — so an expired session never reaches a 401 response;
+    // it never gets sent at all. Every other case here resolves the promise,
+    // which is why the whole catch block had no cover.
+    h.adminFetch.mockRejectedValue(new Error('not_signed_in'))
+    render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'הוספה L' }))
+    fireEvent.click(screen.getByRole('button', { name: 'שמירת שינויים' }))
+
+    expect(await screen.findByText('נדרשת התחברות מחדש')).toBeInTheDocument()
+  })
+
+  it('and says the save failed for any OTHER thrown error', async () => {
+    // The pair: without it, «always show re-authenticate» would pass the case
+    // above. A network blip is not an expired session.
+    h.adminFetch.mockRejectedValue(new Error('network down'))
+    render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'הוספה L' }))
+    fireEvent.click(screen.getByRole('button', { name: 'שמירת שינויים' }))
+
+    expect(await screen.findByText('השמירה נכשלה, נסו שוב')).toBeInTheDocument()
+    expect(screen.queryByText('נדרשת התחברות מחדש')).toBeNull()
+  })
+
   it('has no money field anywhere on screen', () => {
     const { container } = render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
     // §2.3 — the price does not change, so there is nothing here to change it
