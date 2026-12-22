@@ -295,8 +295,16 @@ describe('buildOrderEdit — validation', () => {
     })
 
     it('rejects a design file when the bucket is not configured', () => {
-      expect(err({ items: [{ index: 0, areas: [{ area: 'back', op: 'set', imageUrl: NEW_BACK, fileName: 'x.png' }] }] }, undefined))
-        .toBe('שורה 1: קובץ העיצוב לא הועלה כראוי — העלו שוב')
+      // Called directly, NOT through err(): an optional parameter cannot carry
+      // "explicitly undefined" past a default, so err(payload, undefined) ran
+      // with the real bucket and the case passed while testing nothing.
+      const r = buildOrderEdit(
+        storedOrder(),
+        { items: [{ index: 0, areas: [{ area: 'back', op: 'set', imageUrl: NEW_BACK, fileName: 'x.png' }] }] },
+        undefined,
+      )
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.error).toBe('שורה 1: קובץ העיצוב לא הועלה כראוי — העלו שוב')
     })
   })
 
