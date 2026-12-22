@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isAuthorizedRedirect } from '@/lib/url-validation'
 import { adminDb } from '@/lib/firebase-admin'
 import { applyPricingOverrides } from '@/lib/constants'
-import { verifyAmount } from '@/lib/payment-verify'
+import { verifyAmount, unorderableCartLines } from '@/lib/payment-verify'
 
 // Hebrew copy shown to the customer if a charge is attempted while paused
 const ORDERS_PAUSED_MESSAGE = 'לא ניתן לבצע הזמנות כרגע — אנחנו חוזרים לפעילות בקרוב. העגלה שלכם נשמרת.'
@@ -141,6 +141,20 @@ export async function POST(request: NextRequest) {
     }
     if (verifiedAmount > 10000) {
       return NextResponse.json({ error: 'Amount exceeds maximum allowed (₪10,000)' }, { status: 400 })
+    }
+
+    // Sizes the customer may no longer order (TICKET-053) — checked BEFORE the
+    // amount, because a 4XL cart sent at its own correct price passes
+    // verifyAmount: the ₪12 surcharge is genuinely part of the total, so the
+    // price check has nothing to object to. Refusing here is what stops the
+    // charge; there is no later gate, since the order document is written from
+    // the browser.
+    if (items && Array.isArray(items) && items.length > 0) {
+      const blocked = unorderableCartLines(items)
+      if (blocked.length > 0) {
+        console.error('Unorderable size in payment request:', JSON.stringify(blocked))
+        return NextResponse.json({ error: 'Unorderable size in cart' }, { status: 400 })
+      }
     }
 
     // Server-side amount verification (if items provided) — against the same

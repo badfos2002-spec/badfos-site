@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { STANDARD_SIZES, KIDS_SIZES, BUFF_QUANTITIES } from '@/lib/constants'
+import { STANDARD_SIZES, KIDS_SIZES, BUFF_QUANTITIES, customerSizes } from '@/lib/constants'
 import type { ProductConfig, SizeQuantity } from '@/lib/types'
 import { Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -33,21 +33,13 @@ export default function SizeQuantityStep({ sizes, onUpdate, config }: SizeQuanti
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasKidSizes, isBuff])
 
-  // Oversized t-shirts: no XS, 3XL, or 4XL — sizes start from S
-  // Dri-fit: no 4XL — the supplier doesn't stock it
-  // Long-sleeve: XS–XXL only
-  // Kangaroo hoodie: no 4XL — it isn't made in that size
-  const isOversized = config.fabricType === 'oversized'
-  const isDriFit = config.fabricType === 'dri-fit'
-  const isLongSleeve = config.fabricType === 'long-sleeve'
-  const isKangaroo = config.productType === 'sweatshirt' && config.fabricType === 'kangaroo'
-  const availableSizes = isOversized
-    ? STANDARD_SIZES.filter(s => s.id !== 'XS' && s.id !== '3XL' && s.id !== '4XL')
-    : isDriFit || isKangaroo
-      ? STANDARD_SIZES.filter(s => s.id !== '4XL')
-      : isLongSleeve
-        ? STANDARD_SIZES.filter(s => s.id !== '3XL' && s.id !== '4XL')
-        : STANDARD_SIZES
+  // What this designer may offer, read from the one customer list
+  // (customerSizes in lib/constants.ts) rather than re-stated here. The
+  // per-cut gaps — oversized from S, long-sleeve to XXL, dri-fit and the
+  // kangaroo hoodie with no 4XL — all live there now, together with the 4XL
+  // withdrawal of TICKET-053, so this surface cannot drift away from the cart,
+  // the server or the admin order-edit form.
+  const availableSizes = customerSizes(config.productType, config.fabricType)
 
   // If the user picked a standard size on one fabric and then switched to a
   // fabric that doesn't offer it, drop that row so it can't be ordered. Kid
