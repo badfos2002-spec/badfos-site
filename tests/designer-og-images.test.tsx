@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import type { Metadata } from 'next'
@@ -203,13 +204,10 @@ describe('og:image exists and is served from badfos.co.il over https', () => {
 })
 
 describe('og:image shows the page product, not the generic designer shirt', () => {
-  // tshirt is exempt ON PURPOSE and only until the lead decides the image
-  // source: og/designer.jpg IS a photo of a t-shirt, so it is the one page the
-  // generic file does not misrepresent. Reading this as "tshirt may keep the
-  // generic forever" is wrong — it is pinned nowhere, so either answer is free.
-  const MISREPRESENTED = PRODUCTS.filter((product) => product !== 'tshirt')
-
-  it.each(MISREPRESENTED)('%s — does not fall back to og/designer.jpg', (product) => {
+  // The exemption tshirt held while the image source was undecided is GONE: the
+  // user chose option A, so every product gets a derivative of its own category
+  // card — tshirt included, and tshirt's card is not og/designer.jpg.
+  it.each(PRODUCTS)('%s — does not fall back to og/designer.jpg', (product) => {
     expect(ogImage(LAYOUTS[product].metadata).url).not.toBe(GENERIC)
   })
 })
@@ -264,5 +262,109 @@ describe('JSON-LD product images are reachable', () => {
       expect(new URL(image).href, image).toBe(image)
       expect(existsSync(publicPath(image)), image).toBe(true)
     }
+  })
+})
+
+
+/**
+ * Option A, as the user decided it: each /designer/<product> shows ITS OWN
+ * category card from ProductSelector, as an ASCII-named jpg derivative under
+ * public/og/, with true declared dimensions and under the byte budget.
+ *
+ * The module is imported lazily and its absence is asserted, not thrown: a bare
+ * top-level import of a module that does not exist yet aborts the whole file,
+ * and `Tests no tests` is not evidence of anything. These must fail as claims.
+ */
+const SOURCE_OF_TRUTH = '@/lib/designer-og'
+const OG_BYTE_BUDGET = 300 * 1024
+
+type OgEntry = {
+  source: string
+  og: string
+  width: number
+  height: number
+  sourceHash: string
+}
+
+async function designerOg(): Promise<Record<string, OgEntry>> {
+  const loaded = await import(/* @vite-ignore */ SOURCE_OF_TRUTH).catch(() => null)
+  expect(loaded, `${SOURCE_OF_TRUTH} must exist and export DESIGNER_OG`).not.toBeNull()
+  return (loaded as { DESIGNER_OG: Record<string, OgEntry> }).DESIGNER_OG
+}
+
+/** product -> the card image the COMPONENT actually renders, read from the DOM. */
+function renderedCardImages(): Map<string, string> {
+  render(<ProductSelector />)
+  const byProduct = new Map<string, string>()
+  for (const link of screen.getAllByRole('link')) {
+    const href = link.getAttribute('href') ?? ''
+    if (!href.startsWith('/designer/')) continue
+    const img = link.querySelector('img')
+    byProduct.set(href.slice('/designer/'.length), img?.getAttribute('src') ?? '')
+  }
+  return byProduct
+}
+
+describe('(ד) the share image is the page own category card, or derived from it', () => {
+  it('the module covers exactly the eight designer products', async () => {
+    expect(Object.keys(await designerOg()).sort()).toEqual(PRODUCTS)
+  })
+
+  // cap is exempt from THIS assertion only, and only until the questionnaire
+  // answers it. Its card is a BASEBALL cap while /designer/cap sells כובע טמבל
+  // and כובע רשת, so pairing the share image to the card would advertise a kind
+  // of cap the page does not sell — worse than a generic shirt, which is merely
+  // vague rather than wrong. If the answer is "derive from the page's own tembel
+  // photo", cap's source is not its card and this rule cannot hold for it. Every
+  // OTHER rule still binds cap: bytes, declared size, jpeg, encoding, JSON-LD.
+  const PAIRED_TO_CARD = PRODUCTS.filter((product) => product !== 'cap')
+
+  // Read from the rendered component and NOT from the module, so an edit that
+  // hardcodes a different card in ProductSelector reddens instead of agreeing
+  // with itself. This stays meaningful even once the component reads the module.
+  it.each(PAIRED_TO_CARD)('%s — the module names the card the component renders', async (product) => {
+    const entry = (await designerOg())[product]
+    expect(renderedCardImages().get(product)).toBe(entry.source)
+  })
+
+  it.each(PRODUCTS)('%s — the layout serves exactly the module image', async (product) => {
+    const entry = (await designerOg())[product]
+    expect(ogImage(LAYOUTS[product].metadata).url).toBe(`https://badfos.co.il${entry.og}`)
+  })
+
+  // Either the card file itself (already an ASCII jpg: tote and vest) or a
+  // derivative under /og/. Anything else is a third thing nobody decided on.
+  it.each(PRODUCTS)('%s — the image is the card itself or an ASCII jpg under /og/', async (product) => {
+    const entry = (await designerOg())[product]
+    if (entry.og === entry.source) return
+    expect(entry.og).toMatch(/^\/og\/[A-Za-z0-9._-]+\.jpg$/)
+  })
+
+  it.each(PRODUCTS)('%s — the served image is within the byte budget', async (product) => {
+    const entry = (await designerOg())[product]
+    expect(statSync(join(repoRoot, 'public', decodeURIComponent(entry.og))).size)
+      .toBeLessThanOrEqual(OG_BYTE_BUDGET)
+  })
+})
+
+describe('a derivative cannot quietly go stale behind its source', () => {
+  // The module pins NAMES; only a hash pins PIXELS. Overwriting a category image
+  // in place — the ordinary way to change one — leaves every name untouched, so
+  // without this the derivative would keep showing last season's product with no
+  // diff for anyone to see. Red here means: re-run the derive script.
+  it.each(PRODUCTS)('%s — the recorded sourceHash is the card file today', async (product) => {
+    const entry = (await designerOg())[product]
+    const bytes = readFileSync(join(repoRoot, 'public', decodeURIComponent(entry.source)))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.sourceHash)
+  })
+})
+
+describe('JSON-LD carries the same picture as the share preview', () => {
+  // The user asked for og, twitter and JSON-LD to agree. Noted once and then
+  // obeyed: for tshirt this replaces three real product photographs with one
+  // share crop, which is a loss for Shopping and was decided with that known.
+  it.each(PRODUCTS)('%s — the JSON-LD image is the og image', async (product) => {
+    const entry = (await designerOg())[product]
+    expect(jsonLdImages(product)).toEqual([`https://badfos.co.il${entry.og}`])
   })
 })
