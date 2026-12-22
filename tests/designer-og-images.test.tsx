@@ -143,6 +143,43 @@ describe('the eight designer pages are locked to the artifact, not to a literal'
   })
 })
 
+/** Designer routes deliberately outside the per-product share-image contract.
+ *  Written down rather than left silent: an exemption nobody can see is the
+ *  same as no rule at all. Key is the directory under app/designer. */
+const EXEMPT_FROM_SHARE_CONTRACT: Record<string, string> = {
+  '3d': 'internal R3F configurator, exports no metadata — inherits og/home.jpg',
+  'tshirt-3d': 'internal R3F configurator, exports no metadata — inherits og/home.jpg',
+}
+
+describe('no designer route can carry a share image nobody checks', () => {
+  // GREEN BY DESIGN, and counted here rather than swallowed by the passing
+  // total. The inventory lock above ties card <-> layout.tsx <-> map, so a
+  // route with only a page.tsx was invisible to it — which is how /designer/3d
+  // and /designer/tshirt-3d sit on og/home.jpg unmeasured. This closes that
+  // shape: own a layout, or be named above with a reason.
+  it('every routed directory owns a layout or is a named exemption', () => {
+    const base = join(repoRoot, 'app', 'designer')
+    const unaccounted = readdirSync(base, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .filter((entry) => existsSync(join(base, entry.name, 'page.tsx')))
+      .filter((entry) => !existsSync(join(base, entry.name, 'layout.tsx')))
+      .map((entry) => entry.name)
+      .filter((name) => !(name in EXEMPT_FROM_SHARE_CONTRACT))
+    expect(unaccounted).toEqual([])
+  })
+
+  // app/designer/page.tsx is the chooser, not a product page, and the brief
+  // keeps it on its current image — the user's report was about "the design
+  // page of a hoodie or a cap or an apron". It is not a subdirectory, so the
+  // scan above never sees it; it is pinned here so the exemption is written.
+  // The second line is not trivia: a layout added at app/designer/ would become
+  // the metadata parent of all eight product pages and of both 3d routes.
+  it('the /designer chooser is exempt on purpose and owns no layout', () => {
+    expect(existsSync(join(repoRoot, 'app', 'designer', 'page.tsx'))).toBe(true)
+    expect(existsSync(join(repoRoot, 'app', 'designer', 'layout.tsx'))).toBe(false)
+  })
+})
+
 describe('og:image exists and is served from badfos.co.il over https', () => {
   it.each(PRODUCTS)('%s — the declared og:image file exists under public/', (product) => {
     const og = ogImage(LAYOUTS[product].metadata)
