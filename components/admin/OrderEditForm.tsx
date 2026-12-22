@@ -136,13 +136,20 @@ export default function OrderEditForm({ order, onClose, onSaved }: Props) {
       })
       const data = await res.json().catch(() => null)
       if (!res.ok) {
-        setError(data?.message || 'השמירה נכשלה')
+        // אותו נוסח ואותם ענפים כמו ב-ManualOrderForm:268 — אותו מצב, באותו
+        // מסך. סשן שפג אינו «שמירה שנכשלה»: בלי המשפט הזה האדמין הולך לחפש
+        // תקלה במקום להתחבר מחדש.
+        setError(data?.message || (res.status === 401 || res.status === 403
+          ? 'נדרשת התחברות מחדש'
+          : 'השמירה נכשלה, נסו שוב'))
         return
       }
       onSaved()
     } catch (err) {
       console.error('Order edit save failed:', err)
-      setError('השמירה נכשלה')
+      setError(err instanceof Error && err.message === 'not_signed_in'
+        ? 'נדרשת התחברות מחדש'
+        : 'השמירה נכשלה, נסו שוב')
     } finally {
       setSaving(false)
     }
