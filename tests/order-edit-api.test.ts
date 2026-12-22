@@ -138,17 +138,31 @@ describe('who may call it', () => {
 })
 
 describe('the write', () => {
-  it('writes exactly items + editedAt + updatedAt + the stale upscale deletion, and nothing else', async () => {
+  it('writes exactly items + editedAt + updatedAt for a sizes-only edit', async () => {
     const res = await PATCH(req(GROW))
     expect(res.status).toBe(200)
 
     expect(h.fake.writes).toHaveLength(1)
-    const patch = h.fake.writes[0].patch
     // The exact key set. A money field smuggled in by a future refactor shows up
-    // here as a failure instead of landing in Firestore unnoticed.
-    expect(Object.keys(patch).sort()).toEqual(
-      ['items', 'editedAt', 'updatedAt', 'upscales.0_front_full'].sort()
-    )
+    // here as a failure instead of landing in Firestore unnoticed — and so does
+    // an upscale deletion nobody asked for: changing a quantity must not cost
+    // the order its print files.
+    expect(Object.keys(h.fake.writes[0].patch).sort()).toEqual(['editedAt', 'items', 'updatedAt'])
+  })
+
+  it('adds exactly one upscale deletion when an area is touched, and no more', async () => {
+    const res = await PATCH(req({
+      id: 'order-1',
+      items: [{ index: 0, areas: [{ area: 'front_full', op: 'set', imageUrl: NEW_FRONT, fileName: 'front-new.png' }] }],
+    }))
+    expect(res.status).toBe(200)
+
+    expect(h.fake.writes).toHaveLength(1)
+    const patch = h.fake.writes[0].patch
+    expect(Object.keys(patch).sort()).toEqual(['editedAt', 'items', 'updatedAt', 'upscales.0_front_full'])
+    // The sentinel itself, not a string that happens to look like one: a plain
+    // value would WRITE the field instead of removing it, leaving the stale
+    // record in place under a different disguise.
     expect(patch['upscales.0_front_full']).toBeInstanceOf(FieldValue)
   })
 
