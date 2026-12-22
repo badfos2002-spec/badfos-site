@@ -226,6 +226,32 @@ describe('what the form refuses to do', () => {
     expect(await screen.findByText('מידה לא חוקית למוצר הזה')).toBeInTheDocument()
   })
 
+  it('falls back to the admin\'s existing failure sentence, not a truncation of it', async () => {
+    // R35: «השמירה נכשלה» is a SHORTENING of the shipped string, and a
+    // shortening is a new string. ManualOrderForm:268 says «השמירה נכשלה, נסו
+    // שוב» — the same situation, in the same panel, already worded.
+    h.adminFetch.mockResolvedValue({ ok: false, json: async () => ({ error: 'server_error' }) })
+    render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'הוספה L' }))
+    fireEvent.click(screen.getByRole('button', { name: 'שמירת שינויים' }))
+
+    expect(await screen.findByText('השמירה נכשלה, נסו שוב')).toBeInTheDocument()
+  })
+
+  it.each([401, 403])('tells the admin to sign in again on %i, instead of blaming the save', async (status) => {
+    // Not a string question but a functional one: an admin whose session
+    // expired would read «השמירה נכשלה» and go hunting for a fault, while the
+    // form beside it on the same screen tells them to re-authenticate.
+    h.adminFetch.mockResolvedValue({ ok: false, status, json: async () => ({}) })
+    render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'הוספה L' }))
+    fireEvent.click(screen.getByRole('button', { name: 'שמירת שינויים' }))
+
+    expect(await screen.findByText('נדרשת התחברות מחדש')).toBeInTheDocument()
+  })
+
   it('has no money field anywhere on screen', () => {
     const { container } = render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
     // §2.3 — the price does not change, so there is nothing here to change it
