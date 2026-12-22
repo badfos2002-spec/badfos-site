@@ -229,7 +229,9 @@ describe('TICKET-050 — שמירה, פתיחה לעריכה ושכפול', () =
     render(<AdminSketchesPage />)
     fireEvent.click(await screen.findByRole('button', { name: /פתח לעריכה/ }))
     await waitFor(() => expect(colorHeading()).toContain(TRUE_BLACK_LABEL))
-    fireEvent.click(screen.getByRole('button', { name: 'שכפל' }))
+    // השם הנגיש המלא הוא «שכפל כסקיצה חדשה (קישור חדש)»; getByRole משווה שם
+    // מלא, ולכן 'שכפל' לבדו אינו מוצא דבר.
+    fireEvent.click(screen.getByRole('button', { name: /^שכפל/ }))
     await waitFor(() => expect(db.created).toHaveLength(1))
     expect(db.created[0].color).toBe(TRUE_BLACK_ID)
   })
