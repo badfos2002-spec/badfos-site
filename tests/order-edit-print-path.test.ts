@@ -139,6 +139,48 @@ describe('§4.10 — the print path picks up the edit by itself', () => {
     expect((h.fake.order('order-1')!.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
   })
 
+  it('a RE-ADDED area does not inherit the orphan record — through the route, not the core', async () => {
+    // The lead brought this to the route layer on purpose. The core test says
+    // which keys buildOrderEdit asks to delete; that the route then deletes
+    // them is a DERIVATION, true only while the route keeps doing it, and no
+    // test would shout if it stopped.
+    //
+    // And this is the only failure in the ticket that is SILENT. Remove an area
+    // and add it back: if its upscale record survives, the record is `done`,
+    // carries the OLD design's 4x URL, and the zip ships that to print while
+    // every screen shows the new design. Everything else here fails loudly.
+    const removed = await editSiteOrder(new NextRequest('https://badfos.co.il/api/admin/order-edit', {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer good-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'order-1', items: [{ index: 0, areas: [{ area: 'front_full', op: 'remove' }] }] }),
+    }))
+    expect(removed.status).toBe(200)
+    // The record is gone with the area: nothing is left to inherit.
+    expect((h.fake.order('order-1')!.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
+
+    const readded = await editSiteOrder(new NextRequest('https://badfos.co.il/api/admin/order-edit', {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer good-token', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'order-1',
+        items: [{ index: 0, areas: [{ area: 'front_full', op: 'set', imageUrl: NEW_FRONT, fileName: 'front-new.png' }] }],
+      }),
+    }))
+    expect(readded.status).toBe(200)
+
+    const after = h.fake.order('order-1')!
+    // The area is back, with the NEW design…
+    expect((after.items as any[])[0].designs.find((d: any) => d.area === 'front_full').imageUrl).toBe(NEW_FRONT)
+    // …and no upscale record at all. Not a stale one, not a `done` one: none.
+    expect((after.upscales as Record<string, unknown>)['0_front_full']).toBeUndefined()
+
+    // And the consequence that makes it matter: the print path now re-enrols it
+    // and sends the new file, instead of shipping the old 4x render.
+    const run = await runUpscaleForOrder('order-1')
+    expect(run.created).toBe(1)
+    expect((h.createUpscalePrediction.mock.calls[0] as unknown as [string])[0]).toBe(NEW_FRONT)
+  })
+
   it('the new prediction replaces the record, so the zip can no longer reach the old 4x URL', async () => {
     await replaceFrontDesign()
     await runUpscaleForOrder('order-1')
