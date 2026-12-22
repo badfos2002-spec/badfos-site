@@ -22,7 +22,10 @@ const h = vi.hoisted(() => {
     discount: 0,
     total: 370,
     createdAt: { toDate: () => new Date('2026-12-20T10:00:00Z') },
-    updatedAt: { toDate: () => new Date('2026-12-22T14:30:00Z') },
+    // Deliberately NOT the same instant as editedAt: when both matched, a title
+    // built from `updatedAt` passed the title test. The red run could not show
+    // it — everything was red (R83) — so the dates carry the detector.
+    updatedAt: { toDate: () => new Date('2026-12-19T08:00:00Z') },
   }
   return {
     orders: [
@@ -86,11 +89,21 @@ describe('the «נערכה» badge', () => {
     expect(badge.getAttribute('title')).toContain(
       new Date('2026-12-22T14:30:00Z').toLocaleDateString('he-IL')
     )
+    // The order's own updatedAt is a different day, and the badge must not be
+    // showing THAT: «נערכה» dates the edit, not the last lifecycle touch.
+    expect(badge.getAttribute('title')).not.toContain(
+      new Date('2026-12-19T08:00:00Z').toLocaleDateString('he-IL')
+    )
   })
 
-  it('is exactly one word — no change list and no history beside it', () => {
+  it('is the whole signal — no change list rendered beside it', () => {
     render(<AdminOrdersPage />)
-    expect(within(cardOf(1601)).getByText('נערכה').textContent?.trim()).toBe('נערכה')
+    const card = cardOf(1601)
+
+    // `getByText('נערכה')` already matches only an element whose entire text is
+    // that word, so asserting it again would be a tautology. What is worth
+    // pinning is §2.5 at CARD level: no edit log, no «לפני»/«אחרי», no list.
+    expect(within(card).queryByText(/שינויים|היסטוריה|לפני|אחרי|נערך ע"י/)).toBeNull()
   })
 })
 
