@@ -284,6 +284,7 @@ type OgEntry = {
   width: number
   height: number
   sourceHash: string
+  ogHash: string
 }
 
 async function designerOg(): Promise<Record<string, OgEntry>> {
@@ -310,19 +311,14 @@ describe('(ד) the share image is the page own category card, or derived from it
     expect(Object.keys(await designerOg()).sort()).toEqual(PRODUCTS)
   })
 
-  // cap is exempt from THIS assertion only, and only until the questionnaire
-  // answers it. Its card is a BASEBALL cap while /designer/cap sells כובע טמבל
-  // and כובע רשת, so pairing the share image to the card would advertise a kind
-  // of cap the page does not sell — worse than a generic shirt, which is merely
-  // vague rather than wrong. If the answer is "derive from the page's own tembel
-  // photo", cap's source is not its card and this rule cannot hold for it. Every
-  // OTHER rule still binds cap: bytes, declared size, jpeg, encoding, JSON-LD.
-  const PAIRED_TO_CARD = PRODUCTS.filter((product) => product !== 'cap')
-
-  // Read from the rendered component and NOT from the module, so an edit that
-  // hardcodes a different card in ProductSelector reddens instead of agreeing
-  // with itself. This stays meaningful even once the component reads the module.
-  it.each(PAIRED_TO_CARD)('%s — the module names the card the component renders', async (product) => {
+  // cap is NOT exempt here, and the earlier exemption was a trap. `source` means
+  // "the card ProductSelector shows" — true for cap as much as for the rest. If
+  // cap's answer is "derive from the page's own tembel photo", the tempting edit
+  // is to point `source` at that photo, which would silently change the CARD on
+  // the live chooser. Binding all eight forces that answer to arrive as a
+  // separate derivation field instead of as a quiet swap of the category image.
+  // cap stays exempt only from the og rules, which the questionnaire decides.
+  it.each(PRODUCTS)('%s — the module names the card the component renders', async (product) => {
     const entry = (await designerOg())[product]
     expect(renderedCardImages().get(product)).toBe(entry.source)
   })
@@ -333,11 +329,13 @@ describe('(ד) the share image is the page own category card, or derived from it
   })
 
   // Either the card file itself (already an ASCII jpg: tote and vest) or a
-  // derivative under /og/. Anything else is a third thing nobody decided on.
-  it.each(PRODUCTS)('%s — the image is the card itself or an ASCII jpg under /og/', async (product) => {
+  // derivative at ONE predictable ASCII path. "Any jpg under /og/" was too loose:
+  // public/og/ is where the blog's share images live, so that rule accepted
+  // og/sweatshirts.jpg — the exact thing the decision rules out — without a word.
+  it.each(PRODUCTS)('%s — the image is the card itself or this product derivative', async (product) => {
     const entry = (await designerOg())[product]
     if (entry.og === entry.source) return
-    expect(entry.og).toMatch(/^\/og\/[A-Za-z0-9._-]+\.jpg$/)
+    expect(entry.og).toBe(`/og/designer-${product}.jpg`)
   })
 
   it.each(PRODUCTS)('%s — the served image is within the byte budget', async (product) => {
@@ -356,6 +354,15 @@ describe('a derivative cannot quietly go stale behind its source', () => {
     const entry = (await designerOg())[product]
     const bytes = readFileSync(join(repoRoot, 'public', decodeURIComponent(entry.source)))
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.sourceHash)
+  })
+
+  // sourceHash alone proves only what the jpg was derived FROM, never that the
+  // jpg on disk IS that derivative: hand-swap the file, leave the hash, and
+  // every check stayed green. The served bytes need their own pin.
+  it.each(PRODUCTS)('%s — the served file is the derivative that was recorded', async (product) => {
+    const entry = (await designerOg())[product]
+    const bytes = readFileSync(join(repoRoot, 'public', decodeURIComponent(entry.og)))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.ogHash)
   })
 })
 
