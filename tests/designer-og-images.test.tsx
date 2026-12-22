@@ -366,12 +366,61 @@ describe('a derivative cannot quietly go stale behind its source', () => {
   })
 })
 
-describe('JSON-LD carries the same picture as the share preview', () => {
-  // The user asked for og, twitter and JSON-LD to agree. Noted once and then
-  // obeyed: for tshirt this replaces three real product photographs with one
-  // share crop, which is a loss for Shopping and was decided with that known.
-  it.each(PRODUCTS)('%s — the JSON-LD image is the og image', async (product) => {
+/**
+ * The product photographs each page listed in its JSON-LD before this ticket
+ * touched it, read off 9a680c5^. They are written down here on purpose: this is
+ * the only record that they ever existed, and a test that reads them from the
+ * code it checks could not tell "preserved" from "deleted".
+ */
+const PRODUCT_PHOTOS: Record<string, string[]> = {
+  tshirt: [
+    'https://badfos.co.il/assets/64ab08d41_IMG_3252.jpg',
+    'https://badfos.co.il/assets/17c316b38_a3e2972a-35b1-4c08-a15d-c61ebe4f68712.jpg',
+    'https://badfos.co.il/assets/a189e74e3_IMG_0490.jpg',
+  ],
+  sweatshirt: [
+    `https://badfos.co.il${encodeURI('/assets/סווטשרט חזית.webp')}`,
+    `https://badfos.co.il${encodeURI('/assets/סווטשירט גב.webp')}`,
+  ],
+  buff: [
+    `https://badfos.co.il${encodeURI('/assets/באף אדום.webp')}`,
+    `https://badfos.co.il${encodeURI('/assets/באף כחול.webp')}`,
+    `https://badfos.co.il${encodeURI('/assets/באף ירוק.webp')}`,
+  ],
+  apron: [
+    `https://badfos.co.il${encodeURI('/assets/סינר שחור.webp')}`,
+    `https://badfos.co.il${encodeURI('/assets/סינר לבן.webp')}`,
+    `https://badfos.co.il${encodeURI('/assets/סינר נייבי.webp')}`,
+  ],
+  baby: ['https://badfos.co.il/assets/baby-white.webp'],
+  cap: ['https://badfos.co.il/assets/כובע טמבל שחור.png'],
+  tote: ['https://badfos.co.il/assets/tote-category.jpg'],
+  vest: ['https://badfos.co.il/assets/vest-category.jpg'],
+}
+
+describe('JSON-LD gains the share image without losing the product photographs', () => {
+  // The user's complaint was about the WhatsApp preview, and that reads
+  // og:image — never JSON-LD. So carrying the category image here costs nothing
+  // only if it is ADDED: replacing the arrays would have deleted 11 real product
+  // photographs to fix a preview that does not read them.
+  it.each(PRODUCTS)('%s — the JSON-LD carries the share image', async (product) => {
     const entry = (await designerOg())[product]
-    expect(jsonLdImages(product)).toEqual([`https://badfos.co.il${entry.og}`])
+    expect(jsonLdImages(product)).toContain(`https://badfos.co.il${entry.og}`)
+  })
+
+  // A preservation claim, not a count and not "contains": it reddens if a photo
+  // is dropped, swapped for another, or reordered. "Exactly one" was my own
+  // tightening and would have forbidden the right answer; "contains" would have
+  // let all 11 disappear one at a time.
+  it.each(PRODUCTS)('%s — every product photograph it had before is still there', (product) => {
+    const images = jsonLdImages(product)
+    expect(images.filter((url) => PRODUCT_PHOTOS[product].includes(url)))
+      .toEqual(PRODUCT_PHOTOS[product])
+  })
+
+  // The canonical product shot stays first: a 1.91:1 share crop is not the
+  // canonical photograph, and the first entry is the hint for which one is.
+  it.each(PRODUCTS)('%s — the share crop never displaces the first photograph', (product) => {
+    expect(jsonLdImages(product)[0]).toBe(PRODUCT_PHOTOS[product][0])
   })
 })
