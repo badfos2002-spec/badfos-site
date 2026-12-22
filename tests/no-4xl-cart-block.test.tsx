@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
 // TICKET-053 test 3 — an old cart that still holds a 4XL line.
 //
@@ -70,7 +71,7 @@ vi.mock('next/dynamic', () => ({ default: () => function Stub() { return null } 
 import CartPage from '@/components/cart/CartPage'
 import CartItemView from '@/components/cart/CartItem'
 import { useCart, stripUnorderableSizes } from '@/hooks/useCart'
-import { getSizeSurcharge } from '@/lib/constants'
+import { getSizeSurcharge, STANDARD_SIZES } from '@/lib/constants'
 import { unorderableCartLines } from '@/lib/payment-verify'
 import type { CartItem as CartItemType } from '@/lib/types'
 
@@ -272,6 +273,18 @@ describe('stripUnorderableSizes — a saved cart loses its 4XL, quietly', () => 
 // exactly one detector, the `persist.rehydrate()` case at the end, and the
 // titles now say which is which so nobody reads false comfort off the first.
 describe('the rule, and then the wiring that actually invokes it', () => {
+  async function fillCheckoutForms(user: ReturnType<typeof userEvent.setup>) {
+    await user.type(document.getElementById('contact-firstName')!, 'ישראל')
+    await user.type(document.getElementById('contact-lastName')!, 'ישראלי')
+    await user.type(document.getElementById('contact-email')!, 'test@example.com')
+    await user.type(document.getElementById('contact-phone')!, '0501234567')
+    await user.click(screen.getByRole('radio', { name: /איסוף עצמי/ }))
+    await user.click(screen.getByRole('checkbox', { name: /מדיניות הפרטיות/ }))
+  }
+  const checkoutButton = () => screen.getByRole('button', { name: /המשך לתשלום/ })
+  /** Both forms push up on a 300ms debounce, so the gate opens asynchronously. */
+  const readyToPay = () => waitFor(() => expect(checkoutButton()).toBeEnabled(), { timeout: 3000 })
+
   it('THE RULE ONLY (direct call, no wiring): a stripped list loses the 4XL', () => {
     const items = cartOf(() => line('M'), () => line('4XL', 'white'))
     expect(items).toHaveLength(2)
@@ -333,6 +346,118 @@ describe('the rule, and then the wiring that actually invokes it', () => {
     // An empty alert element adds no text, so the token swap alone would miss
     // it; this keeps that one case covered.
     expect(four.alerts).toBe(three.alerts)
+  })
+
+  // TICKET-055 round 2, items 1-2 — THE PAGE-LEVEL DIFFERENTIAL AND THE ALERT SPY.
+  //
+  // איתן found that round 1 made the net SHARPER about wording and SMALLER
+  // about place: the case it replaced rendered CartPage, the differential
+  // rendered CartItemView alone, so a 4XL-only message wired into CartPage
+  // became invisible to every detector — and CartPage is where the original
+  // message actually lived. He proved it twice over: a parameterised banner in
+  // CartPage passed 32/32, and so did an alert() inside handleCheckout.
+  //
+  // I reproduced the banner and measured one thing he did not say, which makes
+  // it worse rather than better: his wording, «כבר לא זמינה להזמנה», was one of
+  // the three phrases the OLD case forbade. So for that family of wordings this
+  // was a real REGRESSION, not merely an unextended improvement — deleting the
+  // phrase list and narrowing the render surface each removed cover, and
+  // together they removed cover that existed. For arbitrary wording on
+  // CartPage nothing ever caught it; that part is an old gap. Both statements
+  // are true of different halves and I am not merging them in my favour.
+  //
+  // Behaviour was never wrong: `merge` removes the row before render, so none
+  // of these messages would reach a customer. This is about what will catch the
+  // NEXT mistake.
+  it('DIFFERENTIAL at page level: a 4XL cart renders what the same 3XL cart renders', async () => {
+    const renderPage = async (size: string) => {
+      useCart.setState({ items: [], packageItems: [], editingItemId: null })
+      const item = line(size, 'black')
+      useCart.setState({ items: [item], packageItems: [] })
+      render(<CartPage />)
+      await waitFor(() => expect(screen.getByText('עגלת קניות')).toBeInTheDocument())
+      const text = document.body.textContent || ''
+      cleanup()
+      return text
+    }
+
+    const three = await renderPage('3XL')
+    const four = await renderPage('4XL')
+
+    // CONTROL: both pages really rendered a populated cart.
+    expect(three).toContain('3XL')
+    expect(four).toContain('4XL')
+    expect(three).toContain('מידות וכמויות')
+    expect(three.length).toBeGreaterThan(200)
+
+    expect(four.split('4XL').join('3XL')).toBe(three)
+  })
+
+  // An alert() never reaches textContent, so NO comparison of rendered text can
+  // see it — that is the channel איתן used. This watches the function itself,
+  // and it has to drive a real checkout to get there: handleCheckout only runs
+  // from an enabled button, so the forms must be filled first.
+  //
+  // CLAIM CORRECTED BEFORE IT WAS COMMITTED, and recorded rather than tidied:
+  // I first asserted window.alert is never called at all. That FAILED against
+  // honest code — CartPage alerts on nine unrelated paths (paused orders, a bad
+  // phone number, a personal coupon, a missing payment link…), and the mocked
+  // order returns no payment url, so the genuine PAYMENT_LINK_FAILED_MESSAGE
+  // fires. «No alerts» asserts far more than the product promises, exactly like
+  // the size-chip claim in round 1. The promise is «no alert ABOUT A WITHDRAWN
+  // SIZE», and it takes two assertions because the two mutant shapes travel
+  // different routes:
+  //   (a) one CONDITIONAL on a 4XL line is caught by comparing the two journeys;
+  //   (b) one UNCONDITIONAL fires in both journeys, so (a) is blind to it — it
+  //       is caught by forbidding any alert that names a size at all.
+  // Two full checkout journeys (typing four fields twice, plus a 300ms debounce
+  // each) run to about 4s, against vitest's 5s default — the first version of
+  // this case failed intermittently on the SECOND journey for that reason and
+  // not for anything it asserts. The budget is explicit so a slow machine
+  // reports a real result instead of a timeout dressed as a finding.
+  it('ALERTS: the 4XL journey says nothing the 3XL journey does not, and no alert names a size', { timeout: 30000 }, async () => {
+    const runCheckout = async (size: string) => {
+      // Each journey must start from nothing. CartPage deliberately tracks the
+      // order in sessionStorage AND a cookie before the payment link exists, so
+      // a retry REUSES it rather than creating a duplicate (the #1312/#1313
+      // fix). Without this reset the second journey finds the first one's order
+      // and never calls createOrder — which is correct product behaviour, and
+      // was the real cause when the control below first failed. Fixture, not
+      // product: the reset goes here, the control stays as it is.
+      sessionStorage.clear()
+      document.cookie = 'badfos_pending_order=; max-age=0; path=/'
+      const said: string[] = []
+      vi.stubGlobal('alert', (m: unknown) => { said.push(String(m)) })
+      const user = userEvent.setup()
+      createOrder.mockClear()
+      cartOf(() => line(size, 'black'))
+      render(<CartPage />)
+      await fillCheckoutForms(user)
+      await readyToPay()
+      await user.click(checkoutButton())
+      await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(1), { timeout: 3000 })
+      cleanup()
+      return said
+    }
+
+    const three = await runCheckout('3XL')
+    const four = await runCheckout('4XL')
+
+    // CONTROL: the journey really reached handleCheckout. If this is zero the
+    // click never landed and both assertions below would pass vacuously — the
+    // empty-subject failure this suite has already been bitten by twice.
+    expect(three.length).toBeGreaterThan(0)
+
+    // (a) Token swap only: anything the 4XL journey says and the 3XL journey
+    // does not shows up here, whatever its wording.
+    expect(four.map((m) => m.split('4XL').join('3XL'))).toEqual(three)
+
+    // (b) No alert on either journey names a size.
+    for (const said of [...three, ...four]) {
+      for (const size of STANDARD_SIZES) {
+        expect(said).not.toMatch(new RegExp(`(^|[^A-Za-z0-9])${size.id}([^A-Za-z0-9]|$)`))
+      }
+    }
   })
 
   it('a cart REHYDRATED from storage shows no 4XL at all — the real path', async () => {
