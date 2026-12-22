@@ -50,6 +50,19 @@ const LOCK_A = 532_323
 const LOCK_B = 991_100
 const NOW = Date.now()
 
+/**
+ * The passcodeId the response must never carry. Its SHAPE is the point: at 14
+ * digits it is longer than any number the response can hold — `end` is a
+ * 13-digit timestamp — so it cannot appear inside one, by construction rather
+ * than by luck.
+ *
+ * It replaces `777`, which could and did: `end` is derived from the clock, and
+ * a scan for three digits across a 13-digit timestamp hit on ~0.8% of
+ * millisecond-precision clocks, roughly one run in 120. That is the whole bug —
+ * the claim was right and its SHAPE was wrong.
+ */
+const LEAKABLE_PASSCODE_ID = 90_909_090_909_090
+
 /** A released order that still owes a code on `lockId` — note it has NO `locker`
  *  field, because releaseLocker deletes it in the very patch that records the debt. */
 function debtor(lockId: number, reason = 'ttlock_delete_failed', end = NOW + 3_600_000) {
@@ -85,7 +98,7 @@ function holder(lockId: number) {
       number: 1,
       // R34 — synthetic, and here precisely BECAUSE it must not reach the response.
       code: '14418730',
-      passcodeId: 777,
+      passcodeId: LEAKABLE_PASSCODE_ID,
       type: 'period',
       start: NOW - 7_200_000,
       end: NOW + 5_400_000,
@@ -105,6 +118,19 @@ function debtorOnBoth() {
     ],
     lockerPendingLockIds: [LOCK_A, LOCK_B],
   }
+}
+
+/** Every key in the response tree, at any depth — a row, a nested object, anything. */
+function keysDeep(value: unknown, found: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const item of value) keysDeep(item, found)
+  } else if (value !== null && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      found.push(key)
+      keysDeep(nested, found)
+    }
+  }
+  return found
 }
 
 function req(lockIds?: string) {
@@ -290,10 +316,21 @@ describe('GET assignments — pendingDeletes, the producer the screen reads', ()
 
     const text = await (await assignments(req(String(LOCK_A)))).text()
 
-    // `end` is a timestamp, not the code: the narrow-exposure principle survives the
-    // addition whole, and this case is what keeps it surviving.
+    // The value scan is the BROAD claim and it does not move: it catches the secret
+    // in ANY shape — under a different key, concatenated into a message, embedded in
+    // a string. Narrowing it to the fields we happen to know about today would trade
+    // a false positive for a false negative, which in a leak test is the worse half
+    // of the trade. What changed is the needle, not the reach: see
+    // LEAKABLE_PASSCODE_ID. `'14418730'` stays as it is — eight digits never collided.
     expect(text).not.toContain('14418730')
-    expect(text).not.toContain('777')
+    expect(text).not.toContain(String(LEAKABLE_PASSCODE_ID))
+
+    // A SECOND and independent claim, not a replacement for the first. It catches
+    // what the value scan cannot: a real passcodeId under the right key, whose digits
+    // differ from this fixture's. The two fail on different leaks; the price is a line.
+    const keys = keysDeep(JSON.parse(text))
+    expect(keys).not.toContain('code')
+    expect(keys).not.toContain('passcodeId')
   })
 
   it('a holder that also owes on the SAME lock appears in both lists (TICKET-048B)', async () => {
