@@ -190,13 +190,17 @@ describe('the declared size is the size of the file on disk', () => {
   })
 })
 
-describe('og:image is a jpeg, so no crawler has to support webp', () => {
-  // Holds under both options: a derived share image would be written as jpg,
-  // and every file in public/og already is one. Red today on cap (.png) and
-  // baby (.webp).
-  it.each(PRODUCTS)('%s — og:image is .jpg', (product) => {
-    const pathname = new URL(ogImage(LAYOUTS[product].metadata).url).pathname
-    expect(decodeURIComponent(pathname).toLowerCase()).toMatch(/\.jpe?g$/)
+describe('og:image is really a jpeg, measured from the bytes', () => {
+  // Read from the file, not from the name: webp bytes saved under a .jpg name
+  // would sail past a filename check, and the whole point of the rule is which
+  // decoder a crawler needs. Holds under both options the lead is deciding
+  // between — a derived share image is written as jpeg, and every file already
+  // in public/og measures as jpeg. Red today on cap and baby. NOTE cap's red is
+  // png bytes, which is not the webp-support gamble the ticket names; it is
+  // still the wrong format for a share image, but for a different reason.
+  it.each(PRODUCTS)('%s — the og:image file is jpeg', async (product) => {
+    const file = publicPath(ogImage(LAYOUTS[product].metadata).url)
+    expect((await sharp(file).metadata()).format).toBe('jpeg')
   })
 })
 
