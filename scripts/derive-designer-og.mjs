@@ -83,9 +83,14 @@ for (const [product, spec] of Object.entries(PRODUCTS)) {
     og,
     width: meta.width,
     height: meta.height,
-    // The hash of the CARD, not of the derivative: it answers "was this derived
-    // from what the card holds today", which is the question that goes stale.
+    // The hash of the CARD: it answers "was this derived from what the card
+    // holds today", which is the question that goes stale.
     sourceHash: sha256(sourceFile),
+    // The hash of the SERVED file. sourceHash alone cannot tell that the jpg on
+    // disk is still the derivative that was recorded — swap the file by hand and
+    // nothing notices. sharp is deterministic for the same input and settings,
+    // so re-running this script reproduces these bytes exactly.
+    ogHash: sha256(filePath(og)),
   })
   const kb = (readFileSync(filePath(og)).length / 1024).toFixed(0)
   console.log(`${product.padEnd(11)} ${og.padEnd(34)} ${meta.width}x${meta.height}`.padEnd(66) + `${kb}KB`)
@@ -99,6 +104,7 @@ const entries = rows
     width: ${row.width},
     height: ${row.height},
     sourceHash: '${row.sourceHash}',
+    ogHash: '${row.ogHash}',
   },`,
   )
   .join('\n')
@@ -122,6 +128,8 @@ export type DesignerOgEntry = {
   height: number
   /** sha256 of the \`source\` FILE when \`og\` was derived. */
   sourceHash: string
+  /** sha256 of the file actually served at \`og\`. */
+  ogHash: string
 }
 
 export const DESIGNER_OG: Record<string, DesignerOgEntry> = {

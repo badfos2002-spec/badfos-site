@@ -15,6 +15,8 @@ export type DesignerOgEntry = {
   height: number
   /** sha256 of the `source` FILE when `og` was derived. */
   sourceHash: string
+  /** sha256 of the file actually served at `og`. */
+  ogHash: string
 }
 
 export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
@@ -24,6 +26,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1200,
     height: 630,
     sourceHash: 'ae43e47d9e6edec453c30ac27f7ba191972305b3aa0f02d58e2fbf44ef13466c',
+    ogHash: '438ccab4d648fff451ad55f5245bbe5dd820a21143d7d13bf38c686bffc53870',
   },
   sweatshirt: {
     source: '/assets/סווטשרטים.webp',
@@ -31,6 +34,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1200,
     height: 630,
     sourceHash: 'f862531a1dbcf50a2f97d2e44b8c66fcd90c39eff33484a5422e25f117403512',
+    ogHash: '1da1e8fece6f63c59577ab4092195022fcb0ae308bf4c5a0bee1aa7d319debff',
   },
   buff: {
     source: '/assets/רקע קטגוריית באפים.webp',
@@ -38,6 +42,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1200,
     height: 630,
     sourceHash: 'e82abc18774e58d1fa97551e2b68919eb12c80e90bba9fd7a4069dbea1ff44ff',
+    ogHash: 'bae87526de1bc537d9ef295be77a0838ec731b4dd2697d2aaf16b1255f13be28',
   },
   apron: {
     source: '/assets/סינרים תמונת קטגוריה.webp',
@@ -45,6 +50,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1200,
     height: 630,
     sourceHash: '69db515d8282db64c26fb86975359a826ec2b0fbe1922eb352f68ae321fae709',
+    ogHash: 'c0df1d3d3063ad534227ef0a121ac72db368cfc2978b8ce5e64fe0052d169bd9',
   },
   baby: {
     source: '/assets/baby-category.webp',
@@ -52,6 +58,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1200,
     height: 630,
     sourceHash: 'cb2ea0256ec146a33fb318dd1f03a91d6955abfbd1d7e302834b036773b48160',
+    ogHash: '5dcc4fdd496c7d42e9ceedd182cc34da489380dd2b7e15d6070fe58c829fe3ee',
   },
   tote: {
     source: '/assets/tote-category.jpg',
@@ -59,6 +66,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1000,
     height: 792,
     sourceHash: 'be8615e5aa92d35393d4bcf39388dcda14e3dacbc803409f08b36e325b13b1ab',
+    ogHash: 'be8615e5aa92d35393d4bcf39388dcda14e3dacbc803409f08b36e325b13b1ab',
   },
   vest: {
     source: '/assets/vest-category.jpg',
@@ -66,6 +74,7 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1000,
     height: 750,
     sourceHash: '542530e346c37b43736f02fc5065d8ef329299abeadd27722c6bd43025ff47da',
+    ogHash: '542530e346c37b43736f02fc5065d8ef329299abeadd27722c6bd43025ff47da',
   },
   cap: {
     source: '/assets/a82d25357_.webp',
@@ -73,5 +82,6 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
     width: 1604,
     height: 2000,
     sourceHash: '66c00971c40562cad6fe7d07eba05ff763a5e3c8dba306eb43f14c94b5f050c1',
+    ogHash: '0dc42e06d0fa831c2b90dfe1e697f70631232b416adbeb3386dc38cd4070c798',
   },
 }
