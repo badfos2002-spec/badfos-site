@@ -244,6 +244,13 @@ export interface Order {
   pickedUpAt?: number
   /** TICKET-046 — מי שחרר: ידנית מהאדמין, או זיהוי פתיחה במנעול */
   releasedBy?: 'admin' | 'pickup'
+  /**
+   * TICKET-051 — קיים = ההזמנה נערכה באדמין (מידות/אזורי הדפסה), וזה כל מה שהתג
+   * «נערכה» על הכרטיס אומר. אותו שדה בדיוק בשני מסלולי העריכה — הזמנת אתר
+   * (api/admin/order-edit) והזמנה ידנית (api/admin/manual-order) — כדי שהתג לא
+   * יופיע במסלול אחד וישתוק בשני. אין רשימת שינויים ואין היסטוריה.
+   */
+  editedAt?: Timestamp
   createdAt: Timestamp
   updatedAt: Timestamp
 }

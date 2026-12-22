@@ -110,6 +110,7 @@ export async function PATCH(request: NextRequest) {
       const snap = await tx.get(ref)
       if (!snap.exists) return { status: 404 as const }
       if (!isManualOrder(snap.data())) return { status: 400 as const }
+      const now = Timestamp.now()
       tx.update(ref, {
         customer: v.customer,
         shipping: v.shipping,
@@ -117,7 +118,11 @@ export async function PATCH(request: NextRequest) {
         subtotal: v.total,
         total: v.total,
         paymentMethod: v.paymentMethod,
-        updatedAt: Timestamp.now(),
+        // TICKET-051 §3ד — אותו שדה בדיוק שעריכת הזמנת האתר כותבת
+        // (api/admin/order-edit), כי התג «נערכה» על הכרטיס קורא אחד. שני מסלולי
+        // עריכה, שדה אמת אחד: איות שני היה משאיר את התג שותק במסלול הזה.
+        editedAt: now,
+        updatedAt: now,
       })
       return { status: 200 as const, orderNumber: snap.data()?.orderNumber as number }
     })
