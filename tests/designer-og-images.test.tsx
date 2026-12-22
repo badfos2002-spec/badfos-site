@@ -1,0 +1,227 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, cleanup } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import sharp from 'sharp'
+import type { Metadata } from 'next'
+import ProductSelector from '@/components/designer/ProductSelector'
+
+import TshirtLayout, { metadata as tshirtMeta } from '@/app/designer/tshirt/layout'
+import SweatshirtLayout, { metadata as sweatshirtMeta } from '@/app/designer/sweatshirt/layout'
+import CapLayout, { metadata as capMeta } from '@/app/designer/cap/layout'
+import ToteLayout, { metadata as toteMeta } from '@/app/designer/tote/layout'
+import VestLayout, { metadata as vestMeta } from '@/app/designer/vest/layout'
+import BuffLayout, { metadata as buffMeta } from '@/app/designer/buff/layout'
+import ApronLayout, { metadata as apronMeta } from '@/app/designer/apron/layout'
+import BabyLayout, { metadata as babyMeta } from '@/app/designer/baby/layout'
+
+// TICKET-052: the share preview of every designer page must show that page's own
+// product. Four pages (tshirt, sweatshirt, buff, apron) ship pointing at the
+// generic og/designer.jpg — the bug the user reported: "I send a client the cap
+// or apron page and a default shirt shows up".
+//
+// This file asserts ONLY what holds under BOTH options the lead is deciding
+// between (derive new jpgs from the ProductSelector art, vs. re-point at the
+// og/<product>.jpg files already in public/og). The pairing rule — ticket item
+// (ד), "the og image is the card image or a derivative of it" — is deliberately
+// ABSENT: it is true under the first option and false under the second, so
+// committing it now would mean rewriting the test to match the answer, which is
+// how a test stops being evidence. Same for whether JSON-LD must EQUAL the og
+// image; only its hygiene is pinned here.
+//
+// Same reason ProductSelector is rendered rather than imported from: once a
+// shared module feeds both the component and the layouts, comparing the module
+// against itself is green forever. The artifact is the component's own rendered
+// src, so a future edit that bypasses the module in the component goes red.
+//
+// next/image and next/link are stubbed so jsdom renders a plain <img>/<a>
+// without the App Router context Next 14 expects. The cards call warmModel() ->
+// fetch on hover/tap/click and tests/setup.ts makes fetch throw synchronously,
+// so this file never fires user events.
+vi.mock('next/image', () => ({
+  default: ({
+    fill: _fill,
+    priority: _priority,
+    loader: _loader,
+    ...props
+  }: Record<string, unknown>) => <img {...props} />,
+}))
+vi.mock('next/link', () => ({
+  default: ({
+    href,
+    children,
+    ...props
+  }: {
+    href: string
+    children: React.ReactNode
+  }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}))
+
+// vitest.config.mts does not set `globals`, so Testing Library's automatic
+// cleanup is not registered — unmount by hand between tests.
+afterEach(cleanup)
+
+const GENERIC = 'https://badfos.co.il/og/designer.jpg'
+const SITE = 'badfos.co.il'
+const repoRoot = join(__dirname, '..')
+
+type LayoutModule = {
+  metadata: Metadata
+  Layout: (props: { children: React.ReactNode }) => JSX.Element
+}
+
+const LAYOUTS: Record<string, LayoutModule> = {
+  tshirt: { metadata: tshirtMeta, Layout: TshirtLayout },
+  sweatshirt: { metadata: sweatshirtMeta, Layout: SweatshirtLayout },
+  cap: { metadata: capMeta, Layout: CapLayout },
+  tote: { metadata: toteMeta, Layout: ToteLayout },
+  vest: { metadata: vestMeta, Layout: VestLayout },
+  buff: { metadata: buffMeta, Layout: BuffLayout },
+  apron: { metadata: apronMeta, Layout: ApronLayout },
+  baby: { metadata: babyMeta, Layout: BabyLayout },
+}
+
+const PRODUCTS = Object.keys(LAYOUTS).sort()
+
+/** The eight ids taken from the component's OWN rendered hrefs, not from the map. */
+function renderedProductIds(): string[] {
+  render(<ProductSelector />)
+  const ids = screen
+    .getAllByRole('link')
+    .map((link) => link.getAttribute('href') ?? '')
+    .filter((href) => href.startsWith('/designer/'))
+    .map((href) => href.slice('/designer/'.length))
+  return ids.sort()
+}
+
+/** Designer routes that own a layout.tsx — the pages that can carry an og tag. */
+function designerRoutesOnDisk(): string[] {
+  const base = join(repoRoot, 'app', 'designer')
+  return readdirSync(base, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .filter((entry) => existsSync(join(base, entry.name, 'layout.tsx')))
+    .map((entry) => entry.name)
+    .sort()
+}
+
+function ogImage(metadata: Metadata) {
+  const images = metadata.openGraph?.images as {
+    url: string
+    width: number
+    height: number
+  }[]
+  return images[0]
+}
+
+/** public/ path of an absolute image URL, with %xx undone so the file is found. */
+function publicPath(url: string): string {
+  return join(repoRoot, 'public', decodeURIComponent(new URL(url).pathname))
+}
+
+function jsonLdImages(product: string): string[] {
+  const { Layout } = LAYOUTS[product]
+  const html = renderToStaticMarkup(<Layout>{null}</Layout>)
+  const match = html.match(/ld\+json">([\s\S]*?)<\/script>/)
+  expect(match, `${product} renders a JSON-LD script`).not.toBeNull()
+  const data = JSON.parse(match![1]) as { image: string | string[] }
+  return Array.isArray(data.image) ? data.image : [data.image]
+}
+
+describe('the eight designer pages are locked to the artifact, not to a literal', () => {
+  it('every category the selector links to owns a layout on disk', () => {
+    expect(renderedProductIds()).toEqual(designerRoutesOnDisk())
+  })
+
+  // A ninth designer page cannot be born without joining this file.
+  it('this file covers exactly those pages', () => {
+    expect(PRODUCTS).toEqual(designerRoutesOnDisk())
+  })
+})
+
+describe('og:image exists and is served from badfos.co.il over https', () => {
+  it.each(PRODUCTS)('%s — the declared og:image file exists under public/', (product) => {
+    const og = ogImage(LAYOUTS[product].metadata)
+    expect(existsSync(publicPath(og.url)), og.url).toBe(true)
+  })
+
+  it.each(PRODUCTS)('%s — og:image is absolute https on badfos.co.il', (product) => {
+    const url = new URL(ogImage(LAYOUTS[product].metadata).url)
+    expect({ protocol: url.protocol, host: url.host }).toEqual({
+      protocol: 'https:',
+      host: SITE,
+    })
+  })
+
+  // A URL that survives its own parse unchanged needs no percent-encoding fix:
+  // `cap` ships a raw Hebrew filename in the declaration, so this is red today.
+  it.each(PRODUCTS)('%s — og:image URL carries no unencoded character', (product) => {
+    const raw = ogImage(LAYOUTS[product].metadata).url
+    expect(new URL(raw).href).toBe(raw)
+  })
+})
+
+describe('og:image shows the page product, not the generic designer shirt', () => {
+  // tshirt is exempt ON PURPOSE and only until the lead decides the image
+  // source: og/designer.jpg IS a photo of a t-shirt, so it is the one page the
+  // generic file does not misrepresent. Reading this as "tshirt may keep the
+  // generic forever" is wrong — it is pinned nowhere, so either answer is free.
+  const MISREPRESENTED = PRODUCTS.filter((product) => product !== 'tshirt')
+
+  it.each(MISREPRESENTED)('%s — does not fall back to og/designer.jpg', (product) => {
+    expect(ogImage(LAYOUTS[product].metadata).url).not.toBe(GENERIC)
+  })
+})
+
+describe('the declared size is the size of the file on disk', () => {
+  // Measured from the bytes, never from a second constant: `cap` and `baby`
+  // declare 800x800 over files that are 1604x2000, so this is red today.
+  it.each(PRODUCTS)('%s — width/height equal the real pixels', async (product) => {
+    const og = ogImage(LAYOUTS[product].metadata)
+    const meta = await sharp(publicPath(og.url)).metadata()
+    expect({ width: meta.width, height: meta.height }).toEqual({
+      width: og.width,
+      height: og.height,
+    })
+  })
+})
+
+describe('og:image is a jpeg, so no crawler has to support webp', () => {
+  // Holds under both options: a derived share image would be written as jpg,
+  // and every file in public/og already is one. Red today on cap (.png) and
+  // baby (.webp).
+  it.each(PRODUCTS)('%s — og:image is .jpg', (product) => {
+    const pathname = new URL(ogImage(LAYOUTS[product].metadata).url).pathname
+    expect(decodeURIComponent(pathname).toLowerCase()).toMatch(/\.jpe?g$/)
+  })
+})
+
+describe('twitter:image does not drift away from og:image', () => {
+  it.each(PRODUCTS)('%s — twitter image is the og image', (product) => {
+    const { metadata } = LAYOUTS[product]
+    expect(metadata.twitter?.images).toEqual([ogImage(metadata).url])
+  })
+})
+
+describe('JSON-LD product images are reachable', () => {
+  // Hygiene only. Whether JSON-LD must EQUAL the og image is the lead's open
+  // question: equality would replace tshirt's three real product photos with
+  // one share crop, so it is not asserted here either way.
+  it.each(PRODUCTS)('%s — every JSON-LD image exists, https, and URL-safe', (product) => {
+    const images = jsonLdImages(product)
+    expect(images.length).toBeGreaterThan(0)
+    for (const image of images) {
+      const url = new URL(image)
+      expect({ protocol: url.protocol, host: url.host }, image).toEqual({
+        protocol: 'https:',
+        host: SITE,
+      })
+      expect(new URL(image).href, image).toBe(image)
+      expect(existsSync(publicPath(image)), image).toBe(true)
+    }
+  })
+})
