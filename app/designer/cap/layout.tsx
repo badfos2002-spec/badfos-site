@@ -1,7 +1,14 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
 import { CAP_COLOR_FILTER, CAP_MIN_QUANTITY } from '@/lib/constants'
 
 const CAP_DESCRIPTION = `עצבו כובע טמבל או כובע רשת בהדפסה אישית: מעלים לוגו או עיצוב, בוחרים צבע ורואים תצוגה מקדימה חיה. וואן סייז, ${CAP_COLOR_FILTER.tembel.length} צבעים בטמבל ו־${CAP_COLOR_FILTER.mesh.length} ברשת, מינימום הזמנה ${CAP_MIN_QUANTITY} כובעים.`
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.cap
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/cap' },
@@ -15,13 +22,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/assets/כובע טמבל שחור.png', width: 800, height: 800, alt: 'בדפוס - כובע טמבל' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - כובע טמבל' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב כובע טמבל וכובע רשת בהדפסה אישית | בדפוס',
     description: 'עצבו כובע טמבל או כובע רשת בהדפסה אישית',
-    images: ['https://badfos.co.il/assets/כובע טמבל שחור.png'],
+    images: [OG_URL],
   },
 }
 
@@ -36,7 +43,7 @@ export default function CapLayout({ children }: { children: React.ReactNode }) {
             '@type': 'Product',
             name: 'כובע טמבל או כובע רשת בעיצוב אישי',
             description: CAP_DESCRIPTION,
-            image: 'https://badfos.co.il/assets/כובע טמבל שחור.png',
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

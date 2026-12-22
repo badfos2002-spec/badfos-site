@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.apron
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/apron' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/og/designer.jpg', width: 1200, height: 630, alt: 'בדפוס - סינר מודפס' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - סינר מודפס' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב סינר אישי | בדפוס',
     description: 'עצבו סינר בעיצוב אישי — הדפסה איכותית בישראל',
-    images: ['https://badfos.co.il/og/designer.jpg'],
+    images: [OG_URL],
   },
 }
 
@@ -33,11 +40,7 @@ export default function ApronLayout({ children }: { children: React.ReactNode })
             '@type': 'Product',
             name: 'סינר בעיצוב אישי',
             description: 'סינר מודפס בהתאמה אישית — העלו עיצוב והדפיסו. מושלם למטבח או כמתנה.',
-            image: [
-              'https://badfos.co.il' + encodeURI('/assets/סינר שחור.webp'),
-              'https://badfos.co.il' + encodeURI('/assets/סינר לבן.webp'),
-              'https://badfos.co.il' + encodeURI('/assets/סינר נייבי.webp'),
-            ],
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

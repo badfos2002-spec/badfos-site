@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.sweatshirt
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/sweatshirt' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/og/designer.jpg', width: 1200, height: 630, alt: 'בדפוס - סווטשירט מודפס' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - סווטשירט מודפס' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב סווטשירט אישי | בדפוס',
     description: 'עצבו סווטשירט בעיצוב אישי — הדפסה איכותית בישראל',
-    images: ['https://badfos.co.il/og/designer.jpg'],
+    images: [OG_URL],
   },
 }
 
@@ -33,10 +40,7 @@ export default function SweatshirtLayout({ children }: { children: React.ReactNo
             '@type': 'Product',
             name: 'סווטשירט בעיצוב אישי',
             description: 'סווטשירט מודפס בהתאמה אישית — העלו עיצוב, בחרו מידה והזמינו.',
-            image: [
-              'https://badfos.co.il' + encodeURI('/assets/סווטשרט חזית.webp'),
-              'https://badfos.co.il' + encodeURI('/assets/סווטשירט גב.webp'),
-            ],
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

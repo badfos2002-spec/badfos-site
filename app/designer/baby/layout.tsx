@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.baby
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/baby' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/assets/baby-white.webp', width: 800, height: 800, alt: 'בדפוס - בגדי תינוקות' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - בגדי תינוקות' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'בגדי תינוקות בעיצוב אישי | בדפוס',
     description: 'עצבו בגד גוף לתינוק בעיצוב אישי',
-    images: ['https://badfos.co.il/assets/baby-white.webp'],
+    images: [OG_URL],
   },
 }
 
@@ -33,7 +40,7 @@ export default function BabyLayout({ children }: { children: React.ReactNode }) 
             '@type': 'Product',
             name: 'בגד גוף לתינוק בעיצוב אישי',
             description: 'בגד גוף לתינוק בהדפסה אישית — מידות מנולד עכשיו עד 24 חודשים. מתנה מושלמת ליולדת.',
-            image: 'https://badfos.co.il/assets/baby-white.webp',
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

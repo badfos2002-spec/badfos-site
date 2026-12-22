@@ -1,4 +1,11 @@
 import { Metadata } from 'next'
+import { DESIGNER_OG } from '@/lib/designer-og'
+
+// One source of truth for what this page shares: lib/designer-og.ts holds the
+// category card and the image derived from it, so og, twitter and JSON-LD
+// cannot drift apart from each other or from the card.
+const OG = DESIGNER_OG.tshirt
+const OG_URL = `https://badfos.co.il${OG.og}`
 
 export const metadata: Metadata = {
   alternates: { canonical: '/designer/tshirt' },
@@ -12,13 +19,13 @@ export const metadata: Metadata = {
     siteName: 'בדפוס',
     locale: 'he_IL',
     type: 'website',
-    images: [{ url: 'https://badfos.co.il/og/designer.jpg', width: 1200, height: 630, alt: 'בדפוס - חולצה מודפסת' }],
+    images: [{ url: OG_URL, width: OG.width, height: OG.height, alt: 'בדפוס - חולצה מודפסת' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'עיצוב חולצה אישית | בדפוס',
     description: 'עצבו חולצה מותאמת אישית — הדפסה איכותית בישראל',
-    images: ['https://badfos.co.il/og/designer.jpg'],
+    images: [OG_URL],
   },
 }
 
@@ -33,11 +40,7 @@ export default function TshirtLayout({ children }: { children: React.ReactNode }
             '@type': 'Product',
             name: 'חולצה בעיצוב אישי',
             description: 'חולצה מודפסת בהתאמה אישית — בחרו בד (כותנה, דרייפיט, פולו, אוברסייז), צבע ועיצוב.',
-            image: [
-              'https://badfos.co.il/assets/64ab08d41_IMG_3252.jpg',
-              'https://badfos.co.il/assets/17c316b38_a3e2972a-35b1-4c08-a15d-c61ebe4f68712.jpg',
-              'https://badfos.co.il/assets/a189e74e3_IMG_0490.jpg',
-            ],
+            image: OG_URL,
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',
