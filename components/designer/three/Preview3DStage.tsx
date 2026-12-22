@@ -118,6 +118,9 @@ interface Preview3DStageProps {
   /** Filled with the edited area's live-preview driver, so controls outside the
    *  canvas (the size slider) can preview without a 248 ms reprojection per step. */
   previewRef?: React.MutableRefObject<DecalPreviewFn | null>;
+  /** «שחור אמיתי» (TICKET-050). בוליאני מפורש בכוונה, לא spread מותנה: הדגל
+   *  לעולם אינו הנשא היחיד — מי שמדליק אותו מעביר גם colorHex='#000000'. */
+  trueBlack?: boolean;
 }
 
 /** Face `focusArea` the SHORT way around from `cur`. Shared by the focus effect
@@ -248,7 +251,7 @@ function Turntable({
  * Reusable 3D shirt stage: transparent Canvas + procedural studio lighting,
  * turntable rotation, and the shirt model, over the branded background.
  */
-export default function Preview3DStage({ colorHex, designs, showGuides, activeArea, variant, modelUrl, warmAll, noHint, editArea, focusAngle, onCommit, previewRef }: Preview3DStageProps) {
+export default function Preview3DStage({ colorHex, designs, showGuides, activeArea, variant, modelUrl, warmAll, noHint, editArea, focusAngle, onCommit, previewRef, trueBlack = false }: Preview3DStageProps) {
   const [interacted, setInteracted] = useState(false);
   // Every edit-mode side effect exists to serve the canvas drag, and the drag is
   // off on a touch pointer (`DecalDragController` never attaches). So they are
@@ -317,6 +320,7 @@ export default function Preview3DStage({ colorHex, designs, showGuides, activeAr
             <Turntable focusArea={editArea ?? activeArea} focusAngle={focusAngle} variant={variant} locked={dragEnabled} onFirstInteract={() => setInteracted(true)}>
               <Tshirt3DModel
                 color={colorHex}
+                trueBlack={trueBlack}
                 designs={designs}
                 showGuides={showGuides}
                 activeArea={activeArea}

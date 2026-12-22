@@ -22,7 +22,18 @@ export const DARK_FLOOR = 0.12
 /** True black's staged colour — a cool charcoal, so folds still shade. */
 export const BLACK_STAGE_RGB: [number, number, number] = [0.09, 0.093, 0.1]
 
-export function stageFabricColor(hex: string, variant: ShirtVariant): THREE.Color {
+/** «שחור אמיתי» — הרמה שהמשתמש בחר מתוך ארבעה צילומי השוואה (TICKET-050,
+ *  רמה 2 «רבע»; ‎#292a2c על המסך). לינארי, ובכוונה רחוק בסדר גודל מ-DARK_FLOOR:
+ *  הרצפה קיימת כדי שצבע כהה *עם גוון* לא ייראה שחור, ולשחור אמיתי אין גוון. */
+export const TRUE_BLACK_RGB: [number, number, number] = [0.0225, 0.02325, 0.025]
+
+export function stageFabricColor(hex: string, variant: ShirtVariant, trueBlack = false): THREE.Color {
+  // חוזר כאן, **לפני** שלב הרוויה של הכובע: לאפור קריר ניטרלי אין רוויה
+  // להחיות, והכפל היה מזיז את הערך ביחס קבוע (נמדד: 0.993333 / 0.997419 /
+  // 1.006) — כלומר הכובע היה מקבל שחור אחר מזה שהמשתמש בחר לפיו. שלישייה
+  // אחת לכל 15 הווריאנטים.
+  if (trueBlack) return new THREE.Color().setRGB(...TRUE_BLACK_RGB)
+
   // ColorManagement is on: the sRGB hex is parsed to LINEAR channels.
   const c = new THREE.Color(hex)
   const mx = Math.max(c.r, c.g, c.b)

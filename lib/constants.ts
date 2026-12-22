@@ -838,6 +838,14 @@ function findColor(id: string, productType?: string) {
 // below pass a hex through BEFORE any palette lookup, so a custom color
 // survives the whole doc → share page → 3D stage journey. Inert for every
 // existing id: no palette id starts with '#'.
+/** «שחור אמיתי» — בקשת המשתמש (TICKET-050): אופציה בעיגול הצבעים שתיתן בבמה
+ *  שחור עמוק מהפחם ש-BLACK_STAGE_RGB נותן לפריסט black. מזהה שאינו בשום פלטה
+ *  ואינו hex, ולכן אינו מתנגש בדבר ו-orderItemToSketch פוסל אותו מאליו.
+ *  TRUE_BLACK_LABEL הוא המקור היחיד לתווית: ממנו ניזונים גם הערך הסינתטי
+ *  בעמוד הסקיצות וגם getColorLabel, כדי ששניהם לא יוכלו להיפרד. */
+export const TRUE_BLACK_ID = 'true-black'
+export const TRUE_BLACK_LABEL = 'שחור אמיתי'
+
 export function isHexColor(value: string): boolean {
   return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)
 }
@@ -846,6 +854,7 @@ export function isHexColor(value: string): boolean {
 // name across ALL product categories, so the admin, emails and cart always
 // show Hebrew (never a raw english id). Falls back to the id if unknown.
 export function getColorLabel(id: string, productType?: string): string {
+  if (id === TRUE_BLACK_ID) return TRUE_BLACK_LABEL
   if (isHexColor(id)) return 'צבע מותאם'
   return findColor(id, productType)?.name ?? id
 }
@@ -869,6 +878,11 @@ export function getProductLabel(id: string): string {
 }
 
 export function getColorHex(id: string, productType?: string): string {
+  // מפורש, אף שה-fallback למטה מחזיר ממילא '#000000' לכל מזהה לא מוכר: הערך
+  // הזה הוא נשא, לא תאונה. isDarkFabric ב-Tshirt3DModel קורא את ה-hex הזה
+  // וקובע לפיו אם קווי-המתאר לבנים; ביום שה-fallback ישתנה, שחור אמיתי לא
+  // יזוז בשקט. הבדיקה על מחיקת הענף הזה ירוקה-בכוונה ומסומנת ככזו.
+  if (id === TRUE_BLACK_ID) return '#000000'
   if (isHexColor(id)) return id
   return findColor(id, productType)?.hex ?? '#000000'
 }

@@ -9,11 +9,12 @@ import { compressSketchImage, sketchUploadErrorMessage } from '@/lib/sketch-imag
 import { useCoarsePointer } from '@/hooks/useCoarsePointer'
 import { createSharedDesign, updateSharedDesign, getRecentSharedDesigns, deleteDocument, type SharedDesignData, type SharedDesignHistoryItem } from '@/lib/db'
 import { captureSketchPreview } from '@/lib/sketch-preview'
-import { SKETCH_PRODUCTS, sketchWhatsAppUrl } from '@/lib/sketch-products'
+import { SKETCH_PRODUCTS, sketchWhatsAppUrl, type ColorDef } from '@/lib/sketch-products'
 import { isSketchPreviewUrl, timestampMillis, storagePathFromUrl, SKETCH_SESSION_RE } from '@/lib/sketch-retention'
 import type { Timestamp } from 'firebase/firestore'
 import {
   getModel3D, getColorLabel, getProductLabel, getTypeLabel, isHexColor,
+  TRUE_BLACK_ID, TRUE_BLACK_LABEL,
 } from '@/lib/constants'
 import nextDynamic from 'next/dynamic'
 import { DEFAULT_TRANSFORM, clampTransform, isDefaultTransform, type DesignTransform } from '@/components/designer/three/decalTransform'
@@ -27,6 +28,11 @@ const Preview3DStage = nextDynamic(() => import('@/components/designer/three/Pre
 })
 
 const PRODUCTS = SKETCH_PRODUCTS
+
+/** «שחור אמיתי» כערך צבע סינתטי: הוא מצורף ל-allowedColors ולכן העיגול, השם
+ *  בכותרת, סימן-הוי וה-hex שנשלח לבמה כולם נגזרים ממנו בלי ענף מיוחד בכל אתר.
+ *  ה-hex הוא '#000000' כי הדגל לעולם אינו הנשא היחיד. */
+const TRUE_BLACK_COLOR: ColorDef = { id: TRUE_BLACK_ID, name: TRUE_BLACK_LABEL, hex: '#000000' }
 
 /**
  * Client-side background removal for solid-background artwork (the typical
@@ -327,8 +333,16 @@ export default function AdminSketchesPage() {
 
   const allowedColors = useMemo(() => {
     const filter = product.colorFilter?.[typeId]
-    if (!filter) return product.colors
-    return product.colors.filter(c => filter.includes(c.id))
+    // מערך חדש בשני הענפים, **לעולם לא push**: ענף ה-!filter מחזיר את
+    // product.colors עצמו, וזו הפלטה המשותפת (TSHIRT_COLORS ל-ColorStep,
+    // ל-TshirtDesigner, לעמוד הסווטשירט ול-manual-order; ולארבעת המוצרים
+    // חסרי-הסוגים זה המסלול היחיד). push כאן היה שותל «שחור אמיתי» בבורר
+    // הצבעים של הלקוחות ובטופס ההזמנה הידנית.
+    // גם הענף המסונן מצרף: «בלי קשר לפילטר» הוא סעיף ההיקף, ובלעדיו העיגול
+    // היה נעלם בדיוק בפולו/אוברסייז/דרייפיט/שרוול-ארוך ובסוגי הסווטשירט,
+    // הכובע והתיק.
+    if (!filter) return [...product.colors, TRUE_BLACK_COLOR]
+    return [...product.colors.filter(c => filter.includes(c.id)), TRUE_BLACK_COLOR]
   }, [product, typeId])
 
   const allowedAreas = useMemo(() => {
@@ -378,7 +392,10 @@ export default function AdminSketchesPage() {
     const cf = p.colorFilter?.[id]
     // The per-fabric filters only limit the PRESETS — a free-picked hex is
     // printable on every fabric and must survive the type switch.
-    if (colorId && !isHexColor(colorId) && cf && !cf.includes(colorId)) setColorId('')
+    // «שחור אמיתי» פטור מאותה סיבה בדיוק: הוא אינו פריסט של בד אלא בחירת
+    // במה, והוא מודפס על כל בד. הפטור נחוץ כאן בנפרד מ-allowedColors — השורה
+    // הזו קוראת את מערכי ה-cf הגולמיים ולא את הערכים שהעמוד מציג.
+    if (colorId && colorId !== TRUE_BLACK_ID && !isHexColor(colorId) && cf && !cf.includes(colorId)) setColorId('')
     const af = p.areaFilter?.[id]
     if (af) {
       setFiles(prev => Object.fromEntries(Object.entries(prev).filter(([a]) => af.includes(a))))
@@ -849,6 +866,7 @@ export default function AdminSketchesPage() {
           warmAll
           noHint
           colorHex={colorHex}
+          trueBlack={colorId === TRUE_BLACK_ID}
           designs={previewDesigns}
           showGuides={!capturing}
           editArea={editArea ?? undefined}

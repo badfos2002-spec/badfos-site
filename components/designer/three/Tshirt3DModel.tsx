@@ -485,6 +485,10 @@ interface Tshirt3DModelProps {
   previewRef?: React.MutableRefObject<DecalPreviewFn | null>;
   variant?: ShirtVariant;
   modelUrl?: string;
+  /** «שחור אמיתי» (TICKET-050) — עובר ל-stageFabricColor, שחוזר מיד. ה-hex
+   *  ממשיך להגיע כ-'#000000', ולכן isDarkFabric למטה עדיין רואה בגד כהה
+   *  ונותן קווי-מתאר לבנים. */
+  trueBlack?: boolean;
 }
 
 export default function Tshirt3DModel({
@@ -497,6 +501,7 @@ export default function Tshirt3DModel({
   previewRef,
   variant = 'tshirt',
   modelUrl = '/models/tshirt-web.glb',
+  trueBlack = false,
 }: Tshirt3DModelProps) {
   const { scene } = useGLTF(modelUrl);
   const cfg = VARIANTS[variant] ?? VARIANTS.tshirt;
@@ -514,7 +519,7 @@ export default function Tshirt3DModel({
   const singleArea = (cfg as { singleArea?: boolean }).singleArea;
   const singleSheet = (cfg as { singleSheet?: boolean }).singleSheet;
 
-  const shirtColor = useMemo(() => stageFabricColor(color, variant), [color, variant]);
+  const shirtColor = useMemo(() => stageFabricColor(color, variant, trueBlack), [color, variant, trueBlack]);
 
   // Dark fabrics get white area-guides instead of the low-contrast gray.
   const guideDark = useMemo(() => isDarkFabric(color as string), [color]);

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Loader2 } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import ThreeErrorBoundary from '@/components/designer/three/ThreeErrorBoundary'
-import { getColorHex, getModel3D } from '@/lib/constants'
+import { getColorHex, getModel3D, TRUE_BLACK_ID } from '@/lib/constants'
 import { enlargeOverlayStyle, to3DDesigns } from '@/lib/enlarge'
 import { isSketchPreviewUrl, isAdminSketch } from '@/lib/sketch-retention'
 
@@ -261,6 +261,7 @@ export default function ShareClient() {
               <div className="share-stage-fullbleed relative w-full overflow-hidden sm:aspect-[3/4] sm:rounded-2xl sm:shadow-lg">
                 <Preview3DStage
                   colorHex={getColorHex(design.color, design.productType)}
+                  trueBlack={design.color === TRUE_BLACK_ID}
                   designs={to3DDesigns(
                     design.productType,
                     design.designs.map(d => ({ area: d.area, url: d.imageBase64, enlarge: d.enlarge, transform: d.transform }))
