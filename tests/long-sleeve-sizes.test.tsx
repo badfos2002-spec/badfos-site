@@ -39,8 +39,15 @@ describe('SizeQuantityStep — long-sleeve', () => {
     expect(onUpdate).toHaveBeenCalledWith([{ size: 'M', quantity: 2 }])
   })
 
-  it('cotton still lists 3XL/4XL (unchanged)', () => {
+  // CLAIM INVERTED (TICKET-053). This was the control for TICKET-017: cotton
+  // kept 3XL and 4XL, so «long-sleeve stops at XXL» was visibly a long-sleeve
+  // rule and not a site-wide one. 4XL is now off every customer surface, so the
+  // control moves down a size: cotton still goes TWO sizes past long-sleeve's
+  // ceiling in one direction (3XL) and that is what still makes the long-sleeve
+  // cut distinguishable.
+  it('cotton still lists 3XL, but no longer 4XL', () => {
     renderStep('cotton', 'gray')
-    expect(listedSizes()).toContain('4XL')
+    expect(listedSizes()).toContain('3XL')
+    expect(listedSizes()).not.toContain('4XL')
   })
 })

@@ -39,10 +39,15 @@ describe('item A — meta descriptions are 120–160 chars and price-free', () =
     }
   })
 
-  // tests/kangaroo-no-4xl.test.tsx pins this claim (TICKET-026): the shortened
-  // description may not drop the qualifier and start promising 4XL kangaroo.
-  it('keeps «קנגרו עד 3XL» in the sweatshirt description', () => {
-    expect(page('הדפסה-על-סווטשרטים').metaDescription).toContain('קנגרו עד 3XL')
+  // CLAIM INVERTED (TICKET-053). This guarded the TICKET-026 qualifier: a
+  // shortened description must not drop «קנגרו עד 3XL» and start promising a
+  // 4XL kangaroo. There is no 4XL to promise on any cut now, so the qualifier
+  // itself is gone and the thing to guard is the opposite — the description
+  // states ONE range and never mentions 4XL.
+  it('states XS–3XL in the sweatshirt description, with no 4XL and no carve-out', () => {
+    expect(page('הדפסה-על-סווטשרטים').metaDescription).not.toContain('4XL')
+    expect(page('הדפסה-על-סווטשרטים').metaDescription).not.toContain('קנגרו עד 3XL')
+    expect(page('הדפסה-על-סווטשרטים').metaDescription).toContain('XS עד 3XL')
   })
 })
 

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import SizeQuantityStep from '@/components/designer/SizeQuantityStep'
 import {
   STANDARD_SIZES,
+  KIDS_SIZES,
   FABRIC_TYPES,
   SWEATSHIRT_TYPES,
   customerSizes,
@@ -70,6 +71,19 @@ function renderStep(
 
 const listedSizes = () =>
   screen.getAllByLabelText(/^כמות למידה /).map(el => el.getAttribute('aria-label')!.replace('כמות למידה ', ''))
+
+/**
+ * The STANDARD rows only.
+ *
+ * A cotton tee in white or black also lists kid sizes 2–18 in the same grid
+ * (KIDS_SIZES, long-standing behaviour and nothing to do with this ticket), so
+ * an exact comparison against the standard range has to drop them first. The
+ * kid rows are asserted on their own below, so filtering here hides nothing.
+ */
+const listedStandard = () => {
+  const kid = new Set<string>(KIDS_SIZES.map(k => k.id))
+  return listedSizes().filter(s => !kid.has(s))
+}
 
 // ───────────────────────────────────────────────────────────────────────────
 // The list itself
@@ -179,14 +193,23 @@ describe('the t-shirt designer offers no 4XL — every fabric in the registry', 
 
   it('cotton lists exactly XS…3XL — and still lists 3XL', () => {
     renderStep({ productType: 'tshirt', fabricType: 'cotton' })
-    expect(listedSizes()).toEqual(['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'])
+    expect(listedStandard()).toEqual(['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'])
+  })
+
+  // The control for the filter above: the kid rows really are in that grid, so
+  // listedStandard() is dropping something real rather than papering over an
+  // empty render.
+  it('cotton black still lists the kid sizes alongside them', () => {
+    renderStep({ productType: 'tshirt', fabricType: 'cotton', color: 'black' })
+    expect(listedSizes()).toEqual(expect.arrayContaining(['2', '18']))
+    expect(listedSizes().length).toBeGreaterThan(listedStandard().length)
   })
 
   it('reads the same list the predicate does, for every fabric', () => {
     for (const fabric of FABRIC_TYPES) {
       cleanup()
       renderStep({ productType: 'tshirt', fabricType: fabric.id })
-      expect(listedSizes()).toEqual(customerSizes('tshirt', fabric.id).map(s => s.id))
+      expect(listedStandard()).toEqual(customerSizes('tshirt', fabric.id).map(s => s.id))
     }
   })
 
