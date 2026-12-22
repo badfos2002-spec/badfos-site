@@ -162,7 +162,7 @@ export default function FamilyLayout({ page, waUrl }: SeoLayoutProps) {
         bandClass="bg-amber-50"
         stats={[
           { value: 'עיצוב אונליין', label: 'תצוגה מקדימה חיה לפני שמזמינים' },
-          { value: 'XS–4XL', label: 'מידה לכל אחד — מסבא ועד הנכד הקטן' },
+          { value: 'XS–3XL', label: 'מידה לכל אחד — מסבא ועד הנכד הקטן' },
           { value: 'DTF', label: 'הדפסה עמידה לטיולים ולכביסות רבות' },
         ]}
         valueClass="text-orange-600"
@@ -206,7 +206,7 @@ export default function FamilyLayout({ page, waUrl }: SeoLayoutProps) {
             checkClass="bg-orange-100 text-orange-600"
             items={[
               'זורקים את הרעיון בקבוצה המשפחתית',
-              'אחד לוקח פיקוד ואוסף מידות — מ־XS לנכדים ועד 4XL',
+              'אחד לוקח פיקוד ואוסף מידות — מ־XS לנכדים ועד 3XL',
               'הגרפיקאי שלנו דואג שהתמונה של סבא וסבתא תצא חדה ומכובדת',
               'נשאר רק להחליט מי עומד ליד סבתא בתמונה 📸',
             ]}

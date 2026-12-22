@@ -9,7 +9,7 @@ import { ArrowRight, ArrowLeft, RefreshCw, Shirt, Palette, ImagePlus, Package, E
 import AreaIcon, { areaRows, isCompactArea, AREA_ROW_COLS } from '@/components/designer/AreaIcon'
 import EnlargeRows, { DESKTOP_PREVIEW_WITH_ROWS } from '@/components/designer/EnlargeRows'
 import { useDockedPreview } from '@/hooks/useDockedPreview'
-import { SWEATSHIRT_DESIGN_AREAS, SWEATSHIRT_TYPES, SWEATSHIRT_COLORS, SWEATSHIRT_COLOR_FILTER, SWEATSHIRT_AREA_FILTER, STANDARD_SIZES, getBasePrice, getDesignAreasByProductType, getLiveQuantityDiscount, subscribePricing, getPricingVersion } from '@/lib/constants'
+import { SWEATSHIRT_DESIGN_AREAS, SWEATSHIRT_TYPES, SWEATSHIRT_COLORS, SWEATSHIRT_COLOR_FILTER, SWEATSHIRT_AREA_FILTER, STANDARD_SIZES, customerSizes, getBasePrice, getDesignAreasByProductType, getLiveQuantityDiscount, subscribePricing, getPricingVersion } from '@/lib/constants'
 import { calculateItemPrice, applyQuantityDiscount, getPriceBreakdown, formatAmount } from '@/lib/pricing'
 import { canEnlarge, enlargeOverlayStyle, normalizeEnlarge, to3DDesigns, withEnlarge } from '@/lib/enlarge'
 import type { DesignArea, ProductConfig } from '@/lib/types'
@@ -58,12 +58,13 @@ const stepConfig = [
 const STEP_NAMES = ['סוג', 'צבע', 'עיצוב', 'מידות']
 const totalSteps = 4
 
-// Sizes a cut is actually made in: the kangaroo hoodie has no 4XL, putter and
-// zip have all of them. The same rule lives in SizeQuantityStep (the t-shirt
-// designer), sizeOptions() in lib/manual-order.ts (admin manual order) and the
-// offered guard in lib/seo-price-tokens.ts — all four must say the same thing.
-const sizesForType = (typeId: string) =>
-  typeId === 'kangaroo' ? STANDARD_SIZES.filter(s => s.id !== '4XL') : STANDARD_SIZES
+// The sizes this designer may offer, read from the one customer list
+// (customerSizes in lib/constants.ts). It already carries both the per-cut gaps
+// and the 4XL withdrawal of TICKET-053, so this grid cannot drift away from
+// SizeQuantityStep, the cart, the server check or the admin order-edit form.
+// The owner's own list stays separate and wider (sizeOptions in
+// lib/manual-order.ts) — he still sells 4XL by hand.
+const sizesForType = (typeId: string) => customerSizes('sweatshirt', typeId)
 
 
 export default function SweatshirtDesignerPage() {

@@ -94,7 +94,7 @@ export default function SoldiersLayout({ page, waUrl }: SeoLayoutProps) {
         stats={[
           { value: 'כל הפלוגה', label: 'כל אחד מוסיף מידה — הזמנה מרוכזת אחת' },
           { value: 'אקספרס', label: 'באיסוף עצמי, להזמנות קטנות' },
-          { value: 'XS–4XL', label: 'חולצות, סווטשירטים ובאפים ליחידה' },
+          { value: 'XS–3XL', label: 'חולצות, סווטשירטים ובאפים ליחידה' },
         ]}
         valueClass="text-[#4b5320]"
         labelClass="text-[#64748b]"

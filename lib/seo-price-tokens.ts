@@ -28,6 +28,7 @@ import {
   CAP_TYPES,
   TOTE_TYPES,
   STANDARD_SIZES,
+  isCustomerOrderableSize,
   CAP_MIN_QUANTITY,
   BUFF_QUANTITIES,
   getBasePrice,
@@ -249,15 +250,24 @@ export function validateSeoPage(page: TokenCheckedPage, usesDefaultLayout: boole
     if (ex.fabric !== undefined) parsePriceToken(`base:${ex.productType}:${ex.fabric}`)
     if (ex.size !== undefined) {
       parsePriceToken(`size:${ex.size}`)
-      // Mirrors the designers: only t-shirts/sweatshirts take STANDARD_SIZES (the only sizes
-      // with surcharges); oversized has no XS/3XL/4XL, dri-fit no 4XL, long-sleeve no 3XL/4XL,
-      // the kangaroo hoodie no 4XL (SizeQuantityStep)
+      // A page may never quote a price for a size a customer cannot buy.
+      //
+      // This used to restate the designers' per-cut rules as its own list of
+      // exceptions, which made it a FOURTH copy of them — and when 4XL came off
+      // the customer surfaces (TICKET-053) that copy would have gone on
+      // certifying «putter + 4XL» as a legal price example, i.e. the guard would
+      // have actively defended the claim the ticket removed. A guard left
+      // standing on a withdrawn claim is worse than no guard, because it reads
+      // like proof. It now asks customerSizes, the same list the designers, the
+      // cart and the payment route ask, so it inverts the moment they do and can
+      // never again disagree with them.
+      //
+      // Only t-shirts and sweatshirts take standard sizes at all; everything
+      // else has no size dimension to quote.
       const offered =
         (ex.productType === 'tshirt' || ex.productType === 'sweatshirt') &&
-        !(ex.fabric === 'oversized' && ['XS', '3XL', '4XL'].includes(ex.size)) &&
-        !(ex.fabric === 'dri-fit' && ex.size === '4XL') &&
-        !(ex.fabric === 'long-sleeve' && ['3XL', '4XL'].includes(ex.size)) &&
-        !(ex.fabric === 'kangaroo' && ex.size === '4XL')
+        isCustomerOrderableSize(ex.size, ex.productType, ex.fabric) &&
+        STANDARD_SIZES.some((s) => s.id === ex.size)
       if (!offered) throw bad(`size "${ex.size}" is not offered for ${ex.productType}${ex.fabric ? `/${ex.fabric}` : ''}`)
     }
   }

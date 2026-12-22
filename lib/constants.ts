@@ -516,6 +516,87 @@ export const STANDARD_SIZES = [
 ] as const
 
 // ============================================================================
+// Customer-orderable sizes (TICKET-053)
+// ============================================================================
+
+export type SizeRow = { id: string; name: string; surcharge: number }
+
+/**
+ * Sizes withdrawn from CUSTOMERS while staying in STANDARD_SIZES.
+ *
+ * 4XL is here, not deleted from the registry above, and that distinction is
+ * the whole ticket. STANDARD_SIZES is still the registry of sizes that EXIST:
+ *   * orders already placed carry 4XL units and must keep rendering,
+ *   * the owner still sells it by hand (sizeOptions in lib/manual-order.ts),
+ *   * getSizeSurcharge below reads STANDARD_SIZES, so deleting the row would
+ *     silently reprice every historical 4XL line from ₪12 to ₪0.
+ * Removing the OFFER is a customer-surface decision; removing the SIZE would
+ * be a data decision, and nobody asked for that one.
+ */
+export const SIZES_NOT_SOLD_TO_CUSTOMERS: readonly string[] = ['4XL']
+
+/**
+ * The sizes a customer may order for a product/fabric — the ONE list every
+ * customer-facing surface reads: both designers, the cart, the server check in
+ * lib/payment-verify.ts, and the order-edit route and form in TICKET-051.
+ *
+ * DERIVED BY SUBTRACTION, deliberately. A size added to STANDARD_SIZES
+ * tomorrow reaches the customer with no edit here, and 4XL cannot crawl back
+ * in through a surface somebody forgot to update. The alternative — a second,
+ * hand-written list, or a product×fabric×size table — is the exact shape that
+ * already burned this repo once: see the history note at the top of
+ * lib/payment-verify.ts, where a copied price table drifted and refused every
+ * cap/tote/vest/baby cart in production.
+ */
+export function customerSizes(productType: string, fabricType?: string): SizeRow[] {
+  const sold = STANDARD_SIZES.filter(s => !SIZES_NOT_SOLD_TO_CUSTOMERS.includes(s.id))
+
+  // Cuts that are narrower still. These are about what the garment is MADE in,
+  // which is a different fact from what we choose to sell, so they stay listed
+  // separately even where the two now overlap.
+  //
+  // DO NOT "tidy away" the dri-fit and kangaroo rules because 4XL is already
+  // gone from `sold` and they look like no-ops today. They are the standing
+  // record that those two cuts have no 4XL of their own: the day 4XL comes
+  // back to customers, deleting these lines would put it on garments that are
+  // not manufactured in it. Harmless to keep, silently wrong to remove.
+  switch (productType) {
+    case 'tshirt':
+      if (fabricType === 'oversized') return sold.filter(s => s.id !== 'XS' && s.id !== '3XL' && s.id !== '4XL')
+      if (fabricType === 'dri-fit') return sold.filter(s => s.id !== '4XL')
+      if (fabricType === 'long-sleeve') return sold.filter(s => s.id !== '3XL' && s.id !== '4XL')
+      return sold
+    case 'sweatshirt':
+      if (fabricType === 'kangaroo') return sold.filter(s => s.id !== '4XL')
+      return sold
+    default:
+      return sold
+  }
+}
+
+/**
+ * May a customer order this size on this product/fabric?
+ *
+ * Shaped like the stale-row check SizeQuantityStep has always used: ONLY a
+ * STANDARD size can be "not offered". Kid sizes, baby sizes and the buff's
+ * one-size row are a different vocabulary and pass straight through — a
+ * cross-product allowlist would reject every one of them and take the kids'
+ * tee, the baby bodysuit and the buff down with it.
+ *
+ * The comparison NORMALISES (trim + upper-case) because this runs on payloads
+ * that arrived over the network, where ' 4xl ' is a free bypass otherwise.
+ * It normalises for the DECISION ONLY and never hands the normalised value
+ * back: writing it into an order would mint a second canonical spelling, and
+ * then two places would be comparing two different things.
+ */
+export function isCustomerOrderableSize(size: string, productType: string, fabricType?: string): boolean {
+  const probe = String(size ?? '').trim().toUpperCase()
+  const isStandard = STANDARD_SIZES.some(s => s.id.toUpperCase() === probe)
+  if (!isStandard) return true
+  return customerSizes(productType, fabricType).some(s => s.id.toUpperCase() === probe)
+}
+
+// ============================================================================
 // Base Prices
 // ============================================================================
 

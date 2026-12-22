@@ -14,7 +14,7 @@
  */
 
 import type { CartItem } from './types'
-import { EXPRESS_PICKUP, getLiveShippingCost } from './constants'
+import { EXPRESS_PICKUP, getLiveShippingCost, isCustomerOrderableSize } from './constants'
 import { calculateItemPrice, applyQuantityDiscount } from './pricing'
 import { normalizeEnlarge } from './enlarge'
 
@@ -47,6 +47,50 @@ export function buildPaymentItems(items: CartItem[]): Record<string, unknown>[] 
     fixedPrice: i.fixedPrice,
     totalQuantity: i.totalQuantity,
   }))
+}
+
+/**
+ * Cart lines holding a size the customer may no longer order (TICKET-053).
+ *
+ * One function for both halves of the contract, for the same reason the rest
+ * of this file exists: the cart has to refuse exactly what the server refuses.
+ * If the cart blocked on one rule and /api/payment/create on another, a
+ * customer would either be stopped for nothing or charged for a size we cannot
+ * make. TICKET-051's order-edit route and form read it too.
+ *
+ * Returns one entry per offending LINE, naming the sizes on it, so the cart can
+ * put the message on that row instead of showing a page-level "something is
+ * wrong". An empty array means the cart is payable as far as sizes go.
+ *
+ * WHAT THIS CAN PROMISE: that a 4XL unit cannot be PAID FOR. It is not a
+ * promise that one cannot be CREATED — the order document is written straight
+ * from the browser (CartPage → lib/db.ts createOrder, Firestore client SDK)
+ * and no API route sees it. Widening that is a separate change with a separate
+ * claim; do not read this function as closing it.
+ */
+export function unorderableCartLines(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  items: any[],
+): { itemId: string; sizes: string[] }[] {
+  const out: { itemId: string; sizes: string[] }[] = []
+  for (const item of items || []) {
+    const bad = (item?.sizes || [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((s: any) => !isCustomerOrderableSize(s?.size, item?.productType, item?.fabricType))
+      // The size is reported EXACTLY as it is stored, never normalised: the
+      // normalisation in isCustomerOrderableSize decides, it does not rewrite.
+      // Handing back a tidied spelling would mint a second canonical form and
+      // put the cart and the stored order out of step.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((s: any) => String(s?.size))
+    if (bad.length > 0) out.push({ itemId: String(item?.id ?? ''), sizes: bad })
+  }
+  return out
+}
+
+/** The line-level message the customer reads in the cart (R35). */
+export function unorderableSizeMessage(size: string): string {
+  return `מידה ${size} כבר לא זמינה להזמנה — הסירו את הפריט הזה מהעגלה כדי להמשיך.`
 }
 
 /**
