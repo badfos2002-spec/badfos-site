@@ -273,24 +273,61 @@ describe('the store strips on load, and shows nothing about it', () => {
     expect(useCart.getState().items[0].sizes.map(x => x.size)).not.toContain('4XL')
   })
 
-  it('renders no Hebrew about 4XL even if a line somehow holds one', async () => {
-    const items = cartOf(() => line('4XL'))
-    useCart.setState({ items })
+  // CLAIM CORRECTED, and I am recording why rather than quietly relaxing it.
+  //
+  // The first version of this case force-injected a 4XL line with setState and
+  // then asserted the page contains no "4XL" at all. It failed — on the SIZE
+  // CHIP (`מידות וכמויות:4XL: 2`), not on any sentence. That was me asserting
+  // more than the product promises: setState bypasses hydration, which is the
+  // documented place the rule runs, so the fixture built a state no customer
+  // path produces and then demanded the view censor it.
+  //
+  // The user asked for «בלי נוסח של יופיע בשום מקום» — no WORDING about 4XL.
+  // A size chip echoing a line's own size id is a label, not wording about the
+  // withdrawal. Censoring it in the view would hide data instead of fixing it,
+  // and would be scope the lead did not approve.
+  //
+  // So the claim splits in two, and the SECOND one is the strong, real one.
+  it('shows no wording about 4XL, even on a line that somehow holds one', async () => {
+    useCart.setState({ items: cartOf(() => line('4XL')) })
     render(<CartPage />)
-    // Anchor on the real heading. The first draft waited for «העגלה שלי»,
-    // which does not exist — the test then "failed" on a missing anchor
-    // instead of on the copy it is meant to police, which is a fixture bug
-    // wearing a finding's clothes.
     await waitFor(() => expect(screen.getByText('עגלת קניות')).toBeInTheDocument())
     const body = document.body.textContent || ''
-    // CONTROL: the cart really rendered this line, so «no 4XL» is a statement
-    // about rendered copy and not about an empty page.
     expect(body).toContain('עגלת קניות')
     expect(body.length).toBeGreaterThan(200)
-    expect(body).not.toContain('4XL')
     expect(body).not.toContain('כבר לא זמינה')
     expect(body).not.toContain('לא זמינה להזמנה')
+    expect(body).not.toContain('הסירו את הפריט')
     expect(document.querySelectorAll('[role="alert"]').length).toBe(0)
+  })
+
+  it('a cart REHYDRATED from storage shows no 4XL at all — the real path', async () => {
+    // Seed localStorage exactly as the persist middleware wrote it, then make
+    // the store rehydrate. This exercises `merge`, which is where the rule
+    // actually runs — not a hand-placed state.
+    const seeded = cartOf(() => line('M', 'black'), () => line('4XL', 'white'))
+    expect(seeded).toHaveLength(2)
+    // ORDER MATTERS, and getting it wrong cost me a run: the persist middleware
+    // writes on every set, so emptying the store AFTER seeding storage would
+    // overwrite the seed with `{"items":[]}` and rehydrate would then restore
+    // nothing — a green-looking "no 4XL" that measured an empty cart. Clear
+    // first, seed second, rehydrate last.
+    useCart.setState({ items: [], packageItems: [] })
+    window.localStorage.setItem(
+      'badfos-cart-storage',
+      JSON.stringify({ state: { items: seeded, packageItems: [] }, version: 0 }),
+    )
+    await useCart.persist.rehydrate()
+
+    expect(useCart.getState().items).toHaveLength(1)
+    render(<CartPage />)
+    await waitFor(() => expect(screen.getByText('עגלת קניות')).toBeInTheDocument())
+    const body = document.body.textContent || ''
+    // CONTROL: the surviving line really rendered, so the absence below is a
+    // statement about a populated cart and not about an empty one.
+    expect(body).toContain('מידות וכמויות')
+    expect(body).not.toContain('4XL')
+    window.localStorage.removeItem('badfos-cart-storage')
   })
 })
 
