@@ -44,7 +44,13 @@ vi.mock('@/lib/storage', () => ({
 
 import OrderEditForm from '@/components/admin/OrderEditForm'
 
-/** An area the order prints today but the catalogue no longer offers. */
+/**
+ * An area the order prints today but the catalogue no longer offers. It is
+ * deliberately outside `DesignAreaType`: that is the whole point of the case,
+ * and it is what an order from before a catalogue change really looks like.
+ * Comparisons against it go through String() so the test says what it means
+ * instead of asserting a union member that cannot occur.
+ */
 const LEGACY_AREA = 'sleeve_left'
 
 const order = () => ({
@@ -186,7 +192,7 @@ describe('areas', () => {
     // Grandfathering, both ends: the screen shows what the order already
     // prints, and the server accepts a `set` on it because it is stored. An old
     // order does not become uneditable, and its area keeps its Hebrew name.
-    expect(result.items[0].designs.find(d => d.area === LEGACY_AREA)?.areaName).toBe('שרוול שמאל')
+    expect(result.items[0].designs.find(d => String(d.area) === LEGACY_AREA)?.areaName).toBe('שרוול שמאל')
   })
 
   it('removes an area as an explicit remove op', async () => {
