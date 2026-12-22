@@ -256,7 +256,12 @@ describe('the touch targets', () => {
     // Class-level only. The real check is a boundingBox measurement at 390px,
     // where flex may shrink a w-11 button below 44px — that runs in Playwright
     // and this case does not stand in for it.
-    for (const label of ['הוספה M', 'הפחתה M', 'הסרת העיצוב קידמי מלא']) {
+    // «סגירה» is in this list because Playwright caught it at 36x36 (p-2 + a
+    // 20px icon) at BOTH widths. It was copied from ManualOrderForm, where 36px
+    // is the existing row — but here it is a NEW control in a new component, and
+    // a pattern copied from another file is checked against the file it was
+    // copied TO.
+    for (const label of ['הוספה M', 'הפחתה M', 'הסרת העיצוב קידמי מלא', 'סגירה']) {
       expect(screen.getByRole('button', { name: label }).className).toMatch(/\bh-11\b/)
     }
     const save = screen.getByRole('button', { name: 'שמירת שינויים' })
