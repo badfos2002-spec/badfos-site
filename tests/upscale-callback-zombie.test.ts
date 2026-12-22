@@ -45,15 +45,19 @@ vi.mock('@/lib/firebase-admin', () => ({
               ...ref,
               async get() {
                 const snap = await ref.get()
-                // The edit commits here: after the route holds its snapshot and
-                // has passed the early guard, but before it writes. This is the
-                // whole window, made deterministic.
-                if (h.raceOnRead) {
-                  const doc = h.fake.orders().get(id)
-                  if (doc) delete (doc.upscales as Record<string, unknown>)[KEY]
-                  h.raceOnRead = false
-                }
-                return snap
+                if (!h.raceOnRead) return snap
+                h.raceOnRead = false
+                // Materialise the snapshot BEFORE the edit lands. The fake
+                // clones lazily, so without this the route's early guard would
+                // already see the deletion and 404 — the safe, pre-existing
+                // path, not the race. The real route holds a snapshot taken
+                // before the edit and only then spends the download window, so
+                // the snapshot it reads must still carry the record while the
+                // STORE has moved on. That gap is the whole defect.
+                const frozen = snap.data()
+                const doc = h.fake.orders().get(id)
+                if (doc) delete (doc.upscales as Record<string, unknown>)[KEY]
+                return { ...snap, data: () => frozen }
               },
             }
           },
