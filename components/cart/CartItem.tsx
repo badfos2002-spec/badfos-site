@@ -286,10 +286,7 @@ export default function CartItem({ item }: CartItemProps) {
                 <p className="text-sm font-medium mb-1">מידות וכמויות:</p>
                 <div className="flex flex-wrap gap-2">
                   {item.sizes.map((size) => (
-                    <span
-                      key={size.size}
-                      className="text-sm bg-gray-100 px-2 py-1 rounded"
-                    >
+                    <span key={size.size} className="text-sm bg-gray-100 px-2 py-1 rounded">
                       {size.size}: {size.quantity}
                     </span>
                   ))}
