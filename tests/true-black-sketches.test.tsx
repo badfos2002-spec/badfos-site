@@ -94,30 +94,53 @@ describe('TICKET-050 — הפלטה המקורית אינה זזה', () => {
   // ו-manual-order — כלומר עיגול «שחור אמיתי» אצל הלקוחות ובטופס ההזמנה הידנית.
   // structuredClone ולא [...] — העתק רדוד חולק אלמנטים, ומוטציה בשדה הייתה
   // משווה אובייקט לעצמו ועוברת.
+  // הטענה הזו מגינה על הגלאי שמתחתיה, לא על הקונפיגורציה. אם מישהו יוסיף מפתח
+  // 'cotton' ל-FABRIC_COLOR_FILTER, מצב הפתיחה יעבור לענף המסונן — שבו push
+  // אינו יכול לזהם כלום — והבדיקה שמתחת תישאר ירוקה בלי לשמור על דבר. ביום
+  // שהיא תיפול היא אומרת «הגלאי הבא נרדם», לא «הקונפיגורציה השתנתה».
+  it('מצב הפתיחה הוא באמת ענף ה-!filter', () => {
+    expect(FABRIC_COLOR_FILTER['cotton']).toBeUndefined()
+  })
+
   it('רנדר של מצב הפתיחה אינו משנה את TSHIRT_COLORS', async () => {
     const before = structuredClone(TSHIRT_COLORS as unknown as object[])
     render(<AdminSketchesPage />)
     await screen.findByRole('button', { name: TRUE_BLACK_LABEL })
     expect(structuredClone(TSHIRT_COLORS as unknown as object[])).toEqual(before)
   })
+
+  // ארבעה מוצרים (vest/buff/apron/baby) הם types: null ובלי colorFilter כלל,
+  // ולכן אצלם allowedColors מחזיר את product.colors עצמו **תמיד** — לא רק
+  // במצב פתיחה אחד. מעבר על שמונת המוצרים מצלם את כל הפלטות בבת אחת.
+  it('מעבר על שמונת המוצרים אינו משנה אף פלטה', async () => {
+    const snap = () => structuredClone(SKETCH_PRODUCTS.map(p => p.colors) as unknown as object[][])
+    const before = snap()
+    render(<AdminSketchesPage />)
+    for (const p of SKETCH_PRODUCTS) pickProduct(p.name)
+    expect(snap()).toEqual(before)
+  })
 })
 
 describe('TICKET-050 — העיגול קיים בכל מוצר ובכל סוג-בד', () => {
-  it('מופיע לכל אחד משמונת מוצרי הסקיצה', async () => {
+  // סעיף היקף, לא כיסוי: הבריף קובע «העיגול לכל שמונת המוצרים». כל צירוף של
+  // מוצר וסוג-בד נבדק בפועל, כולל ארבעת חסרי-הסוגים.
+  it('מופיע בכל צירוף של מוצר וסוג-בד', async () => {
     render(<AdminSketchesPage />)
+    const covered: string[] = []
     for (const p of SKETCH_PRODUCTS) {
       pickProduct(p.name)
-      expect(circle()).toBeInTheDocument()
+      expect(circle(), p.id).toBeInTheDocument()
+      covered.push(p.id)
+      for (const t of p.types ?? []) {
+        pickType(t.name)
+        expect(circle(), `${p.id}/${t.id}`).toBeInTheDocument()
+        covered.push(`${p.id}/${t.id}`)
+      }
     }
+    const combos = SKETCH_PRODUCTS.length + SKETCH_PRODUCTS.reduce((n, p) => n + (p.types?.length ?? 0), 0)
+    expect(covered).toHaveLength(combos)
     expect(SKETCH_PRODUCTS).toHaveLength(8)
-  })
-
-  it('שורד כל סוג-בד של החולצה — הפילטר אינו מסתיר אותו', async () => {
-    render(<AdminSketchesPage />)
-    for (const t of FABRIC_TYPES) {
-      pickType(t.name)
-      expect(circle()).toBeInTheDocument()
-    }
+    expect(SKETCH_PRODUCTS.filter(p => !p.types)).toHaveLength(4)
   })
 
   it('נבחר — נושא סימן-וי לבן', async () => {
