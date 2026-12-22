@@ -393,7 +393,13 @@ const PRODUCT_PHOTOS: Record<string, string[]> = {
     `https://badfos.co.il${encodeURI('/assets/סינר נייבי.webp')}`,
   ],
   baby: ['https://badfos.co.il/assets/baby-white.webp'],
-  cap: ['https://badfos.co.il/assets/כובע טמבל שחור.png'],
+  // cap's photograph is listed ENCODED although the page emitted it raw. The
+  // file is the same file: preservation is about the photograph, not about
+  // copying a defective reference to it forward. cap alone hand-builds its
+  // JSON-LD and never called encodeURI, which is the unencoded-character bug
+  // this suite already reports separately — so demanding the raw string here
+  // would have pinned the bug in place and called that "preserved".
+  cap: [`https://badfos.co.il${encodeURI('/assets/כובע טמבל שחור.png')}`],
   tote: ['https://badfos.co.il/assets/tote-category.jpg'],
   vest: ['https://badfos.co.il/assets/vest-category.jpg'],
 }
