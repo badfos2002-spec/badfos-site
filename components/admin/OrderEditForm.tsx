@@ -153,7 +153,7 @@ export default function OrderEditForm({ order, onClose, onSaved }: Props) {
       <div className="flex w-full max-w-2xl flex-col bg-gray-50 shadow-xl sm:max-h-[92vh] sm:rounded-2xl">
         <div className="flex items-center justify-between border-b bg-white px-4 py-3 sm:rounded-t-2xl">
           <h2 className="text-lg font-bold text-gray-900">{`עריכת הזמנה #${order.orderNumber}`}</h2>
-          <button type="button" onClick={onClose} aria-label="סגירה" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100">
+          <button type="button" onClick={onClose} aria-label="סגירה" className="flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100">
             <X className="h-5 w-5" />
           </button>
         </div>
