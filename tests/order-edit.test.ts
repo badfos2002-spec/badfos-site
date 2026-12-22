@@ -381,6 +381,6 @@ describe('buildOrderEdit — validation', () => {
     const manual = { ...storedOrder(), source: 'manual' }
     const r = buildOrderEdit(manual, { items: [{ index: 0, sizes: [{ size: 'M', quantity: 1 }] }] }, BUCKET)
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.error).toBe('אפשר לערוך כאן רק הזמנות אתר')
+    if (!r.ok) expect(r.error).toBe('אפשר לערוך רק הזמנות אתר')
   })
 })
