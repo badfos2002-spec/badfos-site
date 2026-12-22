@@ -78,10 +78,10 @@ export const DESIGNER_OG: Record<string, DesignerOgEntry> = {
   },
   cap: {
     source: '/assets/a82d25357_.webp',
-    og: '/assets/כובע טמבל שחור.png',
-    width: 1604,
-    height: 2000,
+    og: '/og/designer-cap.jpg',
+    width: 1200,
+    height: 630,
     sourceHash: '66c00971c40562cad6fe7d07eba05ff763a5e3c8dba306eb43f14c94b5f050c1',
-    ogHash: '0dc42e06d0fa831c2b90dfe1e697f70631232b416adbeb3386dc38cd4070c798',
+    ogHash: '4753d097e026d45621093a0ebc515671d96425dd2ff90e891a2331519c308103',
   },
 }

@@ -43,7 +43,10 @@ export default function CapLayout({ children }: { children: React.ReactNode }) {
             '@type': 'Product',
             name: 'כובע טמבל או כובע רשת בעיצוב אישי',
             description: CAP_DESCRIPTION,
-            image: OG_URL,
+            image: [
+              'https://badfos.co.il' + encodeURI('/assets/כובע טמבל שחור.png'),
+              OG_URL,
+            ],
             brand: { '@type': 'Brand', name: 'בדפוס' },
             offers: {
               '@type': 'Offer',

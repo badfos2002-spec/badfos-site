@@ -42,11 +42,10 @@ const JPEG_QUALITY = 82
  * or a derivative of it" untouched, and a 1.91:1 crop is the only thing that could
  * break them: it cuts the bag's handles and base, and the vest's shoulders.
  *
- * cap: NOT derived pending the user's answer. Its card is a BASEBALL cap while
- * /designer/cap sells כובע טמבל and כובע רשת, so deriving from the card would
- * advertise a kind of cap the page does not sell. Its real defects — 562 KB, a
- * declared 800x800 over a 1604x2000 file — are left visible rather than papered
- * over with the wrong picture.
+ * cap: derived like the rest. It was held back while we asked, because its card
+ * is a BASEBALL cap while /designer/cap sells כובע טמבל and כובע רשת. The user
+ * was shown that, and the alternatives, and chose the card anyway. That answer
+ * also retires cap's real defects: a 562 KB png behind an unencoded Hebrew name.
  */
 const PRODUCTS = {
   tshirt: { source: '/assets/תמונת קטגורייה חולצות.webp', derive: true },
@@ -56,7 +55,7 @@ const PRODUCTS = {
   baby: { source: '/assets/baby-category.webp', derive: true },
   tote: { source: '/assets/tote-category.jpg', derive: false },
   vest: { source: '/assets/vest-category.jpg', derive: false },
-  cap: { source: '/assets/a82d25357_.webp', derive: false, og: '/assets/כובע טמבל שחור.png' },
+  cap: { source: '/assets/a82d25357_.webp', derive: true },
 }
 
 const filePath = (webPath) => join(PUBLIC, decodeURIComponent(webPath))
