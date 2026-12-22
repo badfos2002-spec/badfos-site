@@ -108,16 +108,21 @@ describe('the «נערכה» badge', () => {
 })
 
 describe('the edit button', () => {
-  it('offers editing on a site order', () => {
+  it('offers editing on a site order, labelled with the string the admin already ships', () => {
     render(<AdminOrdersPage />)
-    expect(within(cardOf(1601)).getByRole('button', { name: 'עריכת ההזמנה' })).toBeInTheDocument()
+    // R35, the lead's decision: «עריכת הזמנה #{orderNumber}» exists word for word
+    // at ManualOrderForm:283. Not a mirror and not a truncation of «עריכת
+    // ההזמנה הידנית» — an existing product string, so the ticket adds no Hebrew.
+    expect(within(cardOf(1601)).getByRole('button', { name: 'עריכת הזמנה #1601' })).toBeInTheDocument()
+    // And the invented string is gone.
+    expect(within(cardOf(1601)).queryByRole('button', { name: 'עריכת ההזמנה' })).toBeNull()
   })
 
   it('is a touch target of at least 44px, unlike the 32px row it sits in', () => {
     render(<AdminOrdersPage />)
     // §5: a NEW control obeys the ≥44px rule. The neighbouring buttons are h-8
     // (32px) and stay as they are — this ticket does not restyle them.
-    const btn = within(cardOf(1601)).getByRole('button', { name: 'עריכת ההזמנה' })
+    const btn = within(cardOf(1601)).getByRole('button', { name: 'עריכת הזמנה #1601' })
     expect(btn.className).toMatch(/\bh-11\b/)
   })
 })
