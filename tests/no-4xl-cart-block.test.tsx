@@ -68,7 +68,9 @@ vi.mock('@/lib/tracking', () => ({
 vi.mock('next/dynamic', () => ({ default: () => function Stub() { return null } }))
 
 import CartPage from '@/components/cart/CartPage'
+import CartItemView from '@/components/cart/CartItem'
 import { useCart, stripUnorderableSizes } from '@/hooks/useCart'
+import { getSizeSurcharge } from '@/lib/constants'
 import { unorderableCartLines } from '@/lib/payment-verify'
 import type { CartItem as CartItemType } from '@/lib/types'
 
@@ -262,43 +264,75 @@ describe('stripUnorderableSizes — a saved cart loses its 4XL, quietly', () => 
 // The store actually wires it — the claim above is worthless if nothing calls it
 // ───────────────────────────────────────────────────────────────────────────
 
-describe('the store strips on load, and shows nothing about it', () => {
-  it('a rehydrated cart arrives with the 4XL already gone', () => {
+// TICKET-055 item 3 — the title used to read «the store strips on load», which
+// claimed the WIRING. The first case below calls stripUnorderableSizes directly,
+// so it only exercises THE RULE: a mutant that unhooks the strip from `merge`
+// passes it. איתן caught that, and my own comment convicted it — it said «what
+// the persist middleware does», i.e. simulates rather than runs. The wiring has
+// exactly one detector, the `persist.rehydrate()` case at the end, and the
+// titles now say which is which so nobody reads false comfort off the first.
+describe('the rule, and then the wiring that actually invokes it', () => {
+  it('THE RULE ONLY (direct call, no wiring): a stripped list loses the 4XL', () => {
     const items = cartOf(() => line('M'), () => line('4XL', 'white'))
     expect(items).toHaveLength(2)
-    // What the persist middleware does on load, with the same payload shape.
+    // Direct call. This does NOT prove the store calls it — see the rehydrate
+    // case below, which is the only test that does.
     const merged = stripUnorderableSizes(items)
     useCart.setState({ items: merged })
     expect(useCart.getState().items).toHaveLength(1)
     expect(useCart.getState().items[0].sizes.map(x => x.size)).not.toContain('4XL')
   })
 
-  // CLAIM CORRECTED, and I am recording why rather than quietly relaxing it.
+  // TICKET-055 item 1 — THE DIFFERENTIAL, and why it replaced a phrase list.
   //
-  // The first version of this case force-injected a 4XL line with setState and
-  // then asserted the page contains no "4XL" at all. It failed — on the SIZE
-  // CHIP (`מידות וכמויות:4XL: 2`), not on any sentence. That was me asserting
-  // more than the product promises: setState bypasses hydration, which is the
-  // documented place the rule runs, so the fixture built a state no customer
-  // path produces and then demanded the view censor it.
+  // The case that stood here forbade three specific phrases of the message that
+  // TICKET-053 removed, plus role="alert". איתן showed that was not a guard
+  // against «a message» but against THAT message: a mutant adding a
+  // differently-worded parameterised line (`מידה ${s.size} הוסרה מהקטלוג`, with
+  // no literal "4XL" inside any Hebrew string) passed 32/32. I reproduced it
+  // word for word and got the same result before this ticket was opened.
   //
-  // The user asked for «בלי נוסח של יופיע בשום מקום» — no WORDING about 4XL.
-  // A size chip echoing a line's own size id is a label, not wording about the
-  // withdrawal. Censoring it in the view would hide data instead of fixing it,
-  // and would be scope the lead did not approve.
+  // So the assertion is no longer a list. The SAME line is rendered twice,
+  // differing only in the size token, and the two renders must be identical
+  // once the token is normalised. Any text that appears only in the 4XL render
+  // survives that normalisation and fails the comparison — whatever its wording,
+  // and whether or not it ever says "4XL" in a string.
   //
-  // So the claim splits in two, and the SECOND one is the strong, real one.
-  it('shows no wording about 4XL, even on a line that somehow holds one', async () => {
-    useCart.setState({ items: cartOf(() => line('4XL')) })
-    render(<CartPage />)
-    await waitFor(() => expect(screen.getByText('עגלת קניות')).toBeInTheDocument())
-    const body = document.body.textContent || ''
-    expect(body).toContain('עגלת קניות')
-    expect(body.length).toBeGreaterThan(200)
-    expect(body).not.toContain('כבר לא זמינה')
-    expect(body).not.toContain('לא זמינה להזמנה')
-    expect(body).not.toContain('הסירו את הפריט')
-    expect(document.querySelectorAll('[role="alert"]').length).toBe(0)
+  // WHAT IT STILL DOES NOT CATCH, said plainly rather than left for the next
+  // reviewer: copy added to BOTH renders. That is not 4XL-specific wording, and
+  // a literal mention would be caught by the Hebrew-string scan below.
+  it('DIFFERENTIAL: a 4XL line renders exactly what the same 3XL line renders', () => {
+    // Precondition, asserted so it cannot silently become the cause: the two
+    // sizes carry the SAME surcharge today, so any difference in rendered text
+    // is wording and not money. Change 4XL's surcharge and THIS line fails
+    // first, naming the reason, instead of the comparison failing opaquely.
+    expect(getSizeSurcharge('3XL')).toBe(getSizeSurcharge('4XL'))
+
+    const renderOne = (size: string) => {
+      useCart.setState({ items: [], packageItems: [], editingItemId: null })
+      const item = line(size, 'black')
+      const { container } = render(<CartItemView item={item} />)
+      const out = {
+        text: container.textContent || '',
+        alerts: container.querySelectorAll('[role="alert"]').length,
+      }
+      cleanup()
+      return out
+    }
+
+    const three = renderOne('3XL')
+    const four = renderOne('4XL')
+
+    // CONTROL: both renders really happened and really carry the size, so the
+    // comparison below is between two populated rows and not two empty strings.
+    expect(three.text).toContain('3XL')
+    expect(four.text).toContain('4XL')
+    expect(three.text.length).toBeGreaterThan(40)
+
+    expect(four.text.split('4XL').join('3XL')).toBe(three.text)
+    // An empty alert element adds no text, so the token swap alone would miss
+    // it; this keeps that one case covered.
+    expect(four.alerts).toBe(three.alerts)
   })
 
   it('a cart REHYDRATED from storage shows no 4XL at all — the real path', async () => {
@@ -353,26 +387,43 @@ describe('the store strips on load, and shows nothing about it', () => {
 // not customer copy and is not a finding.
 
 describe('GUARD — no customer-facing Hebrew mentions 4XL anywhere', () => {
+  // TICKET-055 item 4 — three paths a customer's eyes reach were outside the
+  // scan: app/share (a shared cart or design opened from a link), app/packages
+  // and the home page. All three measured clean when they were added (0/0/0),
+  // so this widening PREVENTS rather than repairs — which is the only reason it
+  // could be added without a behaviour change alongside it.
   const CUSTOMER_FACING = [
     'components/cart',
     'components/designer',
     'components/seo',
     'app/designer',
     'app/cart',
+    'app/share',
+    'app/packages',
+    'app/page.tsx',
     'lib/seo-pages.ts',
     'lib/seo-price-tokens.ts',
     'lib/payment-verify.ts',
   ]
 
-  /** Every quoted string on every line of the scanned surface. */
-  function hebrewStringsMentioning(token: string): { file: string; text: string }[] {
+  /**
+   * Every quoted string on the scanned surface that is Hebrew AND names `token`.
+   *
+   * `surface` is a parameter so the scanner itself can be tested on a seeded
+   * positive (TICKET-055 item 2). Entries go through path.resolve, so an
+   * absolute path — a temp directory — works as well as a repo-relative one.
+   */
+  function hebrewStringsMentioning(
+    token: string,
+    surface: string[] = CUSTOMER_FACING,
+  ): { file: string; text: string }[] {
     const fs = require('fs') as typeof import('fs')
     const path = require('path') as typeof import('path')
     const root = process.cwd()
     const hits: { file: string; text: string }[] = []
     const files: string[] = []
     const walk = (rel: string) => {
-      const abs = path.join(root, rel)
+      const abs = path.resolve(root, rel)
       if (!fs.existsSync(abs)) return
       if (fs.statSync(abs).isDirectory()) {
         for (const e of fs.readdirSync(abs)) walk(path.join(rel, e))
@@ -380,9 +431,9 @@ describe('GUARD — no customer-facing Hebrew mentions 4XL anywhere', () => {
         files.push(rel)
       }
     }
-    CUSTOMER_FACING.forEach(walk)
+    surface.forEach(walk)
     for (const rel of files) {
-      const src = fs.readFileSync(path.join(root, rel), 'utf8')
+      const src = fs.readFileSync(path.resolve(root, rel), 'utf8')
       for (const m of src.match(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g) || []) {
         if (/[\u0590-\u05FF]/.test(m) && m.includes(token)) hits.push({ file: rel, text: m })
       }
@@ -402,9 +453,41 @@ describe('GUARD — no customer-facing Hebrew mentions 4XL anywhere', () => {
     expect(new Set(threeXl.map(h => h.file)).size).toBeGreaterThan(1)
   })
 
-  it('finds a planted string — the scanner can actually see one', () => {
-    const planted = `'המידה 4XL זמינה'`
-    expect(/[\u0590-\u05FF]/.test(planted) && planted.includes('4XL')).toBe(true)
+  // TICKET-055 item 2 — this case used to assert a regex against a literal and
+  // never touched the scanner, so it could not fail: a tautology wearing a
+  // control's clothes. It now RUNS the scanner over a seeded file and demands
+  // the hit, because a scanner never exercised on a positive is the same kind
+  // of emptiness this suite just finished removing.
+  //
+  // The fixture is seeded in a temp directory OUTSIDE the repo, on purpose: a
+  // seed written into components/cart would break the real guard below if
+  // cleanup ever failed, and a stray .tsx in the tree could reach a build. The
+  // real surface's walk is proven separately by the 3XL control above; what is
+  // proven here is that a positive is actually matched.
+  it('RUNS the scanner on a seeded file and finds the string', () => {
+    const fs = require('fs') as typeof import('fs')
+    const os = require('os') as typeof import('os')
+    const path = require('path') as typeof import('path')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-scan-'))
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'seeded.tsx'),
+        "export const copy = 'המידה 4XL זמינה להזמנה'\n",
+        'utf8',
+      )
+      const hits = hebrewStringsMentioning('4XL', [dir])
+      expect(hits).toHaveLength(1)
+      expect(hits[0].text).toContain('4XL')
+      expect(hits[0].text).toContain('המידה')
+
+      // NEGATIVES, so the hit above is a match and not a blanket yes: English
+      // naming the token, and Hebrew without it, are both ignored.
+      fs.writeFileSync(path.join(dir, 'english.tsx'), "export const a = 'size 4XL available'\n", 'utf8')
+      fs.writeFileSync(path.join(dir, 'hebrew.tsx'), "export const b = 'המידה 3XL זמינה'\n", 'utf8')
+      expect(hebrewStringsMentioning('4XL', [dir])).toHaveLength(1)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('no customer-facing Hebrew string mentions 4XL', () => {
