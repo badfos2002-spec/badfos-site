@@ -166,6 +166,23 @@ const headerChevron = (card: HTMLElement) => {
   return own[0] as SVGElement
 }
 
+/**
+ * שלושת האיברים של שורה 2, באיתור מבני ולא לפי טקסט: הטקסט עצמו הוא מה
+ * שהטיקטים האלה מזיזים, ולוקייטור לפי טקסט נופל יחד עם השינוי ומעלים את
+ * הטענה שהוא אמור להריץ (ממצא [6] של 056).
+ *   nameOf        — שם הלקוח; `break-words` הוא שלו בלבד בכותרת.
+ *   row1Of        — עטיפת תא שורה 1 במובייל (המספר + השם), `sm:contents`.
+ *   row2Of        — הבלוק המתכווץ של הדסקטופ, שמכיל את שניהם.
+ *   desktopMetaOf — העתקת «&bull; תאריך» של הדסקטופ, שכנתה של עטיפת שורה 1.
+ */
+const nameOf = (card: HTMLElement) => card.querySelector('span.break-words') as HTMLElement
+const row1Of = (card: HTMLElement) => nameOf(card).parentElement as HTMLElement
+const row2Of = (card: HTMLElement) => row1Of(card).parentElement as HTMLElement
+const desktopMetaOf = (card: HTMLElement) => row1Of(card).nextElementSibling as HTMLElement
+
+/** המחלקות שאינן נושאות וריאנט — כלומר מה שמוצג במובייל. */
+const baseCls = (el: Element) => String(el.className).split(/\s+/).filter(c => !c.includes(':'))
+
 describe('TICKET-056 §1 — הקומות נושאות את המחרוזות השלמות', () => {
   it('מציגה את שם הלקוח המלא, את מספר ההזמנה, את התאריך, את השעה ואת הסכום', () => {
     render(<AdminOrdersPage />)
@@ -182,8 +199,11 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
 
     // תאריך ושעה יחד, מחרוזת שלמה. השעה מחושבת כאן מאותו Date לפי המפרט
     // (he-IL, 24 שעות) — אם הקוד ישתמש ב-toLocaleString או בשעון 12, לא יתאים.
+    // ⚠️ TICKET-063: השעה היא **של המובייל בלבד**. העתקת הדסקטופ («תאריך ·
+    // שעה») בוטלה, ולכן המחרוזת הנבדקת כאן היא זו של שורת המטא במובייל —
+    // `{date} {time}`, ברווח ולא במפריד.
     expect(heTime(CREATED)).toMatch(/^\d{2}:\d{2}$/) // שער על האורקל של הבדיקה עצמה
-    expect(within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)).toBeInTheDocument()
+    expect(within(card).getByText(`${heDate(CREATED)} ${heTime(CREATED)}`)).toBeInTheDocument()
 
     // הסכום (paymentSum גובר על total) — נשאר כפי שהוא היום.
     expect(within(card).getByText('₪1234.5')).toBeInTheDocument()
@@ -198,7 +218,9 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
     // זו טענה על מחלקות; הרוחבים עצמם נמדדים בדפדפן ומדווחים בגוף הקומיט.
     // (ב-058 המספר עזב את השורה הזאת ועבר לשורה 1, ולכן היא קצרה מכפי שנמדדה
     // כאן — ה-text-xs נשאר כי התא עצמו לא התרחב.)
-    const meta = within(cardOf(1758)).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
+    // TICKET-063 — האיתור עבר להיות מבני: טקסט הדסקטופ השתנה (אין בו עוד
+    // שעה), ולוקייטור לפי טקסט היה מת יחד איתו.
+    const meta = desktopMetaOf(cardOf(1758))
     expect(meta.className).toMatch(/\btext-xs\b/)
     expect(meta.className).toMatch(/\bsm:text-sm\b/)
   })
@@ -206,8 +228,10 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
   it('מציגה חצות כ-00:05 ולא כ-24:05', () => {
     render(<AdminOrdersPage />)
     // hour12:false החזיר «24:05» בגרסאות ICU מסוימות. הפיקסצ'ר הזה הוא הגלאי.
+    // TICKET-063 — הגלאי היחיד לחצות, ולכן הוא עבר להעתקת המובייל (ששומרת
+    // את השעה) ולא נמחק יחד עם העתקת הדסקטופ.
     expect(heTime(MIDNIGHT)).toMatch(/^00:/)
-    expect(within(cardOf(1760)).getByText(`${heDate(MIDNIGHT)} · ${heTime(MIDNIGHT)}`)).toBeInTheDocument()
+    expect(within(cardOf(1760)).getByText(`${heDate(MIDNIGHT)} ${heTime(MIDNIGHT)}`)).toBeInTheDocument()
   })
 
   it('שומרת את «הזמנה #1751» לדסקטופ — ברמת המחלקות בלבד (hidden sm:inline)', () => {
@@ -222,11 +246,18 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
     expect(desktopNumber.className).toMatch(/\bsm:inline\b/)
   })
 
-  it('מדגישה את שם הלקוח ולא משאירה אותו קטן ואפור — ברמת המחלקות בלבד', () => {
+  it('מדגישה את שם הלקוח **במובייל** ולא משאירה אותו קטן ואפור — ברמת המחלקות בלבד', () => {
     render(<AdminOrdersPage />)
     const name = within(cardOf(1758)).getByText(LONG_NAME)
-    expect(name.className).not.toMatch(/text-gray-600/)
-    expect(name.className).toMatch(/font-bold/)
+    // TICKET-063 — הטענה נשארה חיה, אבל היא של המובייל בלבד: בדסקטופ השם
+    // חזר להיות `text-sm text-gray-600` של a6d0dc3 (ראו הבלוק של 063 למטה),
+    // ולכן המחרוזת נושאת גם `sm:text-gray-600`. הסינון למחלקות בלי וריאנט
+    // הוא מה שמפריד בין שתי הטענות — `not.toMatch(/text-gray-600/)` היה
+    // נופל על הווריאנט ומוחק את הדרישה של המובייל.
+    expect(baseCls(name)).toContain('font-bold')
+    expect(baseCls(name)).toContain('text-base')
+    expect(baseCls(name)).toContain('text-gray-900')
+    expect(baseCls(name)).not.toContain('text-gray-600')
   })
 })
 
@@ -494,14 +525,14 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     // ולכן החיתוך נופל על סוף השורה ולא מוחק את השם.
     // טענה ברמת המחלקות: jsdom אינו מריץ CSS, והרוחבים עצמם נמדדים בדפדפן.
     const card = cardOf(1758)
-    const meta = within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
-    const row2 = meta.parentElement as HTMLElement
+    const meta = desktopMetaOf(card)
+    const row2 = row2Of(card)
     // ב-061 נכנסה בין השניים עטיפת תא שורה 1 של המובייל (המספר + השם).
     // היא חייבת להיות `sm:contents` — אחרת היא תיבה נוספת בתוך הבלוק
     // המתכווץ, וזו בדיוק התקלה שהטענה הזאת נולדה בשבילה.
-    const row1 = meta.previousElementSibling as HTMLElement
+    const row1 = row1Of(card)
     expect(row1.className).toMatch(/\bsm:contents\b/)
-    const name = row1.querySelector('span.break-words') as HTMLElement
+    const name = nameOf(card)
 
     // מבנה: השם קודם לשורת המטא בתוך אותה עטיפה — «השם ראשון» הוא מה שקובע
     // איזה קצה נחתך, ולכן הוא נבדק ולא מונח.
@@ -517,9 +548,10 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     expect(name.className).not.toMatch(/\bsm:truncate\b/)
     expect(meta.className).not.toMatch(/\bsm:contents\b/)
 
-    // המפריד שמר על המרווח שה-gap נתן קודם
-    const bullet = within(card).getByText('\u2022')
-    expect(bullet.className).toMatch(/\bsm:mx-1\.5\b/)
+    // ⛔ TICKET-063 — «המפריד שמר על המרווח שה-gap נתן קודם» ירד מכאן:
+    // ה-gap שהוא בא להחליף היה של 056, והמרווח שיצא ממנו נמדד בדפדפן 17.3px
+    // מול 12.2px ב-a6d0dc3. המפריד, המרווח והתוכן של שורת המטא בדסקטופ
+    // נבדקים עכשיו בבלוק של TICKET-063 שלמטה — מול הפרודקשן, לא מול 056.
   })
 })
 
@@ -572,5 +604,118 @@ describe('TICKET-057 §3 — מה שאסור להישבר', () => {
     expect(isExpanded(cardOf(1751))).toBe(true)
     fireEvent.click(headerChevron(cardOf(1751)) as unknown as Element)
     expect(isExpanded(cardOf(1751))).toBe(false)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TICKET-063 — הדסקטופ חוזר ל-a6d0dc3. המובייל לא זז.
+//
+// בלשון המשתמש: «למה שינית את המבנה של הכרטיסי הזמנות בדסקטופ אמרתי לך לא».
+// שתי התוספות של 056 לדסקטופ — שם מודגש ושעה — מבוטלות, והמובייל של 060/061
+// (פס הסטטוס, הגלולה, «#מספר שם») נשאר בדיוק כפי שהוא בפרודקשן.
+//
+// **הטענה היא על הפלט, לא על הקוד**: המבנה אינו יכול לחזור (מובייל ודסקטופ
+// חולקים DOM אחד, והמובייל הוא גריד עם `sm:contents`), ולכן מה שנמדד הוא
+// שהרנדר ב-sm+ זהה. ההצמדה כאן היא לערכים שנמדדו בדפדפן ב-1280 מול שלושת
+// העצים באותה ריצה (`trees-063.mjs`, פורט 3063, ארבעה כרטיסים):
+//
+//              a6d0dc3   53a0b03 (לפני)   אחרי
+//   שם          14px/400/gray-600   16px/700/gray-900   14px/400/gray-600
+//   שורה 2      font 14px lh 20px   font 16px lh 24px   font 14px lh 20px
+//   mt          2px                 0px                 2px
+//   מפריד       12.2px              17.3px              12.2px
+//   שעה         0 אלמנטים           1                   0
+//   גובה כרטיס  100px               102px               100px
+//
+// חמישה הפרשים ולא שניים: מלבד השם והשעה נמצאו גם ה-strut של הבלוק (שממנו
+// גובה השורה), ה-mt שירד, והמרווח סביב המפריד. כולם על אותה שורה אחת.
+//
+// גבול הקובץ חל גם כאן: jsdom אינו מריץ CSS, ולכן **כל טענה כאן היא על
+// מחרוזת המחלקות או על הטקסט** — הפיקסלים עצמם נמדדו בדפדפן ומדווחים בגוף
+// הקומיט ובצילומים ב-shots/063.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('TICKET-063 — הרנדר בדסקטופ חוזר לפרודקשן', () => {
+  /** המחלקות של sm+ בלבד, בלי התחילית. */
+  const smCls = (el: Element) =>
+    String(el.className).split(/\s+/).filter(c => c.startsWith('sm:')).map(c => c.slice(3))
+
+  /** כל אלמנט בכותרת שנושא את המחרוזת כטקסט **ישיר** משלו. */
+  const carriers = (card: HTMLElement, needle: string) => {
+    const header = (card.querySelector('div.cursor-pointer') ?? card) as HTMLElement
+    return [...header.querySelectorAll('*')].filter(el =>
+      [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').includes(needle),
+    )
+  }
+
+  it('טיפוגרפיית השם בדסקטופ היא זו של a6d0dc3 — ובמובייל לא השתנתה', () => {
+    render(<AdminOrdersPage />)
+    for (const n of [1758, 1751, 1766]) {
+      const card = cardOf(n)
+      const name = nameOf(card)
+      // שער על האיתור: בלעדיו שלוש הטענות שלמטה יכולות לרוץ על אלמנט אחר.
+      expect(name.textContent, `כרטיס ${n}`).toBe(
+        n === 1751 ? 'דבי כהן' : LONG_NAME,
+      )
+      // המוטנט שהליד דרש: החזרת `font-bold text-base text-gray-900` לדסקטופ
+      // = מחיקת שלוש השורות האלה. כל אחת מהן לבדה מפילה.
+      expect(smCls(name), `כרטיס ${n}`).toContain('text-sm')
+      expect(smCls(name), `כרטיס ${n}`).toContain('font-normal')
+      expect(smCls(name), `כרטיס ${n}`).toContain('text-gray-600')
+      // ובקרה הפוכה באותה נשימה: המובייל לא קיבל את ההורדה הזאת. בלעדיה
+      // «הדסקטופ חזר» היה עובר גם אם השם הפך קטן ואפור בכל הרוחבים — וזו
+      // בדיוק הדליפה שהטיקט הזה נזהר ממנה.
+      expect(baseCls(name), `כרטיס ${n}`).toContain('font-bold')
+      expect(baseCls(name), `כרטיס ${n}`).toContain('text-base')
+      expect(baseCls(name), `כרטיס ${n}`).toContain('text-gray-900')
+    }
+  })
+
+  it('הבלוק של שורה 2 נושא את גובה השורה ואת ה-mt של a6d0dc3', () => {
+    render(<AdminOrdersPage />)
+    const row2 = row2Of(cardOf(1758))
+    // `sm:text-sm` כאן אינו כפילות של השם: הוא ה-strut של הבלוק, וממנו גובה
+    // תיבת השורה. בלעדיו נמדדו 24px במקום 20px גם כשהשם עצמו 14px — כלומר
+    // כרטיס גבוה ב-2px והמחיקה «…» בגודל ובצבע של טקסט אחר.
+    expect(smCls(row2)).toContain('text-sm')
+    // ה-mt שירד ב-056: a6d0dc3 הפריד 2px בין שורה 1 לשורה 2.
+    expect(smCls(row2)).toContain('mt-0.5')
+    // ושתי המחלקות שהבלוק כבר נשען עליהן — כאן כדי שלא ייפלו יחד עם השאר.
+    expect(smCls(row2)).toContain('truncate')
+    expect(smCls(row2)).toContain('block')
+    // ובמובייל אין לו תיבה בכלל, ולכן אף אחת מהן אינה פעילה שם.
+    expect(baseCls(row2)).toContain('contents')
+  })
+
+  it('אין שעה בדסקטופ: בכותרת יש בדיוק העתקה אחת של השעה, והיא של המובייל', () => {
+    render(<AdminOrdersPage />)
+    const card = cardOf(1758)
+    // הספירה היא הגלאי: «שורת הדסקטופ אינה נושאת שעה» עובר גם כששורת
+    // הדסקטופ אינה קיימת בכלל, ו«יש שעה במובייל» עובר גם כשיש שתיים.
+    const withTime = carriers(card, heTime(CREATED))
+    expect(withTime).toHaveLength(1)
+    expect(withTime[0].className).toMatch(/\bsm:hidden\b/)
+    expect(withTime[0].className).not.toMatch(/\bsm:(inline|block|flex)\b/)
+    // ומה שכן קרה: שורת המטא של הדסקטופ קיימת, נושאת את התאריך, ורק אותו.
+    const meta = desktopMetaOf(card)
+    expect(meta.textContent).toContain(heDate(CREATED))
+    expect(meta.textContent).not.toContain(heTime(CREATED))
+    expect(meta.className).toMatch(/\bsm:inline\b/)
+  })
+
+  it('שורת המטא בדסקטופ היא «&bull; תאריך» ברווחים רגילים — ולא מפריד עם מרווח משלו', () => {
+    render(<AdminOrdersPage />)
+    for (const [n, d] of [[1758, CREATED], [1760, MIDNIGHT]] as [number, Date][]) {
+      const card = cardOf(n)
+      // המחרוזת המלאה, כולל הרווח הפותח: זה מה שמחזיר את «שם &bull; תאריך»
+      // של a6d0dc3 כשורה אחת רציפה. גם השעה וגם מפריד «·» נוסף נופלים כאן.
+      expect(desktopMetaOf(card).textContent, `כרטיס ${n}`).toBe(` • ${heDate(d)}`)
+      // והמרווח: ב-a6d0dc3 הוא רווחי טקסט (12.2px), לא `mx` על אלמנט מפריד
+      // (17.3px). אלמנט כזה הוא הדרך שבה המרווח חוזר בלי שהמחרוזת תשתנה.
+      const header = card.querySelector('div.cursor-pointer') as HTMLElement
+      expect(
+        [...header.querySelectorAll('*')].filter(el => /\bm[xyse]?-1\.5\b/.test(String(el.className))),
+        `כרטיס ${n}`,
+      ).toHaveLength(0)
+    }
   })
 })
