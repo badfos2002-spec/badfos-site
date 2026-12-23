@@ -287,6 +287,30 @@ describe('TICKET-056 §1 — שורת התגיות', () => {
   })
 })
 
+describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
+  it('אינן יכולות להיפרד: המובייל הוא בדיוק הדסקטופ בלי המילה «הזמנה»', () => {
+    render(<AdminOrdersPage />)
+    // דרישת הליד: מספר ההזמנה הוא האטום היחיד שמופיע פעמיים — «הזמנה #1758»
+    // לדסקטופ ו-«#1758» למובייל — ושתי העתקות יכולות להיפרד בשקט. שינוי פורמט
+    // בצד אחד בלבד (מפריד אחר, שדה אחר, ריפוד אחר) לא יאדים שום דבר אלא אם
+    // שתי המחרוזות נמדדות **זו מול זו**, על אותו כרטיס ומאותו orderNumber.
+    const card = cardOf(1758)
+    const desktop = within(card).getByText('הזמנה #1758')
+    const mobile = within(card).getByText('#1758')
+
+    expect(desktop.textContent).toBe('הזמנה #1758')
+    expect(mobile.textContent).toBe('#1758')
+    // המשוואה עצמה: היא נשברת אם צד אחד בלבד השתנה.
+    expect(desktop.textContent).toBe(`הזמנה ${mobile.textContent}`)
+
+    // ושתיהן חבויות בנקודות עצירה הפוכות — טענה ברמת המחלקות בלבד, שבלעדיה
+    // «שתיהן מסכימות» היה עובר גם אם שתיהן מוצגות יחד באותו מסך.
+    expect(desktop.className).toMatch(/\bhidden\b/)
+    expect(desktop.className).toMatch(/\bsm:inline\b/)
+    expect(mobile.className).toMatch(/\bsm:hidden\b/)
+  })
+})
+
 describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
   it('בורר הסטטוס שומר על הערך, על הצבע ועל ההתנהגות', () => {
     render(<AdminOrdersPage />)
