@@ -318,6 +318,12 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     expect(select.value).toBe('shipped')
     expect(select.className).toContain('bg-purple-100')
 
+    // יעד מגע: הבורר היה 28px (py-1.5 בלבד) ונכשל ב-§5. טענה ברמת המחלקות
+    // בלבד — ה-44px עצמם נמדדים בדפדפן. הטענה הזאת נולדה ממוטציה: החזרת
+    // הבורר ל-28px השאירה את כל 12 הבדיקות ירוקות, כלומר לא היה לה גלאי.
+    expect(select.className).toMatch(/\bh-11\b/)
+    expect(select.className).toMatch(/\bsm:h-auto\b/)
+
     fireEvent.change(select, { target: { value: 'completed' } })
     // הארגומנט השלישי (paidAtPatch) הוא undefined בכל מעבר שאינו ל«שולם» —
     // נשאר כפי שהוא היום, והבדיקה מצטטת אותו כדי לא לרכך את הטענה.
