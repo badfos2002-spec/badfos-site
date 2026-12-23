@@ -646,7 +646,14 @@ export default function AdminOrdersPage() {
           {filtered.map((order) => {
             const isExpanded = expandedOrderId === order.id
             const date = order.createdAt?.toDate?.()?.toLocaleDateString('he-IL') ?? ''
+            // TICKET-056 §2 — שעה באותו אזור זמן שהתאריך כבר מוצג בו (ברירת
+            // המחדל המקומית), he-IL, 24 שעות. hour12:false ולא hourCycle:
+            // המפרט ממפה אותו ל-h23, כלומר חצות היא 00:05 ולא 24:05.
+            const time = order.createdAt?.toDate?.()?.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false }) ?? ''
             const customerName = `${order.customer.firstName} ${order.customer.lastName}`
+            // שורת התגיות מרונדרת רק כשיש בה תגית — חמשת התנאים כאן הם בדיוק
+            // חמשת התנאים של התגיות עצמן, ולכן הם נקראים יחד ונשברים יחד.
+            const hasTags = isManualOrder(order) || Boolean(order.shipping?.express) || isRecoveredCustomer(order) || Boolean(order.customer.notes) || Boolean(order.editedAt)
             const waze = buildWazeLink(order.shipping)
 
             return (
@@ -656,109 +663,147 @@ export default function AdminOrdersPage() {
                   className="p-4 sm:p-6 hover:bg-gray-50 transition-colors cursor-pointer"
                   onClick={() => setExpandedOrderId(isExpanded ? null : order.id)}
                 >
-                  {/* Mobile: stacked layout */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-base sm:text-lg flex items-center gap-2 flex-wrap">
-                        הזמנה #{order.orderNumber}
-                        {isManualOrder(order) && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-gray-900 text-white text-xs font-bold px-2.5 py-0.5 whitespace-nowrap">
-                            ✍️ ידנית · {paymentMethodLabel((order as any).paymentMethod)}
-                          </span>
-                        )}
-                        {order.shipping?.express && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-orange-500 text-white text-xs font-bold px-2.5 py-0.5 ring-2 ring-orange-300 shadow-sm whitespace-nowrap">⚡ אקספרס</span>
-                        )}
-                        {isRecoveredCustomer(order) && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-yellow-300 text-yellow-950 text-xs font-bold px-2.5 py-0.5 ring-2 ring-yellow-400 shadow-sm whitespace-nowrap">🎉 לקוח חזר אחרי קופון</span>
-                        )}                        {order.customer.notes && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 text-amber-950 text-xs font-bold px-2.5 py-0.5 ring-2 ring-amber-300 shadow-sm animate-pulse">
-                            <StickyNote className="w-3.5 h-3.5 shrink-0" />
-                            הערה
-                          </span>
-                        )}
-                        {/* TICKET-051 — «נערכה» היא כל הסימן: אין רשימת שינויים, אין
-                            היסטוריה ואין הודעה ללקוח. הכמות הערוכה כבר גלויה בשורת
-                            «מידה» שמתחת, ולכן אין כאן טקסט נוסף. */}
-                        {order.editedAt && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full bg-slate-700 text-white text-xs font-bold px-2.5 py-0.5 ring-2 ring-slate-400 shadow-sm whitespace-nowrap"
-                            title={`נערכה ${order.editedAt.toDate?.()?.toLocaleDateString('he-IL') ?? ''}`}
-                          >
-                            נערכה
-                          </span>
+                  {/* TICKET-056 — הכותרת המכווצת. במובייל: רשת דו-טורית — שורה
+                      לשם + סכום, שורה למספר + תאריך + שעה + סטטוס, שורת תגיות
+                      ושורת פעולות. בדסקטופ (sm+) העטיפות הופכות ל-contents/flex
+                      וחוזרות בדיוק לשורה האחת של היום, ולכן כל פקד כאן קיים
+                      פעם אחת בלבד — אותו handler, אותו stopPropagation ואותם
+                      aria/title. מחלקות המיקום ברשת (row-start/col-start/
+                      col-span) מתעלמות בתוך flex, ולכן אין להן תאום sm:.
+
+                      כלל לעתיד: פעולה חדשה בכרטיס המכווץ נכנסת לשורת הפעולות
+                      (ה-`sm:contents` שלמטה) — לעולם לא לשורת השם ולא לשורת
+                      המספר. שם היא דוחקת בדיוק את מה שאסור להיחתך, וכך נולד
+                      «הז… #1758» שנמדד בפרודקשן ב-400px. */}
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:flex sm:items-start sm:justify-between sm:gap-3">
+                    <div className="contents sm:flex sm:flex-col sm:flex-1 sm:min-w-0">
+                      {/* שורה 1 בדסקטופ: מספר ההזמנה, והתגיות לצידו כמו היום. */}
+                      <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:text-lg sm:font-semibold">
+                        {/* «הזמנה #N» הוא טקסט הדסקטופ בלבד; במובייל המספר חוזר
+                            בשורת המטא בלי המילה, כדי שהוא ייכנס לרוחב ולא
+                            ייחתך. שתי המחרוזות שונות בכוונה — כך כל טענה
+                            בבדיקות מצביעה על היעד שלה ולא על השני. */}
+                        <span className="hidden sm:inline">הזמנה #{order.orderNumber}</span>
+                        {hasTags && (
+                          <div data-testid="order-tags" className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
+                            {isManualOrder(order) && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-gray-900 text-white text-xs font-bold px-2.5 py-0.5 whitespace-nowrap">
+                                ✍️ ידנית · {paymentMethodLabel((order as any).paymentMethod)}
+                              </span>
+                            )}
+                            {order.shipping?.express && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-orange-500 text-white text-xs font-bold px-2.5 py-0.5 ring-2 ring-orange-300 shadow-sm whitespace-nowrap">⚡ אקספרס</span>
+                            )}
+                            {isRecoveredCustomer(order) && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-yellow-300 text-yellow-950 text-xs font-bold px-2.5 py-0.5 ring-2 ring-yellow-400 shadow-sm whitespace-nowrap">🎉 לקוח חזר אחרי קופון</span>
+                            )}
+                            {order.customer.notes && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 text-amber-950 text-xs font-bold px-2.5 py-0.5 ring-2 ring-amber-300 shadow-sm animate-pulse">
+                                <StickyNote className="w-3.5 h-3.5 shrink-0" />
+                                הערה
+                              </span>
+                            )}
+                            {/* TICKET-051 — «נערכה» היא כל הסימן: אין רשימת שינויים, אין
+                                היסטוריה ואין הודעה ללקוח. הכמות הערוכה כבר גלויה בשורת
+                                «מידה» שמתחת, ולכן אין כאן טקסט נוסף. */}
+                            {order.editedAt && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full bg-slate-700 text-white text-xs font-bold px-2.5 py-0.5 ring-2 ring-slate-400 shadow-sm whitespace-nowrap"
+                                title={`נערכה ${order.editedAt.toDate?.()?.toLocaleDateString('he-IL') ?? ''}`}
+                              >
+                                נערכה
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                      <p className="text-sm text-gray-600 mt-0.5 truncate">{customerName} &bull; {date}</p>
+                      {/* שורה 2 בדסקטופ: השם, ולצידו התאריך והשעה. */}
+                      <div className="contents sm:flex sm:items-center sm:gap-1.5 sm:min-w-0">
+                        <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words sm:truncate">{customerName}</span>
+                        <span className="col-start-1 row-start-2 text-sm text-gray-600 whitespace-nowrap sm:contents">
+                          <span className="sm:hidden">#{order.orderNumber}</span>
+                          <span className="sm:hidden" aria-hidden="true"> · </span>
+                          <span className="hidden sm:inline">&bull;</span>
+                          {date} · {time}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — האייקון כהה (slate-900 על התכלת
-                          של וויז, ניגודיות ~9.5:1) בכוונה לקריאות. לא להחליף ללבן "בשביל המיתוג". */}
-                      {waze && (
-                        <a
-                          href={waze.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={`נווט לכתובת בוויז: ${waze.address}`}
-                          aria-label={`נווט לכתובת בוויז: ${waze.address}`}
-                          className="bg-[#33CCFF] hover:bg-[#1fb6e8] text-slate-900 rounded-lg h-8 px-2.5 shadow-sm inline-flex items-center gap-1 transition-colors"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Navigation className="w-4 h-4 shrink-0" />
-                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">נווט</span>
-                        </a>
-                      )}
-                      {isRecoveryEligible(order) && !(order as any).recoverySentAt && (
-                        <button
-                          className="relative bg-green-600 hover:bg-green-700 text-white rounded-lg h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
-                          title="קופון 5% החזרת לקוח בוואטסאפ"
-                          onClick={(e) => { e.stopPropagation(); handleRowRecovery(order) }}
-                        >
-                          <MessageCircle className="w-4 h-4" />
-                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">קופון 5% החזרת לקוח</span>
-                        </button>
-                      )}
-                      {isRecoveryEligible(order) && (order as any).recoverySentAt && (
-                        <span className="hidden sm:inline text-xs font-bold text-green-600 whitespace-nowrap">✓ נשלחה תזכורת אוטומטית</span>
-                      )}
-                      {['shipped', 'completed'].includes(order.status) && (
-                        <button
-                          className="relative bg-amber-500 hover:bg-amber-600 text-white rounded-lg h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
-                          title="בקשת ביקורת בוואטסאפ"
-                          onClick={(e) => { e.stopPropagation(); handleReviewRequest(order) }}
-                        >
-                          <Star className="w-4 h-4" />
-                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">בקשת ביקורת{(order as any).reviewRequestSentAt ? ' ✓' : ''}</span>
-                          {(order as any).reviewRequestSentAt && (
-                            <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white" />
-                          )}
-                        </button>
-                      )}
-                      {!isManualOrder(order) && (
-                        <button
-                          className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 px-2.5 shadow-sm inline-flex items-center gap-1"
-                          title={`עריכת הזמנה #${order.orderNumber}`}
-                          aria-label={`עריכת הזמנה #${order.orderNumber}`}
-                          onClick={(e) => { e.stopPropagation(); setEditingSiteOrder(order) }}
-                        >
-                          <Pencil className="w-4 h-4" />
-                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">ערוך</span>
-                        </button>
-                      )}
-                      {isManualOrder(order) && (
-                        <button
-                          className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
-                          title="עריכת ההזמנה הידנית"
-                          aria-label="עריכת ההזמנה הידנית"
-                          onClick={(e) => { e.stopPropagation(); setEditingOrder(order) }}
-                        >
-                          <Pencil className="w-4 h-4" />
-                          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">ערוך</span>
-                        </button>
-                      )}
-                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                    <div className="contents sm:flex sm:items-center sm:gap-2 sm:shrink-0">
+                      {/* שורת הפעולות: במובייל שורה עוטפת משלה (col-span-2), ולכן
+                          כפתור עתידי יעטוף למטה ולא יחפוף; בדסקטופ היא נמסה
+                          לאשכול של היום. */}
+                      <div className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
+                        {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — האייקון כהה (slate-900 על התכלת
+                            של וויז, ניגודיות ~9.5:1) בכוונה לקריאות. לא להחליף ללבן "בשביל המיתוג". */}
+                        {waze && (
+                          <a
+                            href={waze.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`נווט לכתובת בוויז: ${waze.address}`}
+                            aria-label={`נווט לכתובת בוויז: ${waze.address}`}
+                            className="bg-[#33CCFF] hover:bg-[#1fb6e8] text-slate-900 rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1 transition-colors"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Navigation className="w-4 h-4 shrink-0" />
+                            <span className="text-xs font-bold whitespace-nowrap">נווט</span>
+                          </a>
+                        )}
+                        {isRecoveryEligible(order) && !(order as any).recoverySentAt && (
+                          <button
+                            className="relative bg-green-600 hover:bg-green-700 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            title="קופון 5% החזרת לקוח בוואטסאפ"
+                            onClick={(e) => { e.stopPropagation(); handleRowRecovery(order) }}
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span className="text-xs font-bold whitespace-nowrap">קופון 5% החזרת לקוח</span>
+                          </button>
+                        )}
+                        {isRecoveryEligible(order) && (order as any).recoverySentAt && (
+                          <span className="hidden sm:inline text-xs font-bold text-green-600 whitespace-nowrap">✓ נשלחה תזכורת אוטומטית</span>
+                        )}
+                        {['shipped', 'completed'].includes(order.status) && (
+                          <button
+                            className="relative bg-amber-500 hover:bg-amber-600 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            title="בקשת ביקורת בוואטסאפ"
+                            onClick={(e) => { e.stopPropagation(); handleReviewRequest(order) }}
+                          >
+                            <Star className="w-4 h-4" />
+                            <span className="text-xs font-bold whitespace-nowrap">בקשת ביקורת{(order as any).reviewRequestSentAt ? ' ✓' : ''}</span>
+                            {(order as any).reviewRequestSentAt && (
+                              <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white" />
+                            )}
+                          </button>
+                        )}
+                        {!isManualOrder(order) && (
+                          <button
+                            className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            title={`עריכת הזמנה #${order.orderNumber}`}
+                            aria-label={`עריכת הזמנה #${order.orderNumber}`}
+                            onClick={(e) => { e.stopPropagation(); setEditingSiteOrder(order) }}
+                          >
+                            <Pencil className="w-4 h-4" />
+                            <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
+                          </button>
+                        )}
+                        {isManualOrder(order) && (
+                          <button
+                            className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            title="עריכת ההזמנה הידנית"
+                            aria-label="עריכת ההזמנה הידנית"
+                            onClick={(e) => { e.stopPropagation(); setEditingOrder(order) }}
+                          >
+                            <Pencil className="w-4 h-4" />
+                            <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
+                          </button>
+                        )}
+                        <div className="p-1 sm:order-last">
+                          {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
+                        </div>
+                      </div>
+                      <div className="relative col-start-2 row-start-2 justify-self-end" onClick={(e) => e.stopPropagation()}>
                         <select
-                          className={`appearance-none rounded-lg pl-7 pr-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer border border-gray-200 shadow-sm outline-none focus:ring-2 focus:ring-yellow-400 focus:border-yellow-400 ${statusLabels[order.status]?.color ?? 'bg-gray-100 text-gray-700'}`}
+                          className={`appearance-none rounded-lg pl-7 pr-3 py-1.5 h-11 sm:h-auto text-xs font-semibold whitespace-nowrap cursor-pointer border border-gray-200 shadow-sm outline-none focus:ring-2 focus:ring-yellow-400 focus:border-yellow-400 ${statusLabels[order.status]?.color ?? 'bg-gray-100 text-gray-700'}`}
                           value={order.status}
                           onChange={(e) => handleStatusChange(order.id, e.target.value)}
                         >
@@ -768,7 +813,7 @@ export default function AdminOrdersPage() {
                         </select>
                         <ChevronDown className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
                       </div>
-                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                      <div className="col-start-2 row-start-1 justify-self-end flex items-center gap-1.5 whitespace-nowrap">
                         {order.couponCode && (
                           <span className="hidden sm:inline-flex items-center bg-green-100 text-green-800 font-bold px-2 py-0.5 rounded-full text-xs" title={`קופון ${order.couponCode}`}>🎟️</span>
                         )}
@@ -782,9 +827,6 @@ export default function AdminOrdersPage() {
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
-                      <div className="p-1">
-                        {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
-                      </div>
                     </div>
                   </div>
                 </div>
