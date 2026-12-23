@@ -353,7 +353,8 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
   it('נותנת לכל כפתורי הפעולה 44px במובייל ומשאירה h-8 בדסקטופ — ברמת המחלקות בלבד', () => {
     render(<AdminOrdersPage />)
     const worst = cardOf(1758)
-    // ב-058 הגובה הקבוע h-11 התחלף ב-min-h-11, כי התא נמתח לגובה הסרגל.
+    // ב-058 הגובה הקבוע h-11 התחלף ב-min-h-11, כי התא נמתח לגובה הסרגל;
+    // ב-060 הסרגל ירד והכפתור צף שוב, ולכן הגובה חזר להיות קבוע.
     // השוואת הטוקן ולא `toMatch(/\bh-11\b/)`: המקף הוא גבול-מילה, ולכן
     // הביטוי הישן היה נותן ירוק גם על `min-h-11` — כלומר הוא היה מפסיק
     // להבחין בין «גובה 44» ל«גובה מינימלי 44» בדיוק כשזה התחיל לעניין.
@@ -364,14 +365,14 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
       within(worst).getByRole('button', { name: 'עריכת ההזמנה הידנית' }),
       within(cardOf(1759)).getByTitle('קופון 5% החזרת לקוח בוואטסאפ'),
     ]) {
-      expect(tokens(el)).toContain('min-h-11')
+      expect(tokens(el)).toContain('h-11')
       expect(tokens(el)).toContain('sm:h-8')
     }
 
     // כפתור העריכה של הזמנת אתר הוא 44px גם בדסקטופ מ-TICKET-051, ולכן
     // sm:h-11 ולעולם לא sm:h-8.
     const siteEdit = within(cardOf(1751)).getByRole('button', { name: 'עריכת הזמנה #1751' })
-    expect(tokens(siteEdit)).toContain('min-h-11')
+    expect(tokens(siteEdit)).toContain('h-11')
     expect(tokens(siteEdit)).toContain('sm:h-11')
     expect(tokens(siteEdit)).not.toContain('sm:h-8')
   })
@@ -435,10 +436,12 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // שינוי פורמט בצד המובייל הפיל את שורת האיתור — והמשוואה, שהיא הגלאי
     // שהליד ביקש, לא הגיעה לרוץ אף פעם.
     // ב-058 העתקת המובייל עזבה את שורת המטא ועברה לשורה 1, לצד העתקת
-    // הדסקטופ. האיתור כאן נגזר מהדסקטופ (שמחרוזתו קפואה ממילא, ארבעה
-    // קבצים מאתרים דרכה) ולא מהמובייל — ולכן גם הפעם הגלאי שורד שינוי
-    // פורמט בצד המובייל במקום להיעלם איתו.
-    const mobile = desktop.nextElementSibling as HTMLElement
+    // הדסקטופ; ב-060 היא חזרה לשורת המטא, הפעם לצד פקד הסטטוס. האיתור
+    // נשאר מבני ולא לפי טקסט — דרך העטיפה של הבורר ושכנתה — ולכן שינוי
+    // פורמט בצד המובייל מפיל את המשוואה במקום להעלים את הגלאי.
+    const select = within(card).getByRole('combobox')
+    const metaMobile = (select.parentElement as HTMLElement).previousElementSibling as HTMLElement
+    const mobile = metaMobile.firstElementChild as HTMLElement
 
     // המשוואה ראשונה, כדי שהיא תהיה השורה שנופלת כששתי ההעתקות אינן מסכימות.
     expect(desktop.textContent).toBe(`הזמנה ${mobile?.textContent}`)
@@ -449,7 +452,12 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // «שתיהן מסכימות» היה עובר גם אם שתיהן מוצגות יחד באותו מסך.
     expect(desktop.className).toMatch(/\bhidden\b/)
     expect(desktop.className).toMatch(/\bsm:inline\b/)
-    expect(mobile.className).toMatch(/\bsm:hidden\b/)
+    // ב-060 כל שורת המטא של המובייל היא `sm:hidden`, ולכן מה שמחזיק את
+    // «מוצגת בנקודת עצירה הפוכה» הוא העטיפה ולא הטוקן על ההעתקה עצמה —
+    // ולהעתקה אין מחלקה משלה כלל. נועלים את שתיהן: העטיפה מסתירה, ועל
+    // ההעתקה אין מחלקה שתחזיר אותה בדסקטופ.
+    expect(metaMobile.className).toMatch(/\bsm:hidden\b/)
+    expect(mobile.className).not.toMatch(/\bsm:(inline|block|flex)\b/)
   })
 })
 
