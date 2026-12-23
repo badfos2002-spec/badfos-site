@@ -698,9 +698,9 @@ export default function AdminOrdersPage() {
                     aria-hidden="true"
                     className={`absolute inset-y-0 start-0 w-1.5 sm:hidden ${statusLabels[order.status]?.stripe ?? 'bg-gray-300'}`}
                   />
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:flex sm:items-start sm:justify-between sm:gap-3">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:flex sm:items-start sm:justify-between sm:gap-3">
                     <div className="contents sm:flex sm:flex-col sm:flex-1 sm:min-w-0">
-                      <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:text-lg sm:font-semibold">
+                      <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:min-w-0 sm:text-lg sm:font-semibold">
                         {/* «הזמנה #N» הוא טקסט הדסקטופ בלבד; העתקת המובייל
                             («#N») יושבת בשורת המטא שלמטה, וכל אחת חבויה
                             בנקודת עצירה הפוכה. שתי המחרוזות נבדקות זו מול
@@ -777,7 +777,7 @@ export default function AdminOrdersPage() {
                           סותרים. פעולה רביעית שתוכל להופיע יחד עם האחרות תרחיב
                           את הטור השני של הגריד ותצמצם את טור השם; למדוד ב-360
                           לפני הוספה. */}
-                      <div data-testid="order-actions" className="col-start-2 row-start-3 justify-self-end flex items-center gap-1.5 sm:contents">
+                      <div data-testid="order-actions" className="relative z-10 col-start-2 row-start-3 justify-self-end flex items-center gap-1.5 sm:contents">
                         {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — ולכן האייקון כהה
                             (slate-900 על התכלת של וויז, ניגודיות ~9.5:1) בשני הרוחבים. לא
                             להחליף את צבע הטקסט לתכלת הבהירה "בשביל המיתוג": #33CCFF על
@@ -876,7 +876,7 @@ export default function AdminOrdersPage() {
                             a6d0dc3, ולכן קל להסיר אותה «כי היא מיותרת»: מוטנט
                             שהסיר אותה הפיל את הטענה עליה (TICKET-060), כלומר
                             יש לה גלאי. אין להסיר. */}
-                        <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <div className="relative -my-3.5 sm:my-0" onClick={(e) => e.stopPropagation()}>
                           {/* מובייל: התווית הנראית — טקסט צבעוני מודגש עם ▾,
                               בגובה 44px, והבורר עצמו פרוס עליה שקוף. זה פקד
                               אחד ולא שניים: התווית היא aria-hidden ואין לה
