@@ -27,6 +27,7 @@
  */
 import type { DesignArea, OrderItem, SizeQuantity } from './types'
 import { sizeLabel } from './daily-orders'
+import { isCustomerOrderableSize } from './constants'
 import {
   MAX_QUANTITY,
   areaOptions,
@@ -121,6 +122,12 @@ export function buildOrderEdit(
     // ── מידות ──────────────────────────────────────────────────────────────
     let sizes = storedSizes
     if (edit.sizes !== undefined) {
+      // TICKET-062 — הקטלוג נשאר של הבעלים, והשער הוא הסינון. `sizeOptions` הוא
+      // היחיד שיודע על מידות ילדים (כותנה לבן/שחור), תינוקות ו-ONE_SIZE, ולכן
+      // החלפתו ב-`customerSizes` — שמחזירה STANDARD_SIZES בלבד — הייתה מוחקת את
+      // חולצת הילדים, הבגד-גוף והבאף מהעורך. `isCustomerOrderableSize` פוסלת רק
+      // מידה **סטנדרטית** שאינה נמכרת ומעבירה כל אוצר-מילים אחר, וזה בדיוק
+      // ההפרש בין «4XL יורדת» לבין «מוצרים נעלמים».
       const validSizes = sizeOptions(productType, fabricType, String(item?.color ?? ''))
       const grandfathered = new Set(storedSizes.map(s => s.size))
       const seen = new Set<string>()
@@ -129,7 +136,12 @@ export function buildOrderEdit(
         const size = str(asObject(sq).size, 20)
         const quantity = asObject(sq).quantity
         if (quantity === 0) continue // «אין מהמידה הזאת», כמו בטופס הידני
-        if (!validSizes.some(v => v.id === size) && !grandfathered.has(size)) {
+        const sellable = validSizes.some(v => v.id === size)
+          && isCustomerOrderableSize(size, productType, fabricType)
+        // `grandfathered` נקרא מהמסמך השמור ולא מהמטען: מידה שההזמנה כבר נושאת
+        // (4XL בכלל זה) נשארת ניתנת לעריכת כמות ולהסרה, ורק הוספה חדשה מ-0
+        // נדחית — באותה שגיאה קיימת, בלי טקסט עברי חדש.
+        if (!sellable && !grandfathered.has(size)) {
           return fail(`${row}מידה ${size || '?'} לא קיימת למוצר/סוג/צבע הזה`)
         }
         if (seen.has(size)) return fail(`${row}מידה ${size} מופיעה פעמיים`)
