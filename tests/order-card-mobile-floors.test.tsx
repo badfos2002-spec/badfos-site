@@ -423,4 +423,41 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     // נשאר כפי שהוא היום, והבדיקה מצטטת אותו כדי לא לרכך את הטענה.
     expect(h.updateOrderStatus).toHaveBeenCalledWith('o-worst', 'completed', undefined)
   })
+
+  it('שורה 2 בדסקטופ היא בלוק אחד מתכווץ עם השם ראשון — ברמת המחלקות בלבד', () => {
+    render(<AdminOrdersPage />)
+    // נמדד בדפדפן בתוך מעטפת /admin האמיתית, מול הבסיס 865ac4e באותו סקריפט:
+    // כשהשם והתאריך הם שני פריטי flex, התאריך הוא פריט whitespace-nowrap
+    // והמינימום האוטומטי שלו הוא רוחב הטקסט — כלומר הוא אינו מתכווץ, וכל
+    // ההתכווצות נופלת על השם. ב-768 וב-1024 תיבת השם הגיעה ל-0px (גלישה
+    // +180) בכרטיסים 1758 ו-1759, שבבסיס נשארו בהם 85px ו-109.3px; ב-640
+    // כרטיס 1751 ירד ל-21.7px מול 156.8px בבסיס שאינו נחתך כלל. זה שינוי
+    // דסקטופ שלישי מעבר לשניים ש-§2 מתיר, והוא מחזיר את תלונת הפרודקשן
+    // («השם נעלם») אל sm+.
+    // התיקון: שורה 2 חוזרת להיות בלוק אחד מתכווץ כמו היום, עם השם ראשון —
+    // ולכן החיתוך נופל על סוף השורה ולא מוחק את השם.
+    // טענה ברמת המחלקות: jsdom אינו מריץ CSS, והרוחבים עצמם נמדדים בדפדפן.
+    const card = cardOf(1758)
+    const meta = within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
+    const row2 = meta.parentElement as HTMLElement
+    const name = meta.previousElementSibling as HTMLElement
+
+    // מבנה: השם קודם לשורת המטא בתוך אותה עטיפה — «השם ראשון» הוא מה שקובע
+    // איזה קצה נחתך, ולכן הוא נבדק ולא מונח.
+    expect(name.textContent).toBe(LONG_NAME)
+
+    // העטיפה מתכווצת בדסקטופ במקום לפרוס שני פריטים
+    expect(row2.className).toMatch(/\bsm:truncate\b/)
+    expect(row2.className).toMatch(/\bsm:block\b/)
+    expect(row2.className).not.toMatch(/\bsm:flex\b/)
+
+    // ושני הילדים אינם מתכווצים או נפרסים בנפרד: בלעדי שתי השלילות האלה
+    // החיתוך חוזר ליפול על השם לבדו — הן הגלאי של התקלה עצמה.
+    expect(name.className).not.toMatch(/\bsm:truncate\b/)
+    expect(meta.className).not.toMatch(/\bsm:contents\b/)
+
+    // המפריד שמר על המרווח שה-gap נתן קודם
+    const bullet = within(card).getByText('\u2022')
+    expect(bullet.className).toMatch(/\bsm:mx-1\.5\b/)
+  })
 })
