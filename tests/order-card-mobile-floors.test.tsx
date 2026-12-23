@@ -452,7 +452,12 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // «שתיהן מסכימות» היה עובר גם אם שתיהן מוצגות יחד באותו מסך.
     expect(desktop.className).toMatch(/\bhidden\b/)
     expect(desktop.className).toMatch(/\bsm:inline\b/)
-    expect(mobile.className).toMatch(/\bsm:hidden\b/)
+    // ב-060 כל שורת המטא של המובייל היא `sm:hidden`, ולכן מה שמחזיק את
+    // «מוצגת בנקודת עצירה הפוכה» הוא העטיפה ולא הטוקן על ההעתקה עצמה —
+    // ולהעתקה אין מחלקה משלה כלל. נועלים את שתיהן: העטיפה מסתירה, ועל
+    // ההעתקה אין מחלקה שתחזיר אותה בדסקטופ.
+    expect(metaMobile.className).toMatch(/\bsm:hidden\b/)
+    expect(mobile.className).not.toMatch(/\bsm:(inline|block|flex)\b/)
   })
 })
 
