@@ -720,7 +720,7 @@ export default function AdminOrdersPage() {
                       {/* שורה 2 בדסקטופ: השם, ולצידו התאריך והשעה. */}
                       <div className="contents sm:flex sm:items-center sm:gap-1.5 sm:min-w-0">
                         <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words sm:truncate">{customerName}</span>
-                        <span className="col-start-1 row-start-2 text-sm text-gray-600 whitespace-nowrap sm:contents">
+                        <span className="col-start-1 row-start-2 text-xs sm:text-sm text-gray-600 whitespace-nowrap sm:contents">
                           <span className="sm:hidden">#{order.orderNumber}</span>
                           <span className="sm:hidden" aria-hidden="true"> · </span>
                           <span className="hidden sm:inline">&bull;</span>
