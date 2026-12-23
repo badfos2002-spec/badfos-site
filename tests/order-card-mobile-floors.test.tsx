@@ -436,12 +436,13 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // שינוי פורמט בצד המובייל הפיל את שורת האיתור — והמשוואה, שהיא הגלאי
     // שהליד ביקש, לא הגיעה לרוץ אף פעם.
     // ב-058 העתקת המובייל עזבה את שורת המטא ועברה לשורה 1, לצד העתקת
-    // הדסקטופ; ב-060 היא חזרה לשורת המטא, הפעם לצד פקד הסטטוס. האיתור
-    // נשאר מבני ולא לפי טקסט — דרך העטיפה של הבורר ושכנתה — ולכן שינוי
-    // פורמט בצד המובייל מפיל את המשוואה במקום להעלים את הגלאי.
-    const select = within(card).getByRole('combobox')
-    const metaMobile = (select.parentElement as HTMLElement).previousElementSibling as HTMLElement
-    const mobile = metaMobile.firstElementChild as HTMLElement
+    // הדסקטופ; ב-060 היא חזרה לשורת המטא, לצד פקד הסטטוס; וב-061 היא
+    // עלתה שוב לשורה 1 — הפעם לצד **השם**, לבקשת המשתמש. האיתור נשאר
+    // מבני ולא לפי טקסט (שכנו של השם בתא שורה 1), ולכן שינוי פורמט בצד
+    // המובייל מפיל את המשוואה במקום להעלים את הגלאי.
+    const name = card.querySelector('span.break-words') as HTMLElement
+    expect(name.textContent).toBe(LONG_NAME) // שער על האיתור עצמו
+    const mobile = name.previousElementSibling as HTMLElement
 
     // המשוואה ראשונה, כדי שהיא תהיה השורה שנופלת כששתי ההעתקות אינן מסכימות.
     expect(desktop.textContent).toBe(`הזמנה ${mobile?.textContent}`)
@@ -452,11 +453,10 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // «שתיהן מסכימות» היה עובר גם אם שתיהן מוצגות יחד באותו מסך.
     expect(desktop.className).toMatch(/\bhidden\b/)
     expect(desktop.className).toMatch(/\bsm:inline\b/)
-    // ב-060 כל שורת המטא של המובייל היא `sm:hidden`, ולכן מה שמחזיק את
-    // «מוצגת בנקודת עצירה הפוכה» הוא העטיפה ולא הטוקן על ההעתקה עצמה —
-    // ולהעתקה אין מחלקה משלה כלל. נועלים את שתיהן: העטיפה מסתירה, ועל
-    // ההעתקה אין מחלקה שתחזיר אותה בדסקטופ.
-    expect(metaMobile.className).toMatch(/\bsm:hidden\b/)
+    // ב-061 ההעתקה אינה עוד בתוך שורת המטא אלא פריט בפני עצמו בשורה 1,
+    // ולכן ההסתרה בדסקטופ חייבת לשבת **עליה** — `sm:hidden` משלה, ולא
+    // מחלקה שתחזיר אותה.
+    expect(mobile.className).toMatch(/\bsm:hidden\b/)
     expect(mobile.className).not.toMatch(/\bsm:(inline|block|flex)\b/)
   })
 })
@@ -496,7 +496,12 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     const card = cardOf(1758)
     const meta = within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
     const row2 = meta.parentElement as HTMLElement
-    const name = meta.previousElementSibling as HTMLElement
+    // ב-061 נכנסה בין השניים עטיפת תא שורה 1 של המובייל (המספר + השם).
+    // היא חייבת להיות `sm:contents` — אחרת היא תיבה נוספת בתוך הבלוק
+    // המתכווץ, וזו בדיוק התקלה שהטענה הזאת נולדה בשבילה.
+    const row1 = meta.previousElementSibling as HTMLElement
+    expect(row1.className).toMatch(/\bsm:contents\b/)
+    const name = row1.querySelector('span.break-words') as HTMLElement
 
     // מבנה: השם קודם לשורת המטא בתוך אותה עטיפה — «השם ראשון» הוא מה שקובע
     // איזה קצה נחתך, ולכן הוא נבדק ולא מונח.
