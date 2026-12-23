@@ -663,33 +663,45 @@ export default function AdminOrdersPage() {
                   className="p-4 sm:p-6 hover:bg-gray-50 transition-colors cursor-pointer"
                   onClick={() => setExpandedOrderId(isExpanded ? null : order.id)}
                 >
-                  {/* TICKET-056 — הכותרת המכווצת. במובייל: רשת דו-טורית — שורה
-                      לשם + סכום, שורה למספר + תאריך + שעה + סטטוס, שורת תגיות
-                      ושורת פעולות. בדסקטופ (sm+) העטיפות הופכות ל-contents/flex
-                      וחוזרות בדיוק לשורה האחת של היום, ולכן כל פקד כאן קיים
-                      פעם אחת בלבד — אותו handler, אותו stopPropagation ואותם
-                      aria/title. מחלקות המיקום ברשת (row-start/col-start/
-                      col-span) מתעלמות בתוך flex, ולכן אין להן תאום sm:.
+                  {/* TICKET-058 — הכותרת המכווצת. במובייל: ראש דו-טורי + סרגל
+                      כלים בתחתית. הטור הראשון (ההתחלה ב-RTL) נושא שלוש שורות
+                      גריד — מספר + תגיות, שם, תאריך + שעה; הטור השני נושא את
+                      הסכום בשורה 1 ואת בורר הסטטוס בשורה 2. בדסקטופ (sm+)
+                      העטיפות הופכות ל-contents/flex וחוזרות בדיוק לשורה האחת
+                      של efe3526, ולכן כל פקד כאן קיים פעם אחת בלבד — אותו
+                      handler, אותו stopPropagation ואותם aria/title. מחלקות
+                      המיקום ברשת (row-start/col-start/col-span/justify-self)
+                      מתעלמות בתוך flex, ולכן אין להן תאום sm:.
 
-                      כלל לעתיד: פעולה חדשה בכרטיס המכווץ נכנסת לשורת הפעולות
+                      «הסכום מעל הבורר» הוא היפוך גריד ולא סדר עץ: ב-DOM הבורר
+                      קודם לסכום, כמו ב-efe3526, כי הדסקטופ מסדר את האשכול לפי
+                      סדר העץ. אין להחליף ביניהם «כדי שייקרא לפי הסדר».
+
+                      כלל לעתיד: פעולה חדשה בכרטיס המכווץ נכנסת לסרגל הכלים
                       (ה-`sm:contents` שלמטה) — לעולם לא לשורת השם ולא לשורת
                       המספר. שם היא דוחקת בדיוק את מה שאסור להיחתך, וכך נולד
                       «הז… #1758» שנמדד בפרודקשן ב-400px.
 
-                      TICKET-057 — וה-chevron אינו פעולה: הוא מצב הכרטיס, ולכן
-                      מקומו בשורה 1 ליד הסכום ולא בשורת הפעולות. שורת הפעולות
-                      היא לפעולות, ושורה 1 היא לזהות ולמצב. */}
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:flex sm:items-start sm:justify-between sm:gap-3">
+                      TICKET-057 — וה-chevron אינו פעולה: הוא מצב הכרטיס. ב-057
+                      זה הושיב אותו בשורה 1; ב-058 הוא התא האחרון של הסרגל,
+                      צר וברוחב קבוע, ובדסקטופ חוזר לסוף האשכול דרך
+                      sm:order-last. */}
+                  <div className="grid grid-cols-[minmax(7rem,1fr)_auto] items-start gap-x-3 gap-y-2 sm:flex sm:justify-between sm:gap-3">
                     <div className="contents sm:flex sm:flex-col sm:flex-1 sm:min-w-0">
-                      {/* שורה 1 בדסקטופ: מספר ההזמנה, והתגיות לצידו כמו היום. */}
-                      <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:text-lg sm:font-semibold">
+                      {/* שורה 1: מספר ההזמנה, והתגיות לצידו — בשתי הפריסות. */}
+                      <div className="col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 sm:gap-2 sm:text-lg sm:font-semibold">
                         {/* «הזמנה #N» הוא טקסט הדסקטופ בלבד; במובייל המספר חוזר
-                            בשורת המטא בלי המילה, כדי שהוא ייכנס לרוחב ולא
-                            ייחתך. שתי המחרוזות שונות בכוונה — כך כל טענה
-                            בבדיקות מצביעה על היעד שלה ולא על השני. */}
+                            לצידו בלי המילה, כדי שהוא ייכנס לרוחב ולא ייחתך.
+                            שתי המחרוזות שונות בכוונה — כך כל טענה בבדיקות
+                            מצביעה על היעד שלה ולא על השני, והן נבדקות זו מול
+                            זו כדי שלא יוכלו להיפרד בשקט. ההעתקה של הדסקטופ
+                            היא צומת טקסט אחד ולא מורכבת מחלקים: ארבעה קבצי
+                            בדיקות מאתרים את הכרטיס דרך getByText('הזמנה #N'),
+                            ו-getNodeText קורא טקסט ישיר בלבד. */}
                         <span className="hidden sm:inline">הזמנה #{order.orderNumber}</span>
+                        <span className="font-bold text-sm sm:hidden">#{order.orderNumber}</span>
                         {hasTags && (
-                          <div data-testid="order-tags" className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
+                          <div data-testid="order-tags" className="contents">
                             {isManualOrder(order) && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-gray-900 text-white text-xs font-bold px-2.5 py-0.5 whitespace-nowrap">
                                 ✍️ ידנית · {paymentMethodLabel((order as any).paymentMethod)}
@@ -726,30 +738,46 @@ export default function AdminOrdersPage() {
                           התאריך, והחיתוך נופל על סוף השורה. שני פריטי flex כאן
                           נמדדו כתקלה — התאריך הוא nowrap ואינו יורד מתחת למינימום
                           שלו, ולכן כל ההתכווצות נפלה על השם עד 0px ב-768 וב-1024.
-                          במובייל העטיפה היא contents והשניים הם תאי גריד נפרדים. */}
+                          במובייל העטיפה היא contents והשניים הם שתי שורות גריד
+                          נפרדות (2 ו-3), ולכן אין ביניהן תחרות על רוחב בכלל;
+                          מה שמחזיק שם את «השם אינו 0» הוא רצפת הטור הראשון
+                          (minmax(7rem,…)) יחד עם break-words. */}
                       <div className="contents sm:block sm:min-w-0 sm:truncate">
-                        <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
-                        <span className="col-start-1 row-start-2 text-xs sm:text-sm text-gray-600 whitespace-nowrap">
-                          <span className="sm:hidden">#{order.orderNumber}</span>
-                          <span className="sm:hidden" aria-hidden="true"> · </span>
+                        <span className="col-start-1 row-start-2 min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
+                        <span className="col-start-1 row-start-3 text-xs sm:text-sm text-gray-600 whitespace-nowrap">
                           <span className="hidden sm:inline sm:mx-1.5">&bull;</span>
                           {date} · {time}
                         </span>
                       </div>
                     </div>
                     <div className="contents sm:flex sm:items-center sm:gap-2 sm:shrink-0">
-                      {/* שורת הפעולות: במובייל שורה משלה (col-span-2) ועוטפת,
-                          ובה כפתורי פעולה בלבד — כפתור עתידי יורד שורה ולא
-                          חופף. בדסקטופ העטיפה היא contents ונמסה לאשכול של
-                          היום, ולכן שום דבר כאן אינו נוגע בדסקטופ.
+                      {/* TICKET-058 — סרגל הכלים. במובייל: תיבה ברוחב מלא
+                          בתחתית הכרטיס. השוליים השליליים מבטלים בדיוק את
+                          ה-p-4 של הכותרת (-mx-4 לשני הקצוות, -mb-4 לתחתית),
+                          ולכן הסרגל נוגע בשלושת קצות הכרטיס בלי שום מחלקה
+                          על הכותרת עצמה. בדסקטופ העטיפה היא sm:contents —
+                          **אין לה תיבה בכלל**, ולכן השוליים, ה-border-t
+                          והרקע נעלמים מאליהם ואין להם מחלקת ביטול; הכפתורים
+                          חוזרים להיות פריטי flex של האשכול של efe3526.
 
-                          TICKET-057 — ה-justify-between והעטיפה הפנימית
-                          (flex-1) שהיו כאן נולדו רק כדי לנעוץ את ה-chevron
-                          בסוף השורה כשהכפתורים עוטפים. ה-chevron עבר לשורה 1
-                          ולכן אין להן עוד תפקיד, ועטיפה אחת מספיקה. */}
-                      <div className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
-                        {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — האייקון כהה (slate-900 על התכלת
-                            של וויז, ניגודיות ~9.5:1) בכוונה לקריאות. לא להחליף ללבן "בשביל המיתוג". */}
+                          כל תא פעולה הוא flex-1, ולכן כל התאים ברוחב שווה
+                          בלי קשר לכמה מהם מרונדרים. התא האחרון הוא ה-chevron,
+                          צר וברוחב קבוע (w-12).
+
+                          גבול שחייב להיכתב כאן: **אין `flex-wrap`.** היום
+                          המקסימום האפשרי הוא שלוש פעולות + chevron = 4 תאים,
+                          כי «קופון 5%» דורש נטישת עגלה ו«בקשת ביקורת» דורשת
+                          נשלח/הושלם — והם סותרים, ולכן תא חמישי אינו מצב
+                          שאפשר להגיע אליו (ואין לו פיקסצ'ר ואין לו גלאי).
+                          מי שמוסיף כאן פעולה רביעית שיכולה להופיע יחד עם
+                          האחרות: בלי flex-wrap התא השישי **יצטמצם ולא יעטוף**,
+                          והטקסט ייחתך בשקט — כישלון שקט יותר מגלישה. למדוד
+                          רוחב תא ואי-חיתוך ב-360 לפני, ולהוסיף עטיפה במפורש. */}
+                      <div data-testid="order-toolbar" className="col-span-2 -mx-4 -mb-4 flex items-stretch border-t border-gray-200 bg-gray-50 sm:contents">
+                        {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — בדסקטופ האייקון כהה (slate-900
+                            על התכלת של וויז, ניגודיות ~9.5:1) ובמובייל, שאין בו מילוי, הטקסט והאייקון הם
+                            sky-700 על רקע בהיר מאותה סיבה בדיוק. לא להחליף לתכלת הבהירה "בשביל המיתוג":
+                            #33CCFF על gray-50 הוא ~1.8:1. */}
                         {waze && (
                           <a
                             href={waze.url}
@@ -757,21 +785,27 @@ export default function AdminOrdersPage() {
                             rel="noopener noreferrer"
                             title={`נווט לכתובת בוויז: ${waze.address}`}
                             aria-label={`נווט לכתובת בוויז: ${waze.address}`}
-                            className="bg-[#33CCFF] hover:bg-[#1fb6e8] text-slate-900 rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1 transition-colors"
+                            className="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-11 px-1 py-1.5 border-e border-gray-200 text-sky-700 transition-colors sm:flex-none sm:inline-flex sm:flex-row sm:gap-1 sm:min-h-0 sm:h-8 sm:px-2.5 sm:py-0 sm:border-0 sm:rounded-lg sm:bg-[#33CCFF] sm:hover:bg-[#1fb6e8] sm:text-slate-900 sm:shadow-sm"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <Navigation className="w-4 h-4 shrink-0" />
-                            <span className="text-xs font-bold whitespace-nowrap">נווט</span>
+                            <span className="text-[11px] font-bold whitespace-nowrap sm:text-xs">נווט</span>
                           </a>
                         )}
                         {isRecoveryEligible(order) && !(order as any).recoverySentAt && (
                           <button
-                            className="relative bg-green-600 hover:bg-green-700 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            className="relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-11 px-1 py-1.5 border-e border-gray-200 text-green-700 sm:flex-none sm:inline-flex sm:flex-row sm:gap-1 sm:min-h-0 sm:h-8 sm:px-2.5 sm:py-0 sm:border-0 sm:rounded-lg sm:bg-green-600 sm:hover:bg-green-700 sm:text-white sm:shadow-sm"
                             title="קופון 5% החזרת לקוח בוואטסאפ"
                             onClick={(e) => { e.stopPropagation(); handleRowRecovery(order) }}
                           >
                             <MessageCircle className="w-4 h-4" />
-                            <span className="text-xs font-bold whitespace-nowrap">קופון 5% החזרת לקוח</span>
+                            {/* שתי העתקות של אותה תווית: הקצרה למובייל, והארוכה
+                                היא מחרוזת הדסקטופ של efe3526 מילה במילה. הן
+                                נבדקות זו מול זו בטבלת הזוגות, כדי שלא יוכלו
+                                להיפרד בשקט. ה-handler, ה-title וה-aria קיימים
+                                פעם אחת — כפילות טקסט אינה כפילות התנהגות. */}
+                            <span className="text-[11px] font-bold whitespace-nowrap sm:hidden">קופון 5%</span>
+                            <span className="hidden text-xs font-bold whitespace-nowrap sm:inline">קופון 5% החזרת לקוח</span>
                           </button>
                         )}
                         {isRecoveryEligible(order) && (order as any).recoverySentAt && (
@@ -779,39 +813,56 @@ export default function AdminOrdersPage() {
                         )}
                         {['shipped', 'completed'].includes(order.status) && (
                           <button
-                            className="relative bg-amber-500 hover:bg-amber-600 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            className="relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-11 px-1 py-1.5 border-e border-gray-200 text-amber-600 sm:flex-none sm:inline-flex sm:flex-row sm:gap-1 sm:min-h-0 sm:h-8 sm:px-2.5 sm:py-0 sm:border-0 sm:rounded-lg sm:bg-amber-500 sm:hover:bg-amber-600 sm:text-white sm:shadow-sm"
                             title="בקשת ביקורת בוואטסאפ"
                             onClick={(e) => { e.stopPropagation(); handleReviewRequest(order) }}
                           >
                             <Star className="w-4 h-4" />
-                            <span className="text-xs font-bold whitespace-nowrap">בקשת ביקורת{(order as any).reviewRequestSentAt ? ' ✓' : ''}</span>
+                            {/* ה-✓ נגזר מאותו שדה בשתי ההעתקות — שתיהן נבדקות
+                                יחד, כי ✓ שיישאר רק באחת הוא בדיוק הדריפט
+                                שהכפילות מסכנת בו. */}
+                            <span className="text-[11px] font-bold whitespace-nowrap sm:hidden">ביקורת{(order as any).reviewRequestSentAt ? ' ✓' : ''}</span>
+                            <span className="hidden text-xs font-bold whitespace-nowrap sm:inline">בקשת ביקורת{(order as any).reviewRequestSentAt ? ' ✓' : ''}</span>
                             {(order as any).reviewRequestSentAt && (
-                              <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white" />
+                              // במובייל התא נוגע ב-border-t של הסרגל, ולכן
+                              // הנקודה נכנסת פנימה; בדסקטופ היא חוזרת לפינה
+                              // שמחוץ לכפתור, כמו ב-efe3526.
+                              <span className="absolute top-1 left-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-white sm:-top-1 sm:-left-1" />
                             )}
                           </button>
                         )}
+                        {/* כפתור העריכה של הזמנת אתר הוא 44px גם בדסקטופ
+                            (TICKET-051), ולכן sm:h-11 ולעולם לא sm:h-8 —
+                            היוצא מן הכלל היחיד בסרגל. */}
                         {!isManualOrder(order) && (
                           <button
-                            className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            className="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-11 px-1 py-1.5 border-e border-gray-200 text-gray-900 sm:flex-none sm:inline-flex sm:flex-row sm:gap-1 sm:min-h-0 sm:h-11 sm:px-2.5 sm:py-0 sm:border-0 sm:rounded-lg sm:bg-gray-900 sm:hover:bg-gray-800 sm:text-white sm:shadow-sm"
                             title={`עריכת הזמנה #${order.orderNumber}`}
                             aria-label={`עריכת הזמנה #${order.orderNumber}`}
                             onClick={(e) => { e.stopPropagation(); setEditingSiteOrder(order) }}
                           >
                             <Pencil className="w-4 h-4" />
-                            <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
+                            <span className="text-[11px] font-bold whitespace-nowrap sm:text-xs">ערוך</span>
                           </button>
                         )}
                         {isManualOrder(order) && (
                           <button
-                            className="bg-gray-900 hover:bg-gray-800 text-white rounded-lg h-11 sm:h-8 px-2.5 shadow-sm inline-flex items-center gap-1"
+                            className="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-11 px-1 py-1.5 border-e border-gray-200 text-gray-900 sm:flex-none sm:inline-flex sm:flex-row sm:gap-1 sm:min-h-0 sm:h-8 sm:px-2.5 sm:py-0 sm:border-0 sm:rounded-lg sm:bg-gray-900 sm:hover:bg-gray-800 sm:text-white sm:shadow-sm"
                             title="עריכת ההזמנה הידנית"
                             aria-label="עריכת ההזמנה הידנית"
                             onClick={(e) => { e.stopPropagation(); setEditingOrder(order) }}
                           >
                             <Pencil className="w-4 h-4" />
-                            <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
+                            <span className="text-[11px] font-bold whitespace-nowrap sm:text-xs">ערוך</span>
                           </button>
                         )}
+                        {/* התא האחרון: ה-chevron. אין לו handler משלו — הלחיצה
+                            עליו ממשיכה להתפשט לכותרת ופותחת/סוגרת את הכרטיס,
+                            ולכן אין להוסיף לו stopPropagation «כדי שלא יתנגש».
+                            בדסקטופ הוא חוזר ל-block, לרוחב התוכן ולסוף האשכול. */}
+                        <div className="w-12 shrink-0 flex items-center justify-center min-h-11 p-1 sm:w-auto sm:min-h-0 sm:block sm:order-last">
+                          {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
+                        </div>
                       </div>
                       <div className="relative col-start-2 row-start-2 justify-self-end" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -825,24 +876,20 @@ export default function AdminOrdersPage() {
                         </select>
                         <ChevronDown className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
                       </div>
-                      {/* TICKET-057 — תא שורה 1 במובייל: הסכום וה-chevron יחד.
-                          ה-chevron אינו פעולה אלא מצב הכרטיס, ולכן מקומו כאן
-                          ולא בשורת הפעולות; הוא אחרון בעטיפה, כלומר צמוד לקצה
-                          של שורה 1 ובאותו מקום בכל כרטיס גם כשהסכום משנה רוחב.
-                          העטיפה היא sm:contents — בדסקטופ אין לה תיבה בכלל,
-                          קבוצת הסכום נשארת פריט flex אחד עם ה-gap-1.5 שלה (אין
-                          למסס אותה: ה-gap היה הופך ל-sm:gap-2 של האשכול, כלומר
-                          2px הזזה בכל כרטיס עם 🎟️), וה-chevron חוזר לסוף
-                          האשכול דרך sm:order-last. */}
-                      <div className="col-start-2 row-start-1 justify-self-end flex items-center gap-2 sm:contents">
+                      {/* תא שורה 1 בטור השני: הסכום. נעוץ לקצה (justify-self-end)
+                          ולכן הוא באותו מקום בכל כרטיס גם כשרוחב הסכום משתנה —
+                          ₪370 מול ₪1234.5. העטיפה היא sm:contents: בדסקטופ אין
+                          לה תיבה בכלל, וקבוצת הסכום נשארת פריט flex אחד עם
+                          ה-gap-1.5 שלה. **אין למסס את הקבוצה הפנימית** — ה-gap
+                          שלה היה מתחלף ב-sm:gap-2 של האשכול, כלומר 2px הזזה
+                          בדסקטופ בכל כרטיס עם 🎟️ (ממצא TICKET-057).
+                          ה-chevron ישב כאן ב-057 ועבר ב-058 לסרגל. */}
+                      <div className="col-start-2 row-start-1 justify-self-end sm:contents">
                         <div className="flex items-center gap-1.5 whitespace-nowrap">
                           {order.couponCode && (
                             <span className="hidden sm:inline-flex items-center bg-green-100 text-green-800 font-bold px-2 py-0.5 rounded-full text-xs" title={`קופון ${order.couponCode}`}>🎟️</span>
                           )}
                           <span className="font-bold text-base sm:text-lg">₪{(order as any).paymentSum || order.total}</span>
-                        </div>
-                        <div className="p-1 shrink-0 sm:order-last">
-                          {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
                         </div>
                       </div>
                       <button
