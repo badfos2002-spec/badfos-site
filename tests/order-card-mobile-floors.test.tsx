@@ -142,6 +142,18 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
     expect(within(card).getByText('₪1234.5')).toBeInTheDocument()
   })
 
+  it('מקטינה את שורת המטא במובייל בלבד — ברמת המחלקות בלבד', () => {
+    render(<AdminOrdersPage />)
+    // נמדד בדפדפן ב-360px: ב-text-sm השורה «#1758 · 23.12.2026 · 14:05» רוחבה
+    // 169.3px בתוך תא של 165px — היא גולשת מהתא ומשאירה 7.7px בלבד עד בורר
+    // הסטטוס. מספר הזמנה בן חמש ספרות היה סוגר את הפער. text-xs במובייל מחזיר
+    // את הרוחב ל-~145px; בדסקטופ sm:text-sm — אותו גודל כמו היום, שינוי אפס.
+    // זו טענה על מחלקות; הרוחבים עצמם נמדדים בדפדפן ומדווחים בגוף הקומיט.
+    const meta = within(cardOf(1758)).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
+    expect(meta.className).toMatch(/\btext-xs\b/)
+    expect(meta.className).toMatch(/\bsm:text-sm\b/)
+  })
+
   it('מציגה חצות כ-00:05 ולא כ-24:05', () => {
     render(<AdminOrdersPage />)
     // hour12:false החזיר «24:05» בגרסאות ICU מסוימות. הפיקסצ'ר הזה הוא הגלאי.
