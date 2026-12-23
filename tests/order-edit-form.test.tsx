@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { areaOptions, sizeOptions } from '@/lib/manual-order'
+import { isCustomerOrderableSize } from '@/lib/constants'
 import { buildOrderEdit } from '@/lib/order-edit'
 
 // TICKET-051 — the editor form itself.
@@ -291,7 +292,13 @@ describe('what the form refuses to do', () => {
 
   it('only offers sizes the catalogue allows, plus those the order already carries', () => {
     render(<OrderEditForm order={order()} onClose={() => {}} onSaved={() => {}} />)
-    const allowed = sizeOptions('tshirt', 'cotton', 'white').map(s => s.name)
+    // TICKET-062 — the owner's catalogue, MINUS the sizes no longer sold to
+    // customers. `sizeOptions` is still the catalogue (it alone knows the kid,
+    // baby and one-size rows); `isCustomerOrderableSize` is the gate. The
+    // 4XL-specific cases live in tests/order-edit-no-4xl.test.tsx.
+    const allowed = sizeOptions('tshirt', 'cotton', 'white')
+      .filter(s => isCustomerOrderableSize(s.id, 'tshirt', 'cotton'))
+      .map(s => s.name)
 
     for (const name of allowed) {
       expect(screen.getByRole('button', { name: `הוספה ${name}` })).toBeInTheDocument()
