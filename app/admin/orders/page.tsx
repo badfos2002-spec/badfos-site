@@ -674,7 +674,11 @@ export default function AdminOrdersPage() {
                       כלל לעתיד: פעולה חדשה בכרטיס המכווץ נכנסת לשורת הפעולות
                       (ה-`sm:contents` שלמטה) — לעולם לא לשורת השם ולא לשורת
                       המספר. שם היא דוחקת בדיוק את מה שאסור להיחתך, וכך נולד
-                      «הז… #1758» שנמדד בפרודקשן ב-400px. */}
+                      «הז… #1758» שנמדד בפרודקשן ב-400px.
+
+                      TICKET-057 — וה-chevron אינו פעולה: הוא מצב הכרטיס, ולכן
+                      מקומו בשורה 1 ליד הסכום ולא בשורת הפעולות. שורת הפעולות
+                      היא לפעולות, ושורה 1 היא לזהות ולמצב. */}
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:flex sm:items-start sm:justify-between sm:gap-3">
                     <div className="contents sm:flex sm:flex-col sm:flex-1 sm:min-w-0">
                       {/* שורה 1 בדסקטופ: מספר ההזמנה, והתגיות לצידו כמו היום. */}
@@ -734,14 +738,16 @@ export default function AdminOrdersPage() {
                       </div>
                     </div>
                     <div className="contents sm:flex sm:items-center sm:gap-2 sm:shrink-0">
-                      {/* שורת הפעולות: במובייל שורה משלה (col-span-2). הכפתורים
-                          יושבים בעטיפה פנימית עוטפת, ולכן כפתור עתידי יורד
-                          שורה ולא חופף — וה-chevron, שהוא אח של העטיפה ולא
-                          חלק ממנה, נשאר נעוץ בסוף השורה גם כשהם עוטפים (§1).
-                          בדסקטופ שתי העטיפות הן contents ונמסות לאשכול של
-                          היום, ולכן שום דבר כאן אינו נוגע בדסקטופ. */}
-                      <div className="col-span-2 flex items-center justify-between gap-2 sm:contents">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:contents">
+                      {/* שורת הפעולות: במובייל שורה משלה (col-span-2) ועוטפת,
+                          ובה כפתורי פעולה בלבד — כפתור עתידי יורד שורה ולא
+                          חופף. בדסקטופ העטיפה היא contents ונמסה לאשכול של
+                          היום, ולכן שום דבר כאן אינו נוגע בדסקטופ.
+
+                          TICKET-057 — ה-justify-between והעטיפה הפנימית
+                          (flex-1) שהיו כאן נולדו רק כדי לנעוץ את ה-chevron
+                          בסוף השורה כשהכפתורים עוטפים. ה-chevron עבר לשורה 1
+                          ולכן אין להן עוד תפקיד, ועטיפה אחת מספיקה. */}
+                      <div className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
                         {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — האייקון כהה (slate-900 על התכלת
                             של וויז, ניגודיות ~9.5:1) בכוונה לקריאות. לא להחליף ללבן "בשביל המיתוג". */}
                         {waze && (
@@ -806,10 +812,6 @@ export default function AdminOrdersPage() {
                             <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
                           </button>
                         )}
-                        </div>
-                        <div className="p-1 shrink-0 sm:order-last">
-                          {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
-                        </div>
                       </div>
                       <div className="relative col-start-2 row-start-2 justify-self-end" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -823,11 +825,25 @@ export default function AdminOrdersPage() {
                         </select>
                         <ChevronDown className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
                       </div>
-                      <div className="col-start-2 row-start-1 justify-self-end flex items-center gap-1.5 whitespace-nowrap">
-                        {order.couponCode && (
-                          <span className="hidden sm:inline-flex items-center bg-green-100 text-green-800 font-bold px-2 py-0.5 rounded-full text-xs" title={`קופון ${order.couponCode}`}>🎟️</span>
-                        )}
-                        <span className="font-bold text-base sm:text-lg">₪{(order as any).paymentSum || order.total}</span>
+                      {/* TICKET-057 — תא שורה 1 במובייל: הסכום וה-chevron יחד.
+                          ה-chevron אינו פעולה אלא מצב הכרטיס, ולכן מקומו כאן
+                          ולא בשורת הפעולות; הוא אחרון בעטיפה, כלומר צמוד לקצה
+                          של שורה 1 ובאותו מקום בכל כרטיס גם כשהסכום משנה רוחב.
+                          העטיפה היא sm:contents — בדסקטופ אין לה תיבה בכלל,
+                          קבוצת הסכום נשארת פריט flex אחד עם ה-gap-1.5 שלה (אין
+                          למסס אותה: ה-gap היה הופך ל-sm:gap-2 של האשכול, כלומר
+                          2px הזזה בכל כרטיס עם 🎟️), וה-chevron חוזר לסוף
+                          האשכול דרך sm:order-last. */}
+                      <div className="col-start-2 row-start-1 justify-self-end flex items-center gap-2 sm:contents">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
+                          {order.couponCode && (
+                            <span className="hidden sm:inline-flex items-center bg-green-100 text-green-800 font-bold px-2 py-0.5 rounded-full text-xs" title={`קופון ${order.couponCode}`}>🎟️</span>
+                          )}
+                          <span className="font-bold text-base sm:text-lg">₪{(order as any).paymentSum || order.total}</span>
+                        </div>
+                        <div className="p-1 shrink-0 sm:order-last">
+                          {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
+                        </div>
                       </div>
                       <button
                         className="h-8 rounded-md text-red-500 hover:text-red-700 hover:bg-red-50 p-1.5 hidden sm:block"
