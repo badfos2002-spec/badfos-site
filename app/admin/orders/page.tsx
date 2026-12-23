@@ -745,8 +745,16 @@ export default function AdminOrdersPage() {
                       {/* בדסקטופ זו שורה אחת מתכווצת, כמו היום: השם ראשון ואחריו
                           התאריך, והחיתוך נופל על סוף השורה. שני פריטי flex כאן
                           נמדדו כתקלה — התאריך הוא nowrap ואינו יורד מתחת למינימום
-                          שלו, ולכן כל ההתכווצות נפלה על השם עד 0px ב-768 וב-1024. */}
-                      <div className="contents sm:block sm:min-w-0 sm:truncate">
+                          שלו, ולכן כל ההתכווצות נפלה על השם עד 0px ב-768 וב-1024.
+
+                          ⚠️ TICKET-063 — `sm:text-sm` ו-`sm:mt-0.5` כאן אינם
+                          קישוט ואינם כפילות של הילדים: הבלוק הזה **הוא**
+                          `<p className="text-sm text-gray-600 mt-0.5 truncate">`
+                          של a6d0dc3. ה-font-size יושב עליו בגלל ה-strut של תיבת
+                          השורה — בלעדיו נמדדו בדפדפן 24px גם כששני הילדים 14px,
+                          כלומר שורה גבוהה ב-4px, כרטיס גבוה ב-2px, ומחיקה «…»
+                          בגודל ובצבע של טקסט אחר. */}
+                      <div className="contents sm:mt-0.5 sm:block sm:min-w-0 sm:truncate sm:text-sm">
                         {/* תא שורה 1 במובייל: «#<מספר> <שם הלקוח>» — בקשת
                             המשתמש («תעלה את המספר הזמנה לשורה של השם של
                             המזמין ובאותו הפונט»), ולכן שתי המחרוזות נושאות
@@ -764,20 +772,33 @@ export default function AdminOrdersPage() {
                             להיחתך או להישבר — המספר תמיד נראה במלואו».
                             **סדר בעץ אינו מספיק** — ב-056 פריט nowrap סירב
                             להתכווץ וכל ההתכווצות נפלה על השם דווקא משום
-                            שהוא היה הראשון. */}
+                            שהוא היה הראשון.
+
+                            ⚠️ TICKET-063 — שלושת ה-`sm:` על השם
+                            (`sm:text-sm sm:font-normal sm:text-gray-600`) מבטלים
+                            את שלושת טוקני המובייל שלידם, וזה נראה כמו שארית של
+                            ניקוי שלא הושלם. הוא ההפך: המשתמש פסל את השם המודגש
+                            **בדסקטופ בלבד** («אמרתי לך לא»), ובמובייל הוא חייב
+                            להישאר באותו פונט של המספר שלידו — בקשת 061. אין
+                            לאחד את שני הצדדים: הסרת צד אחד מחזירה טיקט. */}
                         <div className="col-start-1 row-start-1 flex min-w-0 items-baseline gap-1.5 sm:contents">
                           <span className="shrink-0 font-bold text-base text-gray-900 sm:hidden">#{order.orderNumber}</span>
-                          <span className="min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
+                          <span className="min-w-0 font-bold text-base text-gray-900 break-words sm:font-normal sm:text-sm sm:text-gray-600">{customerName}</span>
                         </div>
-                        {/* שורת המטא של הדסקטופ. במובייל היא חבויה והמטא מרונדר
-                            שוב ליד פקד הסטטוס (שורה 2), כי שני הצדדים באים
-                            מתת-עצים שונים ואי אפשר לצרף אותם לתיבה אחת בלי
-                            להזיז את הדסקטופ. שתי ההעתקות נגזרות מאותם `date`
-                            ו-`time` בדיוק, ונבדקות זו מול זו. */}
-                        <span className="hidden text-xs text-gray-600 whitespace-nowrap sm:inline sm:text-sm">
-                          <span className="hidden sm:inline sm:mx-1.5">&bull;</span>
-                          {date} · {time}
-                        </span>
+                        {/* שורת המטא של הדסקטופ: «&bull; תאריך» בלבד. TICKET-063
+                            ביטל את השעה שהוסיפה 056 — העתקת המובייל (שורה 2, ליד
+                            פקד הסטטוס) היא היחידה שנושאת אותה, ושתיהן נגזרות
+                            מאותו `date`. שתי העתקות ולא אחת, כי שני הצדדים באים
+                            מתת-עצים שונים ואי אפשר לצרף אותם לתיבה אחת בלי להזיז
+                            את הדסקטופ.
+
+                            ⚠️ הרווחים סביב ה-&bull; הם רווחי טקסט בכוונה,
+                            ולא `mx` על אלמנט מפריד: ב-a6d0dc3 זו שורה אחת
+                            (`{customerName} &bull; {date}`), והמרווח נמדד 12.2px
+                            מול 17.3px של `sm:mx-1.5`. הרווח הפותח כתוב כביטוי
+                            (`{' '}`) ולא כתו רווח, כדי שעריכה או פורמוט לא
+                            יבלעו אותו — הוא הרווח שהפריד שם בין השם למפריד. */}
+                        <span className="hidden text-xs text-gray-600 whitespace-nowrap sm:inline sm:text-sm">{' '}&bull; {date}</span>
                       </div>
                     </div>
                     <div className="contents sm:flex sm:items-center sm:gap-2 sm:shrink-0">
