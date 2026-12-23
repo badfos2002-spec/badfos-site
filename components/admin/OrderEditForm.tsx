@@ -17,6 +17,7 @@
 import { useMemo, useState } from 'react'
 import { Loader2, Trash2, X } from 'lucide-react'
 import { areaOptions, sizeOptions, MAX_QUANTITY } from '@/lib/manual-order'
+import { isCustomerOrderableSize } from '@/lib/constants'
 import { uploadDesignFile, generateUniqueFileName } from '@/lib/storage'
 import { preparePrintFile, printUploadErrorMessage } from '@/lib/print-image'
 import { adminFetch } from '@/lib/admin-fetch'
@@ -50,10 +51,17 @@ export default function OrderEditForm({ order, onClose, onSaved }: Props) {
    * המידות שמוצגות לשורה: הקטלוג של היום **ועוד** מידות שההזמנה כבר נושאת.
    * הזמנה ישנה שנושאת מידה שכבר אינה נמכרת נשארת ניתנת לעריכה — אותה הקלה
    * בדיוק שהשרת מיישם, ולכן המסך והשרת מסכימים מה חוקי.
+   *
+   * TICKET-062 — הקטלוג מסונן ב-`isCustomerOrderableSize`, בדיוק כמו בשרת
+   * (lib/order-edit.ts). **סינון ולא החלפה:** `sizeOptions` הוא היחיד שמכיר
+   * מידות ילדים/תינוקות/ONE_SIZE, ומעבר ל-`customerSizes` היה מוחק את השורות
+   * האלה מהמסך. 4XL שההזמנה כבר נושאת חוזרת דרך `stored` שמתחתיו — היא נופלת
+   * מהקטלוג ולכן נוספת כשורה מוקנית, ניתנת לעריכת כמות.
    */
   const sizesFor = (idx: number) => {
     const item = items[idx]
     const catalog = sizeOptions(item.productType, item.fabricType ?? '', item.color)
+      .filter(s => isCustomerOrderableSize(s.id, item.productType, item.fabricType ?? ''))
     const stored = (item.sizes ?? []).map(s => s.size).filter(s => !catalog.some(c => c.id === s))
     return [...catalog, ...stored.map(id => ({ id, name: sizeLabel(id) }))]
   }
