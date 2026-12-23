@@ -524,6 +524,37 @@ describe('TICKET-058 §2 — סרגל הכלים', () => {
     expect(within(notSent).getByText('בקשת ביקורת')).toBeInTheDocument()
     expect(notSent.querySelector('span.rounded-full.bg-amber-300')).toBeNull()
   })
+
+  // ממצא של איתן (Reviewer) על 68318b2: מוטנט שהחזיר את הנקודה למיקום
+  // הדסקטופ במובייל (absolute -top-1 -left-1 במקום top-1 left-1 עם
+  // sm:-top-1 sm:-left-1) **שרד 204/204** — והוא אומת כחי. כלומר ההבטחה
+  // הייתה כתובה בהערה בקוד ולא היה לה גלאי: הבדיקה שמעליי אוכפת שהנקודה
+  // *קיימת*, ולא היכן היא יושבת.
+  //
+  // מה שהבדיקה הזאת **אינה**: היא אינה מודדת מיקום. jsdom חסר CSS, ושתי
+  // המחלקות ייראו לו זהות. היא נועלת את **זוג המחלקות** שמייצר את שני
+  // המצבים, ולכן שמה אומר «מחלקות» ולא «יושבת פנימה».
+  // הצד השני של הזוג חשוב לא פחות: מוטנט שימחק רק את sm:-top-1/sm:-left-1
+  // יזיז את הנקודה בדסקטופ ויפר את «אפס הפרש מול efe3526» — בלי שאיש
+  // ירגיש, כי במובייל הכל ייראה תקין.
+  it('מחלקות המיקום של נקודת «נשלחה בקשה»: פנימה במובייל ו-sm: לפינה בדסקטופ', () => {
+    render(<AdminOrdersPage />)
+    const done = within(cardOf(1760)).getByTitle('בקשת ביקורת בוואטסאפ')
+    const dot = done.querySelector('span.rounded-full.bg-amber-300')!
+    expect(dot).not.toBeNull()
+    const t = cls(dot)
+
+    // מובייל: התא נוגע ב-border-t של הסרגל, ולכן הנקודה בפנים.
+    expect(t).toContain('top-1')
+    expect(t).toContain('left-1')
+    // ובקרה הפוכה: המיקום השלילי של הדסקטופ אינו מחלקת הבסיס.
+    expect(t).not.toContain('-top-1')
+    expect(t).not.toContain('-left-1')
+
+    // דסקטופ: חוזרת לפינה שמחוץ לכפתור, כמו ב-efe3526.
+    expect(t).toContain('sm:-top-1')
+    expect(t).toContain('sm:-left-1')
+  })
 })
 
 describe('TICKET-058 §3 — דסקטופ זהה ל-efe3526', () => {
