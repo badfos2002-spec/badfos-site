@@ -57,6 +57,15 @@ const h = vi.hoisted(() => {
       // נטש עגלה — רק כאן קיים כפתור «קופון 5% החזרת לקוח» (isRecoveryEligible),
       // והוא לעולם אינו יושב באותו כרטיס עם 🎉 (שדורש «שולם» ומעלה).
       { ...base, id: 'o-abandoned', orderNumber: 1759, status: 'cart_abandoned' },
+      // חמישה כרטיסים, תגית אחת בכל אחד. בלי אלה «hasTags» הוא העתק שני של
+      // חמשת התנאים בלי גלאי: מחיקת תנאי בודד ממנו משאירה את הכרטיס הגרוע
+      // (חמש תגיות) ואת הנקי (אפס) ירוקים, וכרטיס עם הערה בלבד היה מאבד את
+      // כל שורת התגיות בלי שתיפול בדיקה.
+      { ...base, id: 'o-tag-manual', orderNumber: 1761, status: 'paid', source: 'manual', paymentMethod: 'bit' },
+      { ...base, id: 'o-tag-express', orderNumber: 1762, status: 'paid', shipping: { ...base.shipping, express: true } },
+      { ...base, id: 'o-tag-recovered', orderNumber: 1763, status: 'paid', recoverySentAt: ts(new Date(2026, 11, 20, 9, 0)) },
+      { ...base, id: 'o-tag-note', orderNumber: 1764, status: 'paid', customer: { ...base.customer, notes: 'לשים פתק' } },
+      { ...base, id: 'o-tag-edited', orderNumber: 1765, status: 'paid', editedAt: ts(new Date(2026, 11, 22, 16, 30)) },
       // הושלם + חצות: גם «בקשת ביקורת ✓» וגם השעה 00:05.
       {
         ...base,
@@ -68,6 +77,7 @@ const h = vi.hoisted(() => {
       },
     ],
     updateOrderStatus: vi.fn(async () => {}),
+    deleteDocument: vi.fn(async () => {}),
     updateDocument: vi.fn(async () => {}),
     createRecoveryCoupon: vi.fn(async () => 'BACK5-TEST'),
   }
@@ -80,7 +90,7 @@ vi.mock('@/lib/db', () => ({
   },
   getAllOrders: vi.fn(),
   updateOrderStatus: h.updateOrderStatus,
-  deleteDocument: vi.fn(),
+  deleteDocument: h.deleteDocument,
   createCoupon: vi.fn(),
   createRecoveryCoupon: h.createRecoveryCoupon,
   updateDocument: h.updateDocument,
@@ -236,9 +246,14 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
     expect(screen.getByText('טופס עריכת הזמנת אתר')).toBeInTheDocument()
     expect(isExpanded(plain)).toBe(false)
 
-    // ערוך (הזמנה ידנית): פותח את הטופס הידני.
-    fireEvent.click(within(cardOf(1758)).getByRole('button', { name: 'עריכת ההזמנה הידנית' }))
+    // ערוך (הזמנה ידנית): פותח את הטופס הידני — ולא את הכרטיס. הטענה השנייה
+    // חסרה כאן בגרסה הקודמת, ומוטנט שהסיר את ה-stopPropagation שרד את כל
+    // החבילה (ממצא [1] של איתן): לחיצה בלי טענה על התוצאה בודקת שהכפתור
+    // קיים, לא שהוא עוצר את ההתפשטות.
+    const worstCard = cardOf(1758)
+    fireEvent.click(within(worstCard).getByRole('button', { name: 'עריכת ההזמנה הידנית' }))
     expect(screen.getByText('טופס הזמנה ידנית')).toBeInTheDocument()
+    expect(isExpanded(cardOf(1758))).toBe(false)
 
     // וואז: אין לו handler משלו מלבד stopPropagation — זה כל מה שנטען כאן.
     const card1759 = cardOf(1759)
@@ -248,6 +263,51 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
     // ולראיה שהבדיקה למעלה אינה ריקה: לחיצה על גוף הכותרת כן פותחת את הכרטיס.
     fireEvent.click(screen.getByText('הזמנה #1759'))
     expect(isExpanded(cardOf(1759))).toBe(true)
+  })
+
+  it('עטיפת בורר הסטטוס בולעת את הלחיצה — הכרטיס לא נפתח מלחיצה על הבורר', () => {
+    render(<AdminOrdersPage />)
+    // ממצא [2] של איתן: `fireEvent.change` אינו עובר דרך click, ולכן ה-onClick
+    // של העטיפה לא נבדק כלל — ומוטנט שהסיר אותו שרד את כל החבילה. הבורר הוא
+    // האלמנט שהפריסה החדשה העבירה לתא גריד אחר, כלומר הדבר שנפגע ראשון.
+    const card = cardOf(1751)
+    expect(isExpanded(card)).toBe(false)
+    fireEvent.click(within(card).getByRole('combobox'))
+    expect(isExpanded(cardOf(1751))).toBe(false)
+  })
+
+  it('«מחק הזמנה» מפעיל את המחיקה ואינו פותח את הכרטיס', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<AdminOrdersPage />)
+    // לפני כן איש לא לחץ על המחיקה: הסרת הקריאה ל-handleDelete הייתה עוברת
+    // בשקט, והטענה היחידה עליה הייתה מחרוזת המחלקות שלה.
+    const card = cardOf(1751)
+    fireEvent.click(within(card).getByRole('button', { name: 'מחק הזמנה' }))
+    expect(confirmSpy).toHaveBeenCalledWith('למחוק את ההזמנה?')
+    expect(h.deleteDocument).toHaveBeenCalledWith('orders', 'o-plain')
+    expect(isExpanded(cardOf(1751))).toBe(false)
+    confirmSpy.mockRestore()
+  })
+
+  it('ה-chevron קיים בכותרת ומתהפך בין סגור לפתוח', () => {
+    render(<AdminOrdersPage />)
+    // ממצא [3] של איתן: מוטנט שמחק את ה-chevron כליל שרד את כל החבילה, והוא
+    // האלמנט היחיד שהחליף מקום בפריסה (sm:order-last בדסקטופ, סוף שורת
+    // הפעולות במובייל). נוכחות וכיוון נבדקים כאן; «בסוף השורה» הוא גאומטריה
+    // ונמדד בדפדפן בלבד — שתי מדידות שונות, ואין לערבב.
+    const header = () => cardOf(1751).querySelector('div.cursor-pointer') as HTMLElement
+    const downs = () => header().querySelectorAll('svg.lucide-chevron-down').length
+    const ups = () => header().querySelectorAll('svg.lucide-chevron-up').length
+
+    // סגור: החץ של הבורר + ה-chevron של הכותרת, ואף אחד כלפי מעלה.
+    expect(downs()).toBe(2)
+    expect(ups()).toBe(0)
+
+    fireEvent.click(screen.getByText('הזמנה #1751'))
+
+    // פתוח: ה-chevron של הכותרת התהפך, והחץ של הבורר נשאר כפי שהוא.
+    expect(ups()).toBe(1)
+    expect(downs()).toBe(1)
   })
 
   it('נותנת לכל כפתורי הפעולה h-11 במובייל ומשאירה h-8 בדסקטופ — ברמת המחלקות בלבד', () => {
@@ -293,6 +353,23 @@ describe('TICKET-056 §1 — שורת התגיות', () => {
     expect(within(tags).getByText('נערכה')).toBeInTheDocument()
   })
 
+  it('קיימת גם כשיש תגית אחת בלבד — כל אחת מהחמש בנפרד', () => {
+    render(<AdminOrdersPage />)
+    // הכרטיס הגרוע (חמש תגיות) והנקי (אפס) אינם בודקים את hasTags: הוא העתק
+    // שני של חמשת התנאים, ומחיקת תנאי בודד ממנו שורדת את שניהם. כאן כל תנאי
+    // לבדו הוא פיקסצ'ר, ולכן נפילת כל אחד מהם נראית.
+    for (const [orderNumber, tag] of [
+      [1761, '✍️ ידנית · ביט'],
+      [1762, '⚡ אקספרס'],
+      [1763, '🎉 לקוח חזר אחרי קופון'],
+      [1764, 'הערה'],
+      [1765, 'נערכה'],
+    ] as [number, string][]) {
+      const tags = within(cardOf(orderNumber)).getByTestId('order-tags')
+      expect(within(tags).getByText(tag)).toBeInTheDocument()
+    }
+  })
+
   it('נעדרת לגמרי כשאין אף תגית', () => {
     render(<AdminOrdersPage />)
     expect(within(cardOf(1751)).queryByTestId('order-tags')).toBeNull()
@@ -308,12 +385,17 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     // שתי המחרוזות נמדדות **זו מול זו**, על אותו כרטיס ומאותו orderNumber.
     const card = cardOf(1758)
     const desktop = within(card).getByText('הזמנה #1758')
-    const mobile = within(card).getByText('#1758')
+    // איתור מבני, לא לפי הטקסט: כשהעתקת המובייל אותרה ב-getByText('#1758'),
+    // שינוי פורמט בצד המובייל הפיל את שורת האיתור — והמשוואה, שהיא הגלאי
+    // שהליד ביקש, לא הגיעה לרוץ אף פעם. שורת המטא מאותרת לפי התאריך והשעה
+    // (בלתי תלויים במספר), והעתקת המובייל היא הילד הראשון שלה.
+    const meta = within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
+    const mobile = meta.firstElementChild as HTMLElement
 
+    // המשוואה ראשונה, כדי שהיא תהיה השורה שנופלת כששתי ההעתקות אינן מסכימות.
+    expect(desktop.textContent).toBe(`הזמנה ${mobile?.textContent}`)
     expect(desktop.textContent).toBe('הזמנה #1758')
-    expect(mobile.textContent).toBe('#1758')
-    // המשוואה עצמה: היא נשברת אם צד אחד בלבד השתנה.
-    expect(desktop.textContent).toBe(`הזמנה ${mobile.textContent}`)
+    expect(mobile?.textContent).toBe('#1758')
 
     // ושתיהן חבויות בנקודות עצירה הפוכות — טענה ברמת המחלקות בלבד, שבלעדיה
     // «שתיהן מסכימות» היה עובר גם אם שתיהן מוצגות יחד באותו מסך.
