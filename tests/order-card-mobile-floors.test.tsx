@@ -1,11 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 
-// TICKET-056 — הכותרת המכווצת של כרטיס ההזמנה: שלוש קומות במובייל.
+// TICKET-056 — הכותרת המכווצת של כרטיס ההזמנה: המחרוזות, ה-handlers והתגיות.
 //
 // מה שנמדד בפרודקשן ב-400px (a6d0dc3): «הז… #1758» — מספר ההזמנה נחתך מתחת
-// לכפתורים, שם הלקוח נשאר 2–4 אותיות, ואין שעה בכלל. הפריסה החדשה נותנת
-// שורה לשם+סכום, שורה למספר+תאריך+שעה+סטטוס, שורת תגיות ושורת פעולות.
+// לכפתורים, שם הלקוח נשאר 2–4 אותיות, ואין שעה בכלל.
+//
+// **פריסת «שלוש הקומות» של 056/057 כבר אינה קיימת**: ב-TICKET-058 המשתמש
+// בחר ראש דו-טורי + סרגל כלים בתחתית, וטענות הפריסה של 057 (ה-chevron בשורה 1,
+// נעיצת התא לקצה, «שורת הפעולות בלי chevron») הוסרו מכאן — בדיקה ירוקה על
+// טענה שבוטלה היא חוב ולא כיסוי. הפריסה החדשה נבדקת ב-
+// `order-card-mobile-toolbar.test.tsx`; מה שנשאר כאן הוא מה ש-058 לא שינה
+// ולא רשאי לשבור: המחרוזות השלמות, הפורמטים, ה-handlers, ה-stopPropagation,
+// התגיות פר-תנאי, ושורה 2 בדסקטופ.
 //
 // גבולות הקובץ הזה, במפורש: jsdom אינו מריץ CSS (`css: false` ב-vitest.config).
 // לכן **אין כאן אף טענה גאומטרית** — לא חיתוך, לא חפיפה ולא גודל נראה. כל טענה
@@ -189,6 +196,8 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
     // הסטטוס. מספר הזמנה בן חמש ספרות היה סוגר את הפער. text-xs במובייל מחזיר
     // את הרוחב ל-~145px; בדסקטופ sm:text-sm — אותו גודל כמו היום, שינוי אפס.
     // זו טענה על מחלקות; הרוחבים עצמם נמדדים בדפדפן ומדווחים בגוף הקומיט.
+    // (ב-058 המספר עזב את השורה הזאת ועבר לשורה 1, ולכן היא קצרה מכפי שנמדדה
+    // כאן — ה-text-xs נשאר כי התא עצמו לא התרחב.)
     const meta = within(cardOf(1758)).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
     expect(meta.className).toMatch(/\btext-xs\b/)
     expect(meta.className).toMatch(/\bsm:text-sm\b/)
@@ -222,24 +231,25 @@ describe('TICKET-056 §1 — הקומות נושאות את המחרוזות ה�
 })
 
 describe('TICKET-056 §1 — שורת הפעולות', () => {
-  it('מרנדרת כל פעולה שקיימת היום, עם התווית שלה גלויה גם במובייל', () => {
+  it('מרנדרת כל פעולה שקיימת היום, עם ה-aria/title ועם התווית של הדסקטופ מילה במילה', () => {
     render(<AdminOrdersPage />)
     const worst = cardOf(1758)
 
     // וואז — aria-label ו-title נשארים מילה במילה.
     const waze = within(worst).getByRole('link', { name: 'נווט לכתובת בוויז: אליהו איתן 3, ראשון לציון' })
     expect(waze).toHaveAttribute('href', expect.stringContaining('waze.com/ul?q='))
-    const wazeLabel = within(waze).getByText('נווט')
-    // התווית חייבת להיות גלויה במובייל — כלומר בלי `hidden` במחרוזת המחלקות.
-    expect(wazeLabel.className).not.toMatch(/\bhidden\b/)
+    expect(within(waze).getByText('נווט')).toBeInTheDocument()
 
-    // בקשת ביקורת — הזמנה «נשלח».
+    // בקשת ביקורת — הזמנה «נשלח». ב-058 התווית התקצרה במובייל («ביקורת»)
+    // ונשארה מילה במילה בדסקטופ; «גלויה במובייל» ירד מכאן ועבר לטבלת
+    // זוגות התוויות ב-order-card-mobile-toolbar, ששתי ההעתקות נבדקות בה
+    // זו מול זו. כאן נשארת רק המחרוזת שהדסקטופ חייב לשמר.
     const review = within(worst).getByTitle('בקשת ביקורת בוואטסאפ')
-    expect(within(review).getByText('בקשת ביקורת').className).not.toMatch(/\bhidden\b/)
+    expect(within(review).getByText('בקשת ביקורת')).toBeInTheDocument()
 
     // ערוך — ההזמנה הידנית שומרת את ה-aria-label שלה.
     const edit = within(worst).getByRole('button', { name: 'עריכת ההזמנה הידנית' })
-    expect(within(edit).getByText('ערוך').className).not.toMatch(/\bhidden\b/)
+    expect(within(edit).getByText('ערוך')).toBeInTheDocument()
 
     // «בקשת ביקורת ✓» על הזמנה שכבר נשלחה לה בקשה.
     const done = cardOf(1760)
@@ -248,7 +258,7 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
     // קופון 5% — קיים רק על נטישת עגלה.
     const abandoned = cardOf(1759)
     const recovery = within(abandoned).getByTitle('קופון 5% החזרת לקוח בוואטסאפ')
-    expect(within(recovery).getByText('קופון 5% החזרת לקוח').className).not.toMatch(/\bhidden\b/)
+    expect(within(recovery).getByText('קופון 5% החזרת לקוח')).toBeInTheDocument()
 
     // ועל הזמנת אתר — כפתור העריכה של האתר, עם ה-aria-label של TICKET-051.
     expect(within(cardOf(1751)).getByRole('button', { name: 'עריכת הזמנה #1751' })).toBeInTheDocument()
@@ -340,24 +350,30 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
     expect(downs()).toBe(1)
   })
 
-  it('נותנת לכל כפתורי הפעולה h-11 במובייל ומשאירה h-8 בדסקטופ — ברמת המחלקות בלבד', () => {
+  it('נותנת לכל כפתורי הפעולה 44px במובייל ומשאירה h-8 בדסקטופ — ברמת המחלקות בלבד', () => {
     render(<AdminOrdersPage />)
     const worst = cardOf(1758)
-
+    // ב-058 הגובה הקבוע h-11 התחלף ב-min-h-11, כי התא נמתח לגובה הסרגל.
+    // השוואת הטוקן ולא `toMatch(/\bh-11\b/)`: המקף הוא גבול-מילה, ולכן
+    // הביטוי הישן היה נותן ירוק גם על `min-h-11` — כלומר הוא היה מפסיק
+    // להבחין בין «גובה 44» ל«גובה מינימלי 44» בדיוק כשזה התחיל לעניין.
+    const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
     for (const el of [
       within(worst).getByRole('link', { name: /נווט לכתובת בוויז/ }),
       within(worst).getByTitle('בקשת ביקורת בוואטסאפ'),
       within(worst).getByRole('button', { name: 'עריכת ההזמנה הידנית' }),
       within(cardOf(1759)).getByTitle('קופון 5% החזרת לקוח בוואטסאפ'),
     ]) {
-      expect(el.className).toMatch(/\bh-11\b/)
-      expect(el.className).toMatch(/\bsm:h-8\b/)
+      expect(tokens(el)).toContain('min-h-11')
+      expect(tokens(el)).toContain('sm:h-8')
     }
 
-    // כפתור העריכה של הזמנת אתר כבר h-11 מ-TICKET-051, ובדסקטופ הוא נשאר כזה.
+    // כפתור העריכה של הזמנת אתר הוא 44px גם בדסקטופ מ-TICKET-051, ולכן
+    // sm:h-11 ולעולם לא sm:h-8.
     const siteEdit = within(cardOf(1751)).getByRole('button', { name: 'עריכת הזמנה #1751' })
-    expect(siteEdit.className).toMatch(/\bh-11\b/)
-    expect(siteEdit.className).not.toMatch(/\bsm:h-8\b/)
+    expect(tokens(siteEdit)).toContain('min-h-11')
+    expect(tokens(siteEdit)).toContain('sm:h-11')
+    expect(tokens(siteEdit)).not.toContain('sm:h-8')
   })
 
   it('«מחק הזמנה» נשאר דסקטופ-בלבד — ברמת המחלקות בלבד, לא כיסוי ויזואלי', () => {
@@ -417,10 +433,12 @@ describe('TICKET-056 — שתי העתקות מספר ההזמנה', () => {
     const desktop = within(card).getByText('הזמנה #1758')
     // איתור מבני, לא לפי הטקסט: כשהעתקת המובייל אותרה ב-getByText('#1758'),
     // שינוי פורמט בצד המובייל הפיל את שורת האיתור — והמשוואה, שהיא הגלאי
-    // שהליד ביקש, לא הגיעה לרוץ אף פעם. שורת המטא מאותרת לפי התאריך והשעה
-    // (בלתי תלויים במספר), והעתקת המובייל היא הילד הראשון שלה.
-    const meta = within(card).getByText(`${heDate(CREATED)} · ${heTime(CREATED)}`)
-    const mobile = meta.firstElementChild as HTMLElement
+    // שהליד ביקש, לא הגיעה לרוץ אף פעם.
+    // ב-058 העתקת המובייל עזבה את שורת המטא ועברה לשורה 1, לצד העתקת
+    // הדסקטופ. האיתור כאן נגזר מהדסקטופ (שמחרוזתו קפואה ממילא, ארבעה
+    // קבצים מאתרים דרכה) ולא מהמובייל — ולכן גם הפעם הגלאי שורד שינוי
+    // פורמט בצד המובייל במקום להיעלם איתו.
+    const mobile = desktop.nextElementSibling as HTMLElement
 
     // המשוואה ראשונה, כדי שהיא תהיה השורה שנופלת כששתי ההעתקות אינן מסכימות.
     expect(desktop.textContent).toBe(`הזמנה ${mobile?.textContent}`)
@@ -493,94 +511,26 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TICKET-057 — ה-chevron עובר לשורה העליונה במובייל.
+// TICKET-057 — ה-chevron אינו פעולה, הוא מצב הכרטיס.
 //
-// תשובת המשתמש לשאלת ה-chevron מ-056 הגיעה אחרי המיזוג: «להעביר לשורה
-// העליונה». ב-056 נעצנו אותו בסוף שורת הפעולות כי הוא ברח לשורה משלו; עכשיו
-// ברור למה הוא לא שייך לשם מלכתחילה — ה-chevron אינו פעולה, הוא מצב הכרטיס.
-// שורת הפעולות היא לפעולות, ושורה 1 היא לזהות ולמצב.
+// ב-057 זה הוביל אותו לשורה 1 ליד הסכום. ב-058 הפריסה כולה התחלפה והוא ירד
+// לתא האחרון של סרגל הכלים — ושלוש הטענות של 057 שנעצו אותו בשורה 1
+// («יושב בתא של שורה 1», «תא שורה 1 נעוץ לקצה», «שורת הפעולות בלי chevron»)
+// **הוסרו מכאן**, כי הן מגנות על מה שבוטל. מה שהחליף אותן — ה-chevron כתא
+// אחרון, הנעיצה שעברה לתא הסכום, והסרגל כמלואו — נמצא ב-
+// `order-card-mobile-toolbar.test.tsx`. מה שנשאר כאן הוא מה שלא השתנה
+// בשתי הפריסות: הדסקטופ (sm:order-last) ושתי טענות הפתיחה והסגירה.
 //
-// גבולות הקובץ הזה לא השתנו: jsdom אינו מריץ CSS, ולכן כל טענה כאן היא על
-// מחרוזת המחלקות או על מבנה העץ — לא על מיקום ויזואלי. «ליד הסכום», אפס
-// חפיפה ו-≥44px נמדדים בדפדפן ב-360/390/1280 בתוך מעטפת האדמין האמיתית,
-// ומצולמים ל-`/Users/mac/Desktop/badfos-qa/shots/057/`.
+// גבולות הקובץ לא השתנו: jsdom אינו מריץ CSS, ולכן כל טענה כאן היא על
+// מחרוזת המחלקות או על מבנה העץ — לא על מיקום ויזואלי.
 // ─────────────────────────────────────────────────────────────────────────────
-describe('TICKET-057 §1 — ה-chevron בשורה 1', () => {
-  it('יושב בתא של שורה 1 יחד עם הסכום — ברמת המחלקות בלבד, לא מיקום ויזואלי', () => {
-    render(<AdminOrdersPage />)
-    // כל חמשת הכרטיסים, כי §1 דורש «באותו מקום בכל כרטיס»: נקי · המקרה הגרוע ·
-    // נטוש (קופון 5%) · הושלם · הכרטיס עם 🎟️. אם רק אחד מהם נבדק, מספיק שתנאי
-    // רינדור אחד יזיז את ה-chevron לשורת הפעולות בכרטיס אחר וזה יעבור בשקט.
-    for (const orderNumber of [1751, 1758, 1759, 1760, 1766]) {
-      const card = cardOf(orderNumber)
-      const chev = headerChevron(card)
-
-      // העטיפה שנושאת את מחלקות המיקום של שורה 1 במובייל.
-      const cell = chev.closest('[class*="row-start-1"]') as HTMLElement | null
-      expect(cell, `כרטיס ${orderNumber}: ל-chevron אין אב עם row-start-1`).not.toBeNull()
-      expect(cell!.className).toMatch(/\bcol-start-2\b/)
-      // «ליד הסכום»: אותו תא נושא גם את הסכום עצמו.
-      expect(cell!.textContent).toMatch(/₪/)
-      // ובדסקטופ לתא הזה אין תיבה כלל — אחרת הוא מוסיף פריט flex לאשכול
-      // ומזיז את כל מה שמשמאלו, וזה בדיוק מה ש-§1 אוסר («דסקטופ לא זז»).
-      expect(cell!.className).toMatch(/\bsm:contents\b/)
-
-      // ולא **בתוך** קבוצת הסכום: שם הוא היה יורש את ה-gap-1.5 שלה במקום
-      // sm:gap-2 של האשכול, כלומר 2px הזזה בדסקטופ בכל כרטיס עם 🎟️.
-      const amount = within(card).getByText(/^₪/)
-      expect(amount.parentElement!.contains(chev as unknown as Node)).toBe(false)
-    }
-  })
-
-  it('תא שורה 1 נעוץ לקצה — ברמת המחלקות בלבד, והוא מה שמחזיק «אותו מקום בכל כרטיס»', () => {
-    render(<AdminOrdersPage />)
-    // הטענה הזאת נולדה ממוטציה ולא מקריאה. הסרת `justify-self-end` מהתא
-    // השאירה את כל עשרים ושלוש הבדיקות ירוקות —
-    //
-    //   Tests  23 passed (23)
-    //
-    // כלומר להבטחה המרכזית של §1, «באותו מקום בכל כרטיס», לא היה גלאי
-    // בכלל: ארבע הטענות שמעל נועלות את **השיוך** של ה-chevron לתא של
-    // שורה 1, ואף אחת מהן אינה נוגעת במה שנועץ את התא עצמו לקצה השורה.
-    // בלי הנעיצה התא נמתח על כל הטור, ה-chevron מתיישב מיד אחרי הסכום,
-    // ומיקומו נגרר אחרי רוחבו — ₪370 מול ₪1234.5 הם שני מקומות שונים.
-    //
-    // ברמת המחלקות בלבד, כרגיל כאן: ש-21px מקצה הכרטיס הם באמת אותם 21px
-    // בכל ששת הכרטיסים נמדד בדפדפן ב-360 וב-390, לא ב-jsdom.
-    for (const orderNumber of [1751, 1758, 1759, 1760, 1766]) {
-      const cell = headerChevron(cardOf(orderNumber)).closest('[class*="row-start-1"]') as HTMLElement
-      expect(cell.className, `כרטיס ${orderNumber}`).toMatch(/\bjustify-self-end\b/)
-    }
-  })
-
-  it('שורת הפעולות נשארת עם כפתורי פעולה בלבד — ברמת המחלקות בלבד', () => {
-    render(<AdminOrdersPage />)
-    // בקרה הפוכה (מלכודת 2): «אין chevron בשורת הפעולות» עובר מאליו בכרטיס
-    // בלי כפתורים — ואף בכרטיס בלי שורת פעולות בכלל. לכן כל כרטיס כאן נבדק
-    // קודם על כך שהשורה שלו באמת מלאה, ורק אחר כך על כך שה-chevron אינו בה.
-    for (const [orderNumber, editLabel] of [
-      [1758, 'עריכת ההזמנה הידנית'],
-      [1766, 'עריכת הזמנה #1766'],
-    ] as [number, string][]) {
-      const card = cardOf(orderNumber)
-      const row = within(card)
-        .getByRole('button', { name: editLabel })
-        .closest('div.col-span-2') as HTMLElement | null
-      expect(row, `כרטיס ${orderNumber}: אין שורת פעולות`).not.toBeNull()
-
-      expect(within(row!).getByRole('link', { name: /נווט לכתובת בוויז/ })).toBeInTheDocument()
-      expect(within(row!).getByTitle('בקשת ביקורת בוואטסאפ')).toBeInTheDocument()
-      expect(within(row!).getByRole('button', { name: editLabel })).toBeInTheDocument()
-
-      expect(row!.querySelectorAll('svg.lucide-chevron-down, svg.lucide-chevron-up')).toHaveLength(0)
-    }
-  })
-
+describe('TICKET-057 §1 — ה-chevron בדסקטופ', () => {
   it('ה-chevron שומר על sm:order-last — בדסקטופ הוא נשאר בסוף האשכול', () => {
     render(<AdminOrdersPage />)
     // זו הטענה היחידה שמחזיקה את הדסקטופ מהצד של jsdom: כל עוד העטיפה היא
     // sm:order-last בתוך אשכול שה-sm:contents מסביבו ממיסים, סדר הפריטים
-    // בדסקטופ אינו תלוי במקום שלו בעץ. ההפרש האמיתי נמדד בדפדפן מול b5d02e1.
+    // בדסקטופ אינו תלוי במקום שלו בעץ. ההפרש האמיתי נמדד בדפדפן מול הבסיס
+    // של הטיקט (057: b5d02e1 · 058: efe3526).
     const wrap = headerChevron(cardOf(1758)).parentElement as HTMLElement
     expect(wrap.className).toMatch(/\bsm:order-last\b/)
     expect(wrap.className).toMatch(/\bshrink-0\b/)
