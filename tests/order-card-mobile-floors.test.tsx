@@ -75,6 +75,20 @@ const h = vi.hoisted(() => {
         createdAt: { toDate: () => new Date(2026, 11, 23, 0, 5) },
         reviewRequestSentAt: ts(new Date(2026, 11, 23, 8, 0)),
       },
+      // TICKET-057 §4 — הכרטיס שהמדידה והצילומים דורשים: אקספרס + 🎟️ קופון +
+      // בקשת ביקורת + «ערוך» של הזמנת אתר, עם השם הארוך ו-₪1234.5. «קופון»
+      // כאן הוא 🎟️ שבשורה 1 (couponCode), ולא כפתור «קופון 5% החזרת לקוח»
+      // שחי בשורת הפעולות ודורש נטישה — שני הכרטיסים נמדדים בדפדפן.
+      {
+        ...base,
+        id: 'o-coupon',
+        orderNumber: 1766,
+        status: 'shipped',
+        customer: { ...base.customer, firstName: 'דבורה בת-שבע', lastName: 'אלמוג-כהן' },
+        shipping: { ...base.shipping, express: true },
+        couponCode: 'SAVE10-ABCD',
+        paymentSum: 1234.5,
+      },
     ],
     updateOrderStatus: vi.fn(async () => {}),
     deleteDocument: vi.fn(async () => {}),
@@ -128,6 +142,22 @@ const cardOf = (orderNumber: number) => {
 
 /** האם הכרטיס פתוח — התוכן המורחב מתחיל ב«פרטי לקוח». */
 const isExpanded = (card: HTMLElement) => within(card).queryByText('פרטי לקוח') !== null
+
+/**
+ * ה-chevron של הכרטיס — לא זה של בורר הסטטוס. בכותרת יש בדיוק שני chevron:
+ * זה של הבורר, שהוא אח של ה-`select` באותה עטיפה, וזה של הכרטיס. האיתור כאן
+ * הוא דרך השכנות ל-`select` ולא דרך מחלקות מיקום, ולכן הוא תקף באותה מידה
+ * ב-`b5d02e1` (שורת הפעולות) ואחרי השינוי (שורה 1) — כלומר השורה שנופלת
+ * בבדיקות שלמטה היא הטענה עצמה ולא שורת האיתור. זה ממצא [6] של 056: איתור
+ * שנשבר יחד עם השינוי מסתיר את הגלאי שהוא אמור להריץ.
+ */
+const headerChevron = (card: HTMLElement) => {
+  const header = card.querySelector('div.cursor-pointer') as HTMLElement
+  const all = [...header.querySelectorAll('svg.lucide-chevron-down, svg.lucide-chevron-up')]
+  const own = all.filter(svg => !svg.parentElement?.querySelector('select'))
+  expect(own).toHaveLength(1)
+  return own[0] as SVGElement
+}
 
 describe('TICKET-056 §1 — הקומות נושאות את המחרוזות השלמות', () => {
   it('מציגה את שם הלקוח המלא, את מספר ההזמנה, את התאריך, את השעה ואת הסכום', () => {
@@ -292,8 +322,8 @@ describe('TICKET-056 §1 — שורת הפעולות', () => {
   it('ה-chevron קיים בכותרת ומתהפך בין סגור לפתוח', () => {
     render(<AdminOrdersPage />)
     // ממצא [3] של איתן: מוטנט שמחק את ה-chevron כליל שרד את כל החבילה, והוא
-    // האלמנט היחיד שהחליף מקום בפריסה (sm:order-last בדסקטופ, סוף שורת
-    // הפעולות במובייל). נוכחות וכיוון נבדקים כאן; «בסוף השורה» הוא גאומטריה
+    // האלמנט היחיד שהחליף מקום בפריסה (sm:order-last בדסקטופ, ומ-TICKET-057
+    // שורה 1 במובייל). נוכחות וכיוון נבדקים כאן; המיקום עצמו הוא גאומטריה
     // ונמדד בדפדפן בלבד — שתי מדידות שונות, ואין לערבב.
     const header = () => cardOf(1751).querySelector('div.cursor-pointer') as HTMLElement
     const downs = () => header().querySelectorAll('svg.lucide-chevron-down').length
@@ -459,5 +489,104 @@ describe('TICKET-056 §3 — מה שאסור להשתנות', () => {
     // המפריד שמר על המרווח שה-gap נתן קודם
     const bullet = within(card).getByText('\u2022')
     expect(bullet.className).toMatch(/\bsm:mx-1\.5\b/)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TICKET-057 — ה-chevron עובר לשורה העליונה במובייל.
+//
+// תשובת המשתמש לשאלת ה-chevron מ-056 הגיעה אחרי המיזוג: «להעביר לשורה
+// העליונה». ב-056 נעצנו אותו בסוף שורת הפעולות כי הוא ברח לשורה משלו; עכשיו
+// ברור למה הוא לא שייך לשם מלכתחילה — ה-chevron אינו פעולה, הוא מצב הכרטיס.
+// שורת הפעולות היא לפעולות, ושורה 1 היא לזהות ולמצב.
+//
+// גבולות הקובץ הזה לא השתנו: jsdom אינו מריץ CSS, ולכן כל טענה כאן היא על
+// מחרוזת המחלקות או על מבנה העץ — לא על מיקום ויזואלי. «ליד הסכום», אפס
+// חפיפה ו-≥44px נמדדים בדפדפן ב-360/390/1280 בתוך מעטפת האדמין האמיתית,
+// ומצולמים ל-`/Users/mac/Desktop/badfos-qa/shots/057/`.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('TICKET-057 §1 — ה-chevron בשורה 1', () => {
+  it('יושב בתא של שורה 1 יחד עם הסכום — ברמת המחלקות בלבד, לא מיקום ויזואלי', () => {
+    render(<AdminOrdersPage />)
+    // כל חמשת הכרטיסים, כי §1 דורש «באותו מקום בכל כרטיס»: נקי · המקרה הגרוע ·
+    // נטוש (קופון 5%) · הושלם · הכרטיס עם 🎟️. אם רק אחד מהם נבדק, מספיק שתנאי
+    // רינדור אחד יזיז את ה-chevron לשורת הפעולות בכרטיס אחר וזה יעבור בשקט.
+    for (const orderNumber of [1751, 1758, 1759, 1760, 1766]) {
+      const card = cardOf(orderNumber)
+      const chev = headerChevron(card)
+
+      // העטיפה שנושאת את מחלקות המיקום של שורה 1 במובייל.
+      const cell = chev.closest('[class*="row-start-1"]') as HTMLElement | null
+      expect(cell, `כרטיס ${orderNumber}: ל-chevron אין אב עם row-start-1`).not.toBeNull()
+      expect(cell!.className).toMatch(/\bcol-start-2\b/)
+      // «ליד הסכום»: אותו תא נושא גם את הסכום עצמו.
+      expect(cell!.textContent).toMatch(/₪/)
+      // ובדסקטופ לתא הזה אין תיבה כלל — אחרת הוא מוסיף פריט flex לאשכול
+      // ומזיז את כל מה שמשמאלו, וזה בדיוק מה ש-§1 אוסר («דסקטופ לא זז»).
+      expect(cell!.className).toMatch(/\bsm:contents\b/)
+
+      // ולא **בתוך** קבוצת הסכום: שם הוא היה יורש את ה-gap-1.5 שלה במקום
+      // sm:gap-2 של האשכול, כלומר 2px הזזה בדסקטופ בכל כרטיס עם 🎟️.
+      const amount = within(card).getByText(/^₪/)
+      expect(amount.parentElement!.contains(chev as unknown as Node)).toBe(false)
+    }
+  })
+
+  it('שורת הפעולות נשארת עם כפתורי פעולה בלבד — ברמת המחלקות בלבד', () => {
+    render(<AdminOrdersPage />)
+    // בקרה הפוכה (מלכודת 2): «אין chevron בשורת הפעולות» עובר מאליו בכרטיס
+    // בלי כפתורים — ואף בכרטיס בלי שורת פעולות בכלל. לכן כל כרטיס כאן נבדק
+    // קודם על כך שהשורה שלו באמת מלאה, ורק אחר כך על כך שה-chevron אינו בה.
+    for (const [orderNumber, editLabel] of [
+      [1758, 'עריכת ההזמנה הידנית'],
+      [1766, 'עריכת הזמנה #1766'],
+    ] as [number, string][]) {
+      const card = cardOf(orderNumber)
+      const row = within(card)
+        .getByRole('button', { name: editLabel })
+        .closest('div.col-span-2') as HTMLElement | null
+      expect(row, `כרטיס ${orderNumber}: אין שורת פעולות`).not.toBeNull()
+
+      expect(within(row!).getByRole('link', { name: /נווט לכתובת בוויז/ })).toBeInTheDocument()
+      expect(within(row!).getByTitle('בקשת ביקורת בוואטסאפ')).toBeInTheDocument()
+      expect(within(row!).getByRole('button', { name: editLabel })).toBeInTheDocument()
+
+      expect(row!.querySelectorAll('svg.lucide-chevron-down, svg.lucide-chevron-up')).toHaveLength(0)
+    }
+  })
+
+  it('ה-chevron שומר על sm:order-last — בדסקטופ הוא נשאר בסוף האשכול', () => {
+    render(<AdminOrdersPage />)
+    // זו הטענה היחידה שמחזיקה את הדסקטופ מהצד של jsdom: כל עוד העטיפה היא
+    // sm:order-last בתוך אשכול שה-sm:contents מסביבו ממיסים, סדר הפריטים
+    // בדסקטופ אינו תלוי במקום שלו בעץ. ההפרש האמיתי נמדד בדפדפן מול b5d02e1.
+    const wrap = headerChevron(cardOf(1758)).parentElement as HTMLElement
+    expect(wrap.className).toMatch(/\bsm:order-last\b/)
+    expect(wrap.className).toMatch(/\bshrink-0\b/)
+  })
+})
+
+describe('TICKET-057 §3 — מה שאסור להישבר', () => {
+  it('הכרטיס נפתח **ונסגר** בלחיצה על הכותרת', () => {
+    render(<AdminOrdersPage />)
+    // כל הבדיקות הקיימות פותחות בלבד. מוטנט שהופך את ה-handler ל-
+    // `setExpandedOrderId(order.id)` — כלומר כרטיס שנפתח ולא נסגר — שרד את
+    // כולן. הסגירה היא טענה על התוצאה, לא על הלחיצה.
+    expect(isExpanded(cardOf(1751))).toBe(false)
+    fireEvent.click(screen.getByText('הזמנה #1751'))
+    expect(isExpanded(cardOf(1751))).toBe(true)
+    fireEvent.click(screen.getByText('הזמנה #1751'))
+    expect(isExpanded(cardOf(1751))).toBe(false)
+  })
+
+  it('לחיצה על ה-chevron עצמו פותחת וסוגרת את הכרטיס', () => {
+    render(<AdminOrdersPage />)
+    // ה-chevron עובר דירה, ועם דירה חדשה קל להוסיף לו stopPropagation «כדי
+    // שלא יתנגש» — וזה היה הופך את הסמן למצב שאי אפשר ללחוץ עליו. אין לו
+    // handler משלו, והלחיצה עליו חייבת להמשיך להתפשט לכותרת.
+    fireEvent.click(headerChevron(cardOf(1751)) as unknown as Element)
+    expect(isExpanded(cardOf(1751))).toBe(true)
+    fireEvent.click(headerChevron(cardOf(1751)) as unknown as Element)
+    expect(isExpanded(cardOf(1751))).toBe(false)
   })
 })
