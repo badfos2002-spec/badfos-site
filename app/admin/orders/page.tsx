@@ -718,12 +718,17 @@ export default function AdminOrdersPage() {
                         )}
                       </div>
                       {/* שורה 2 בדסקטופ: השם, ולצידו התאריך והשעה. */}
-                      <div className="contents sm:flex sm:items-center sm:gap-1.5 sm:min-w-0">
-                        <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words sm:truncate">{customerName}</span>
-                        <span className="col-start-1 row-start-2 text-xs sm:text-sm text-gray-600 whitespace-nowrap sm:contents">
+                      {/* בדסקטופ זו שורה אחת מתכווצת, כמו היום: השם ראשון ואחריו
+                          התאריך, והחיתוך נופל על סוף השורה. שני פריטי flex כאן
+                          נמדדו כתקלה — התאריך הוא nowrap ואינו יורד מתחת למינימום
+                          שלו, ולכן כל ההתכווצות נפלה על השם עד 0px ב-768 וב-1024.
+                          במובייל העטיפה היא contents והשניים הם תאי גריד נפרדים. */}
+                      <div className="contents sm:block sm:min-w-0 sm:truncate">
+                        <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
+                        <span className="col-start-1 row-start-2 text-xs sm:text-sm text-gray-600 whitespace-nowrap">
                           <span className="sm:hidden">#{order.orderNumber}</span>
                           <span className="sm:hidden" aria-hidden="true"> · </span>
-                          <span className="hidden sm:inline">&bull;</span>
+                          <span className="hidden sm:inline sm:mx-1.5">&bull;</span>
                           {date} · {time}
                         </span>
                       </div>
