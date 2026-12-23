@@ -747,7 +747,28 @@ export default function AdminOrdersPage() {
                           נמדדו כתקלה — התאריך הוא nowrap ואינו יורד מתחת למינימום
                           שלו, ולכן כל ההתכווצות נפלה על השם עד 0px ב-768 וב-1024. */}
                       <div className="contents sm:block sm:min-w-0 sm:truncate">
-                        <span className="col-start-1 row-start-1 min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
+                        {/* תא שורה 1 במובייל: «#<מספר> <שם הלקוח>» — בקשת
+                            המשתמש («תעלה את המספר הזמנה לשורה של השם של
+                            המזמין ובאותו הפונט»), ולכן שתי המחרוזות נושאות
+                            את אותם טוקני טיפוגרפיה בדיוק ויש על כך טענת
+                            קבוצה-מול-קבוצה.
+
+                            העטיפה היא `sm:contents`: בדסקטופ אין לה תיבה
+                            בכלל, ושני הילדים חוזרים להיות ילדי הבלוק
+                            המתכווץ (`sm:block sm:min-w-0 sm:truncate`)
+                            בדיוק כמו היום. תיבה נוספת בתוך אותו בלוק היא
+                            התקלה של 056 — השם ירד שם ל-0px ב-768.
+
+                            ⚠️ `shrink-0` על המספר ו-`min-w-0` על השם הם
+                            דרישת עדיפות-התכווצות ולא קישוט: «השם רשאי
+                            להיחתך או להישבר — המספר תמיד נראה במלואו».
+                            **סדר בעץ אינו מספיק** — ב-056 פריט nowrap סירב
+                            להתכווץ וכל ההתכווצות נפלה על השם דווקא משום
+                            שהוא היה הראשון. */}
+                        <div className="col-start-1 row-start-1 flex min-w-0 items-baseline gap-1.5 sm:contents">
+                          <span className="shrink-0 font-bold text-base text-gray-900 sm:hidden">#{order.orderNumber}</span>
+                          <span className="min-w-0 font-bold text-base text-gray-900 break-words">{customerName}</span>
+                        </div>
                         {/* שורת המטא של הדסקטופ. במובייל היא חבויה והמטא מרונדר
                             שוב ליד פקד הסטטוס (שורה 2), כי שני הצדדים באים
                             מתת-עצים שונים ואי אפשר לצרף אותם לתיבה אחת בלי
@@ -863,46 +884,46 @@ export default function AdminOrdersPage() {
                           </button>
                         )}
                       </div>
-                      {/* שורה 2 במובייל: המטא ואחריו פקד הסטטוס, באותה תיבה.
-                          בדסקטופ העטיפה היא sm:contents והמטא שבתוכה `sm:hidden`,
-                          ולכן היא אינה מוסיפה לאשכול אף פריט — פריט עם
-                          display:none אינו יוצר גם gap. */}
+                      {/* שורה 2 במובייל: תאריך ושעה ואחריהם גלולת הסטטוס,
+                          באותה תיבה. בדסקטופ העטיפה היא sm:contents והמטא
+                          שבתוכה `sm:hidden`, ולכן היא אינה מוסיפה לאשכול אף
+                          פריט — פריט עם display:none אינו יוצר גם gap.
+
+                          מספר ההזמנה עזב את השורה הזאת לשורה 1 (TICKET-061),
+                          ואיתו שני המפרידים: זה שלפניו, וזה שאחרי השעה —
+                          הוא חיבר שני רצפי טקסט, ולפני גלולה עם מסגרת ורקע
+                          הוא נקודה תלויה באוויר. */}
                       <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-1 sm:contents">
-                        <span className="text-xs text-gray-600 whitespace-nowrap sm:hidden">
-                          <span>#{order.orderNumber}</span>{' · '}{date} {time}{' · '}
-                        </span>
+                        <span className="text-xs text-gray-600 whitespace-nowrap sm:hidden">{date} {time}</span>
                         {/* ⚠️ העטיפה הזאת היא מה שמונע מהכרטיס להיפתח כששינו
                             סטטוס — הדרישה המפורשת של הטיקט. היא עובדת מאז
                             a6d0dc3, ולכן קל להסיר אותה «כי היא מיותרת»: מוטנט
                             שהסיר אותה הפיל את הטענה עליה (TICKET-060), כלומר
                             יש לה גלאי. אין להסיר. */}
-                        <div className="relative -my-3.5 sm:my-0" onClick={(e) => e.stopPropagation()}>
-                          {/* מובייל: התווית הנראית — טקסט צבעוני מודגש עם ▾,
-                              בגובה 44px, והבורר עצמו פרוס עליה שקוף. זה פקד
-                              אחד ולא שניים: התווית היא aria-hidden ואין לה
-                              handler, והבורר הוא שמקבל את הלחיצה.
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
+                          {/* הגלולה חזרה (TICKET-061, בלשון המשתמש «שים את
+                              הסטטוס בתוך אמבטיה כמו מקודם … תחזיר את
+                              האמבטיה»): הבורר **עצמו** הוא מה שנראה, עם רקע
+                              `color` של הסטטוס, פינה, מסגרת ו-ChevronDown
+                              בתוכו — בשני הרוחבים, כפי שהיה עד 060.
 
-                              למה בכלל: ל-select יש רוחב של האפשרות הארוכה
-                              ביותר («ממתין לתשלום»), ולכן בורר גלוי היה משאיר
-                              ~40px ריקים בין «שולם» ל-▾ בכל סטטוס קצר.
-
-                              ▾ הוא תו ולא אייקון בכוונה — אייקון כאן היה נספר
-                              כ-chevron של הכרטיס בשני קבצי הבדיקות, שמאתרים
-                              אותו כ«svg שאינו שכן של select».
-
-                              `!bg-transparent` מנטרל את הרקע החיוור של `color`
-                              במובייל בלבד; `color` עצמו לא נגע, כי הוא מה
-                              שהדסקטופ מציג. */}
-                          <span
-                            data-testid="order-status-text"
-                            aria-hidden="true"
-                            className={`pointer-events-none flex h-11 items-center gap-0.5 whitespace-nowrap text-xs font-bold sm:hidden !bg-transparent ${statusLabels[order.status]?.color ?? 'text-gray-700'}`}
-                          >
-                            {statusLabels[order.status]?.label ?? order.status}
-                            <span className="text-[10px] leading-none">▾</span>
-                          </span>
+                              ⚠️ ואין כאן `-my-3.5`, בכוונה. ב-060 תיבת
+                              ההקשה הייתה שקופה (בורר ב-opacity-0 פרוס על
+                              תווית טקסט), ולכן גלישה של 14px לכל צד לא
+                              נראתה והשוליים השליליים קיצצו רק את תרומתה
+                              לשורה. הגלולה **צבועה**, ולכן אותה גלישה הייתה
+                              נראית: נמדד על הבסיס 46e1869 באותו סקריפט
+                              (boxes/m061) שהתיבה הגולשת חופפת את כפתורי
+                              הפעולה ב-8px ואת דיו השם ב-5px — ב-390, ב-360
+                              וב-320 — וההקשות עליהם ניצלו רק בזכות ה-`z-10`
+                              על אשכול הפעולות. אחרי המעבר: אפס חפיפות
+                              ב-360 וב-390. לכן הגלולה תופסת את מקומה בשורה,
+                              והמחיר הוא גובה הכרטיס (130→158) — כפי ששולם
+                              לפני 060. אין להחזיר את `-my-3.5` «כדי לכווץ
+                              את הכרטיס»; יש על כך טענה ב-
+                              order-card-mobile-stripe.test.tsx. */}
                           <select
-                            className={`appearance-none absolute inset-0 w-full opacity-0 rounded-lg pl-7 pr-3 py-1.5 h-11 text-xs font-semibold whitespace-nowrap cursor-pointer border border-gray-200 shadow-sm outline-none focus:ring-2 focus:ring-yellow-400 focus:border-yellow-400 sm:static sm:inset-auto sm:w-auto sm:opacity-100 sm:h-auto ${statusLabels[order.status]?.color ?? 'bg-gray-100 text-gray-700'}`}
+                            className={`appearance-none rounded-lg pl-7 pr-3 py-1.5 h-11 sm:h-auto text-xs font-semibold whitespace-nowrap cursor-pointer border border-gray-200 shadow-sm outline-none focus:ring-2 focus:ring-yellow-400 focus:border-yellow-400 ${statusLabels[order.status]?.color ?? 'bg-gray-100 text-gray-700'}`}
                             value={order.status}
                             onChange={(e) => handleStatusChange(order.id, e.target.value)}
                           >
@@ -910,7 +931,7 @@ export default function AdminOrdersPage() {
                               <option key={val} value={val} disabled={val === 'pending_payment'}>{label}</option>
                             ))}
                           </select>
-                          <ChevronDown className="pointer-events-none hidden absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500 sm:block" />
+                          <ChevronDown className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-500" />
                         </div>
                       </div>
                       {/* שורה 1 בטור השני: הסכום. נעוץ לקצה (justify-self-end)
