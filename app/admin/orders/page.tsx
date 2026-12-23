@@ -729,10 +729,14 @@ export default function AdminOrdersPage() {
                       </div>
                     </div>
                     <div className="contents sm:flex sm:items-center sm:gap-2 sm:shrink-0">
-                      {/* שורת הפעולות: במובייל שורה עוטפת משלה (col-span-2), ולכן
-                          כפתור עתידי יעטוף למטה ולא יחפוף; בדסקטופ היא נמסה
-                          לאשכול של היום. */}
-                      <div className="col-span-2 flex flex-wrap items-center gap-2 sm:contents">
+                      {/* שורת הפעולות: במובייל שורה משלה (col-span-2). הכפתורים
+                          יושבים בעטיפה פנימית עוטפת, ולכן כפתור עתידי יורד
+                          שורה ולא חופף — וה-chevron, שהוא אח של העטיפה ולא
+                          חלק ממנה, נשאר נעוץ בסוף השורה גם כשהם עוטפים (§1).
+                          בדסקטופ שתי העטיפות הן contents ונמסות לאשכול של
+                          היום, ולכן שום דבר כאן אינו נוגע בדסקטופ. */}
+                      <div className="col-span-2 flex items-center justify-between gap-2 sm:contents">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:contents">
                         {/* הכפתור נלחץ בטלפון ליד הרכב, לרוב בשמש ישירה — האייקון כהה (slate-900 על התכלת
                             של וויז, ניגודיות ~9.5:1) בכוונה לקריאות. לא להחליף ללבן "בשביל המיתוג". */}
                         {waze && (
@@ -797,7 +801,8 @@ export default function AdminOrdersPage() {
                             <span className="text-xs font-bold whitespace-nowrap">ערוך</span>
                           </button>
                         )}
-                        <div className="p-1 sm:order-last">
+                        </div>
+                        <div className="p-1 shrink-0 sm:order-last">
                           {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400" /> : <ChevronDown className="w-5 h-5 text-gray-400" />}
                         </div>
                       </div>
