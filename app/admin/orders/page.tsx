@@ -753,8 +753,11 @@ export default function AdminOrdersPage() {
                           של a6d0dc3. ה-font-size יושב עליו בגלל ה-strut של תיבת
                           השורה — בלעדיו נמדדו בדפדפן 24px גם כששני הילדים 14px,
                           כלומר שורה גבוהה ב-4px, כרטיס גבוה ב-2px, ומחיקה «…»
-                          בגודל ובצבע של טקסט אחר. */}
-                      <div className="contents sm:mt-0.5 sm:block sm:min-w-0 sm:truncate sm:text-sm">
+                          בגודל ובצבע של טקסט אחר. גם `sm:text-gray-600` כאן הוא
+                          של הבלוק ולא כפילות: ה-«…» מצויר ע"י האלמנט שנושא את
+                          `text-overflow`, ולכן הוא נצבע בצבעו של הבלוק — לא
+                          בצבעו של הילד שאת הטקסט שלו הוא חותך. */}
+                      <div className="contents sm:mt-0.5 sm:block sm:min-w-0 sm:truncate sm:text-sm sm:text-gray-600">
                         {/* תא שורה 1 במובייל: «#<מספר> <שם הלקוח>» — בקשת
                             המשתמש («תעלה את המספר הזמנה לשורה של השם של
                             המזמין ובאותו הפונט»), ולכן שתי המחרוזות נושאות
