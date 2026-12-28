@@ -183,10 +183,14 @@ export default function DealsManager({ measure = measureImageSize }: { measure?:
    * marked «בהירו», plus the edited deal itself — so it is counted exactly once
    * whether it is new, already in the hero, or being ticked into it right now
    * (N grows the moment the box is ticked, before any save). An inactive or
-   * expired deal is not a slide and is not a slot.
+   * expired deal is not a slide and is not a slot — and that holds for the
+   * edited deal too, judged by what the FORM says right now and not by what
+   * is stored, so unticking «פעיל» takes its slot away before any save.
+   * An empty end date means «no expiry», which isDealLive already reads as live.
    */
   const heroSlots = heroSlotCount(
-    deals.filter((d) => d.id !== form?.id && d.hero?.enabled && isDealLive(d)).length + 1
+    deals.filter((d) => d.id !== form?.id && d.hero?.enabled && isDealLive(d)).length +
+      (form && isDealLive({ isActive: form.isActive, endsAt: form.endsAt }) ? 1 : 0)
   )
 
   /**
