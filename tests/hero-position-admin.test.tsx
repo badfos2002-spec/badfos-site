@@ -131,6 +131,57 @@ describe('the list offers exactly the slots that exist', () => {
     expect(optionValues()).toEqual(['1', '2', '3', '4', '5', '6', '7'])
   })
 
+  // TICKET-066 follow-up (Eitan's finding 2): §C says an inactive or expired deal
+  // is not a slot. That rule was enforced on the OTHER deals and not on the edited
+  // one, whose `+ 1` was unconditional — so the list offered a slot that does not
+  // exist in the hero. The edited deal counts only when its OWN form state would
+  // make it live.
+  it('the edited deal is not a slot while «פעיל» is unticked', async () => {
+    listed = [heroDeal('a'), plainDeal('b')]
+    await openNew()
+    expect(optionValues()).toEqual(['1', '2', '3', '4', '5', '6', '7'])
+    fireEvent.click(screen.getByLabelText('פעיל'))
+    // five photos + the one other live hero deal; the edited deal is not in the hero
+    expect(optionValues()).toEqual(['1', '2', '3', '4', '5', '6'])
+  })
+
+  it('re-ticking «פעיל» brings its slot back', async () => {
+    listed = []
+    await openNew()
+    fireEvent.click(screen.getByLabelText('פעיל'))
+    const off = optionValues()
+    fireEvent.click(screen.getByLabelText('פעיל'))
+    // paired on purpose: a rule that always answers «not live» would pass the first
+    // half alone, and that is not a detector
+    expect([off, optionValues()]).toEqual([
+      ['1', '2', '3', '4', '5'],
+      ['1', '2', '3', '4', '5', '6'],
+    ])
+  })
+
+  it('an end date already past takes its slot away, an empty one does not', async () => {
+    listed = []
+    await openNew()
+    fireEvent.change(screen.getByLabelText(/תאריך סיום/), { target: { value: '2020-01-01' } })
+    const expired = optionValues()
+    fireEvent.change(screen.getByLabelText(/תאריך סיום/), { target: { value: '' } })
+    // empty means «no expiry», not «expired» — the pair proves both directions
+    expect([expired, optionValues()]).toEqual([
+      ['1', '2', '3', '4', '5'],
+      ['1', '2', '3', '4', '5', '6'],
+    ])
+  })
+
+  it('editing a stored deal that is itself inactive does not give it a slot', async () => {
+    listed = [
+      heroDeal('a'),
+      base({ id: 'off', slug: 'off', title: 'מבצע כבוי', isActive: false, hero: { enabled: true } }),
+    ]
+    await openEdit('מבצע כבוי')
+    // the live hero deal «a» is the only slot beyond the photos
+    expect(optionValues()).toEqual(['1', '2', '3', '4', '5', '6'])
+  })
+
   it('the select is only there while «בהירו» is ticked', async () => {
     listed = []
     await openNew()
