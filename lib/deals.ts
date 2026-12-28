@@ -144,7 +144,7 @@ export function isAllowedDealImage(url: string): boolean {
 export const COUPON_RE = /^[A-Z0-9-]{1,30}$/
 
 export type DealInput = Omit<Deal, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
-export type DealErrors = Partial<Record<'title' | 'shortText' | 'priceText' | 'slug' | 'endsAt' | 'imageSquare' | 'imageMobile' | 'imageDesktop' | 'order' | 'orderLabel' | 'couponCode' | 'sortOrder' | 'heroTitle' | 'heroText' | 'heroCta', string>>
+export type DealErrors = Partial<Record<'title' | 'shortText' | 'priceText' | 'slug' | 'endsAt' | 'imageSquare' | 'imageMobile' | 'imageDesktop' | 'order' | 'orderLabel' | 'couponCode' | 'sortOrder' | 'heroTitle' | 'heroText' | 'heroCta' | 'heroPosition', string>>
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
@@ -196,7 +196,22 @@ export function validateDealInput(raw: unknown): { ok: true; value: DealInput } 
     if (hTitle.length > DEAL_LIMITS.heroTitle) errors.heroTitle = `כותרת בהירו עד ${DEAL_LIMITS.heroTitle} תווים`
     if (hText.length > DEAL_LIMITS.heroText) errors.heroText = `טקסט בהירו עד ${DEAL_LIMITS.heroText} תווים`
     if (hCta.length > DEAL_LIMITS.heroCta) errors.heroCta = `טקסט כפתור ההירו עד ${DEAL_LIMITS.heroCta} תווים`
-    hero = { enabled: hr.enabled === true, ...(hTitle ? { title: hTitle } : {}), ...(hText ? { text: hText } : {}), ...(hCta ? { ctaLabel: hCta } : {}) }
+    // TICKET-066: the slide the deal asks for. Absent is a value — «the first
+    // one» — so it is omitted rather than written as undefined (the Admin SDK
+    // rejects undefined, and a stored `position: undefined` is not the same
+    // document as one without the key). N is NOT checked here: it depends on
+    // which deals are live right now, so clamping belongs to the admin list and
+    // to rendering, never to the stored value.
+    const raw = hr.position
+    const hPos = typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 ? raw : undefined
+    if (raw !== undefined && hPos === undefined) errors.heroPosition = 'מיקום בהירו חייב להיות מספר שלם מ-1 ומעלה'
+    hero = {
+      enabled: hr.enabled === true,
+      ...(hTitle ? { title: hTitle } : {}),
+      ...(hText ? { text: hText } : {}),
+      ...(hCta ? { ctaLabel: hCta } : {}),
+      ...(hPos ? { position: hPos } : {}),
+    }
   }
 
   if (Object.keys(errors).length > 0) return { ok: false, errors }
@@ -226,6 +241,12 @@ export function toDeal(id: string, data: Record<string, unknown>): Deal {
   const o = data.order && typeof data.order === 'object' ? (data.order as Record<string, unknown>) : null
   const href = o ? s(o.href) : undefined
   const hr = data.hero && typeof data.hero === 'object' ? (data.hero as Record<string, unknown>) : null
+  // THE data boundary for `hero.position` (TICKET-066): a Firestore document can
+  // be hand-edited, so anything that is not an integer ≥ 1 is dropped here and
+  // the deal falls back to «first». Because this holds, the slot rule in
+  // lib/hero-slides.ts states a precondition instead of defending itself.
+  const pos = hr?.position
+  const heroPosition = typeof pos === 'number' && Number.isInteger(pos) && pos >= 1 ? pos : undefined
   return {
     id,
     slug: s(data.slug) ?? id,
@@ -242,7 +263,7 @@ export function toDeal(id: string, data: Record<string, unknown>): Deal {
       ? { order: { href, ...(s(o.label) ? { label: s(o.label) } : {}), ...(s(o.couponCode) ? { couponCode: s(o.couponCode) } : {}) } }
       : {}),
     ...(hr
-      ? { hero: { enabled: hr.enabled === true, ...(s(hr.title) ? { title: s(hr.title) } : {}), ...(s(hr.text) ? { text: s(hr.text) } : {}), ...(s(hr.ctaLabel) ? { ctaLabel: s(hr.ctaLabel) } : {}) } }
+      ? { hero: { enabled: hr.enabled === true, ...(s(hr.title) ? { title: s(hr.title) } : {}), ...(s(hr.text) ? { text: s(hr.text) } : {}), ...(s(hr.ctaLabel) ? { ctaLabel: s(hr.ctaLabel) } : {}), ...(heroPosition ? { position: heroPosition } : {}) } }
       : {}),
     createdAt: s(data.createdAt) ?? '',
     updatedAt: s(data.updatedAt) ?? '',

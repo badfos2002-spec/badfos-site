@@ -452,7 +452,10 @@ export interface Deal {
   isActive: boolean
   sortOrder: number
   order?: { href: string; label?: string; couponCode?: string }  // optional «להזמנה» button
-  hero?: { enabled: boolean; title?: string; text?: string; ctaLabel?: string }  // home hero (only one deal at a time)
+  // home hero. `position` is the 1-based slide it asks for (TICKET-066);
+  // absent = the first one, which is what every deal did before the field
+  // existed. Past the number of slides it shows last.
+  hero?: { enabled: boolean; title?: string; text?: string; ctaLabel?: string; position?: number }
   createdAt: string; updatedAt: string
 }
 
