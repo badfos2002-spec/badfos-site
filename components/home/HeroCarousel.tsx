@@ -5,6 +5,13 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { Tag } from 'lucide-react'
 import { dealImageAttrs } from '@/lib/deal-image-props'
+import { HERO_PRODUCT_SLIDES, arrangeHeroSlots, type HeroSlide } from '@/lib/hero-slides'
+
+// The slides and the slot rule live in lib/hero-slides.ts (TICKET-066) so the
+// deals admin can derive N from the same array without importing this
+// `'use client'` component. Re-exported here because that is where the hero and
+// the tests have always imported the type from.
+export type { HeroSlide }
 
 /**
  * The slide box, for the optimizer: on phones the viewport minus the hero
@@ -15,35 +22,16 @@ import { dealImageAttrs } from '@/lib/deal-image-props'
  */
 export const SLIDE_SIZES = '(max-width: 768px) calc(100vw - 56px), 550px'
 
-export interface HeroSlide {
-  id: string
-  /** Missing (a hero deal with no graphic at all) → the deal placeholder box. */
-  image?: string
-  alt: string
-  link?: string
-  /** How long this slide stays before the crossfade starts. */
-  dwellMs: number
-}
-
-const PRODUCT_ALT = 'בדפוס - הדפסת חולצות בעיצוב אישי'
-const PRODUCT_DWELL_MS = 5000
-
-const PRODUCT_SLIDES: HeroSlide[] = [
-  { id: '1', image: '/assets/17c316b38_a3e2972a-35b1-4c08-a15d-c61ebe4f68712.webp', alt: PRODUCT_ALT, dwellMs: PRODUCT_DWELL_MS },
-  { id: '2', image: '/assets/64ab08d41_IMG_3252.webp', alt: PRODUCT_ALT, dwellMs: PRODUCT_DWELL_MS },
-  { id: '3', image: '/assets/a189e74e3_IMG_0490.webp', alt: PRODUCT_ALT, dwellMs: PRODUCT_DWELL_MS },
-  { id: '4', image: '/assets/c4660170b_IMG_6179.webp', alt: PRODUCT_ALT, dwellMs: PRODUCT_DWELL_MS },
-  { id: '5', image: '/assets/fdd643e9f_D747B5AC-1217-4D1F-A7B1-61C6EDE52659.webp', alt: PRODUCT_ALT, dwellMs: PRODUCT_DWELL_MS },
-]
-
 type Props = {
-  /** TICKET-029: every deal marked «בהירו» joins the rotation first —
-      consecutively, in the admin's sort order, each with its own dwell
-      (8000 ms) and its own alt/link/image — and the 5 product photos follow.
+  /** TICKET-029: every deal marked «בהירו» joins the rotation, in the admin's
+      sort order, each with its own dwell (8000 ms) and its own alt/link/image,
+      and the 5 product photos fill the rest.
       Their Storage graphics go through the image optimizer like `DealPicture`
       (TICKET-037) on their own `<img>` rather than the `next/image` component;
-      only index 0 is the eager fetchPriority="high" LCP candidate. Empty or
-      missing → today's 5-photo hero, unchanged. */
+      only slide 0 is the eager fetchPriority="high" LCP candidate, whatever
+      sits there. Empty or missing → today's 5-photo hero, unchanged.
+      TICKET-066: each one may ask for a slot through `position` (absent = the
+      first), so these are no longer necessarily the opening slides. */
   leadSlides?: HeroSlide[]
   /** Fires with the new index when the active slide starts changing, so the
       hero copy can crossfade together with the image. */
@@ -55,7 +43,15 @@ export default function HeroCarousel({ leadSlides, onChange }: Props = {}) {
   const [next, setNext] = useState<number | null>(null)
   const [fading, setFading] = useState(false)
 
-  const slides = leadSlides?.length ? [...leadSlides, ...PRODUCT_SLIDES] : PRODUCT_SLIDES
+  // TICKET-066: who sits in each slot — the deal that claimed it, or the next
+  // product photo in its own order. With no deal (or none asking for a slot)
+  // this is today's array, slide for slide.
+  const lead = leadSlides ?? []
+  let photo = 0
+  const filled = arrangeHeroSlots(lead.map((s) => s.position)).map((deal) =>
+    deal === null ? { slide: HERO_PRODUCT_SLIDES[photo++], isDeal: false } : { slide: lead[deal], isDeal: true }
+  )
+  const slides = filled.map((f) => f.slide)
 
   // onChange lives in a ref so the auto-advance clock below restarts only when
   // the slide really changes — never because the parent re-rendered with a
@@ -88,8 +84,11 @@ export default function HeroCarousel({ leadSlides, onChange }: Props = {}) {
 
   const slide = slides[current]
   const nextSlide = next !== null ? slides[next] : null
-  /** Only the lead slides are remote deal graphics; the products stay on next/image. */
-  const isLead = (i: number) => i < (leadSlides?.length ?? 0)
+  /** Only a deal slide is a remote deal graphic; the products stay on
+      next/image. A PROPERTY of the slot, never the index range
+      `i < leadSlides.length` — that range stops being true the moment a deal
+      asks for a later slot (TICKET-066 §D). */
+  const isLead = (i: number) => filled[i].isDeal
 
   return (
     <div

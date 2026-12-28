@@ -18,12 +18,14 @@ import {
   formatDealDate,
   imageShapeWarning,
   isDealExpired,
+  isDealLive,
   slugify,
   uniqueSlug,
   validateDealInput,
   type DealErrors,
   type DealImageVariant,
 } from '@/lib/deals'
+import { HERO_PRODUCT_SLIDES, heroListPosition, heroSlotCount } from '@/lib/hero-slides'
 import type { Deal } from '@/lib/types'
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -69,12 +71,15 @@ type Form = {
   heroTitle: string
   heroText: string
   heroCta: string
+  /** The stored slot, or 1 when the deal has none — «absent» and 1 are the same
+      slide, so the list always shows a real choice and never an empty one. */
+  heroPosition: number
 }
 
 const emptyForm = (sortOrder: number): Form => ({
   title: '', slug: '', shortText: '', priceText: '', endsAt: '', isActive: true, sortOrder,
   imageSquare: '', imageMobile: '', imageDesktop: '', orderOn: false, orderHref: ORDER_TARGETS[0].href, orderLabel: '', couponCode: '',
-  heroOn: true, heroTitle: '', heroText: '', heroCta: '',
+  heroOn: true, heroTitle: '', heroText: '', heroCta: '', heroPosition: 1,
 })
 
 const formFromDeal = (d: Deal): Form => ({
@@ -82,16 +87,30 @@ const formFromDeal = (d: Deal): Form => ({
   isActive: d.isActive, sortOrder: d.sortOrder, imageSquare: d.imageSquare ?? '', imageMobile: d.imageMobile ?? '', imageDesktop: d.imageDesktop ?? '',
   orderOn: !!d.order, orderHref: d.order?.href ?? ORDER_TARGETS[0].href, orderLabel: d.order?.label ?? '', couponCode: d.order?.couponCode ?? '',
   heroOn: !!d.hero?.enabled, heroTitle: d.hero?.title ?? '', heroText: d.hero?.text ?? '', heroCta: d.hero?.ctaLabel ?? '',
+  // The raw stored slot: N depends on how many deals are live AND on the «בהירו»
+  // tick, which the form can still change, so the clamping happens where the
+  // list is drawn and where the payload is built — not here.
+  heroPosition: d.hero?.position ?? 1,
 })
 
-function payload(f: Form) {
+/**
+ * `slotCount` is N as the open form sees it, so the payload carries exactly the
+ * slot the list is showing — including a stored value that N has since pulled
+ * down («a save that did not touch the list keeps the clamped value»).
+ *
+ * Slot 1 is sent as NO FIELD AT ALL: the arrangement reads an absent position as
+ * the first slide, so 1 and absent are the same slide, and omitting it leaves
+ * today's documents without a diff. This is the rule itself, not a special case.
+ */
+function payload(f: Form, slotCount: number) {
+  const position = heroListPosition(f.heroPosition, slotCount)
   return {
     ...(f.id ? { id: f.id } : {}),
     title: f.title, slug: f.slug, shortText: f.shortText, priceText: f.priceText, endsAt: f.endsAt,
     isActive: f.isActive, sortOrder: f.sortOrder, imageSquare: f.imageSquare, imageMobile: f.imageMobile, imageDesktop: f.imageDesktop,
     ...(f.orderOn ? { order: { href: f.orderHref, label: f.orderLabel, couponCode: f.couponCode } } : {}),
     ...(f.heroOn || f.heroTitle || f.heroText || f.heroCta
-      ? { hero: { enabled: f.heroOn, title: f.heroTitle, text: f.heroText, ctaLabel: f.heroCta } }
+      ? { hero: { enabled: f.heroOn, title: f.heroTitle, text: f.heroText, ctaLabel: f.heroCta, ...(position > 1 ? { position } : {}) } }
       : {}),
   }
 }
@@ -160,6 +179,21 @@ export default function DealsManager({ measure = measureImageSize }: { measure?:
   const otherSlugs = (id?: string) => deals.filter((d) => d.id !== id).map((d) => d.slug)
 
   /**
+   * N for the open form: the fixed product photos, plus every OTHER live deal
+   * marked «בהירו», plus the edited deal itself — so it is counted exactly once
+   * whether it is new, already in the hero, or being ticked into it right now
+   * (N grows the moment the box is ticked, before any save). An inactive or
+   * expired deal is not a slide and is not a slot — and that holds for the
+   * edited deal too, judged by what the FORM says right now and not by what
+   * is stored, so unticking «פעיל» takes its slot away before any save.
+   * An empty end date means «no expiry», which isDealLive already reads as live.
+   */
+  const heroSlots = heroSlotCount(
+    deals.filter((d) => d.id !== form?.id && d.hero?.enabled && isDealLive(d)).length +
+      (form && isDealLive({ isActive: form.isActive, endsAt: form.endsAt }) ? 1 : 0)
+  )
+
+  /**
    * Measure the slot's image and keep the warning for its shape (empty slot → no warning).
    * A measurement is async: a result is dropped once a newer one for that slot started
    * (the file was replaced or the slot was cleared meanwhile).
@@ -218,7 +252,7 @@ export default function DealsManager({ measure = measureImageSize }: { measure?:
 
   const save = async () => {
     if (!form) return
-    const body = payload(form)
+    const body = payload(form, heroSlots)
     const local = validateDealInput(body)
     if (!local.ok) { setErrors(local.errors); return }
     setErrors({})
@@ -434,6 +468,23 @@ export default function DealsManager({ measure = measureImageSize }: { measure?:
               <p className="text-xs text-gray-500">כל מבצע פעיל שמסומן מופיע בקרוסלת ההירו, לפי סדר התצוגה; מבצע לא פעיל או שפג תוקפו לא יוצג.</p>
               {form.heroOn && (
                 <div className="space-y-3">
+                  <div>
+                    <label htmlFor="deal-hero-position" className={label}>מיקום בהירו</label>
+                    <select
+                      id="deal-hero-position"
+                      value={heroListPosition(form.heroPosition, heroSlots)}
+                      onChange={(e) => set('heroPosition', Number(e.target.value))}
+                      className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    >
+                      {Array.from({ length: heroSlots }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>{n}</option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-xs text-gray-500">
+                      הקרוסלה מציגה {heroSlots} שקופיות ({HERO_PRODUCT_SLIDES.length} תמונות קבועות + המבצעים בהירו) — 1 הוא הראשון ו-{heroSlots} האחרון.
+                    </p>
+                    <Err msg={errors.heroPosition} />
+                  </div>
                   <div>
                     <label htmlFor="deal-hero-title" className={label}>כותרת בהירו (לא חובה — ברירת מחדל: כותרת המבצע)</label>
                     <Input id="deal-hero-title" value={form.heroTitle} onChange={(e) => set('heroTitle', e.target.value)} />

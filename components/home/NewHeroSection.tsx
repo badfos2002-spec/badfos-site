@@ -8,6 +8,7 @@ import { useGSAP } from '@gsap/react'
 import { Button } from '@/components/ui/button'
 import { Sparkles, ShieldCheck, Truck, Tag, MessageCircle } from 'lucide-react'
 import HeroCarousel, { type HeroSlide } from './HeroCarousel'
+import { arrangeHeroSlots } from '@/lib/hero-slides'
 import RevealText from '@/components/common/RevealText'
 import { useTilt } from '@/components/common/useTilt'
 import { ProductRiver } from './ProductRiver'
@@ -57,30 +58,44 @@ export default function NewHeroSection({ heroDeals }: { heroDeals?: Deal[] } = {
   const descRef = useRef<HTMLParagraphElement>(null)
   const carouselRef = useRef<HTMLDivElement>(null)
 
-  // TICKET-029: the deals open the carousel consecutively and the copy follows
-  // the active slide — deal k owns it while `slide === k`, the default copy once
-  // the deal slides are past. SSR renders index 0 — the first deal's state — so
-  // there is no hydration mismatch.
+  // TICKET-029: the copy follows the active slide — a deal owns it while its own
+  // slide is showing, and the default copy owns the product photos.
+  // TICKET-066: which slide that is comes from `hero.position`, so the deals are
+  // no longer the slides 0..k-1 and `slide >= dealStates.length` would hand the
+  // deal copy to a product photo. The active state is decided by IDENTITY: the
+  // deal sitting in the current slot, or none.
   const [slide, setSlide] = useState(0)
-  const defaultActive = slide >= dealStates.length
   const leadSlides: HeroSlide[] = dealStates.map(({ deal, copy, path, image }) => ({
     id: `deal-${deal.id}`,
     image,
     alt: copy.title,
     link: path,
     dwellMs: DEAL_DWELL_MS,
+    position: deal.hero?.position,
   }))
+  /** One entry per slot: the deal that claimed it, or null for a product photo.
+      Derived from the very array handed to the carousel, so the two cannot
+      disagree, and computed during RENDER — SSR paints slot 0, and a slot
+      mapping that only existed on the client would be a hydration mismatch. */
+  const slots = arrangeHeroSlots(leadSlides.map((s) => s.position))
+  const dealInSlot = (i: number) => slots[i] ?? null
+  /** The deal whose copy is showing, or null on a product photo. */
+  const activeDeal = dealInSlot(slide)
+  const defaultActive = activeDeal === null
+  /** The state SSR paints, and so the one the mount entrance must animate. */
+  const openingDeal = dealInSlot(0)
 
   // 3D tilt on the carousel card (desktop + non-reduced-motion only; no-op otherwise).
   const tiltRef = useTilt<HTMLDivElement>({ maxTilt: 7, scale: 1.02, perspective: 900 })
 
   // Bold mount entrance. CRITICAL: only badge/subtitle/paragraph + carousel are touched here.
   // The CTA button and rating row are NEVER animated and never start hidden.
-  // With hero deals the three refs land on the FIRST deal's own badge / price /
-  // text and on no other deal's: SSR renders slide 0, so deal 0's state is the
-  // one painted at mount, and the entrance must animate exactly the elements the
-  // visitor sees — never an invisible sizer. The h1s stay out of the array:
-  // RevealText owns the titles.
+  // With hero deals the three refs land on the badge / price / text of the state
+  // SSR paints — the deal sitting in SLOT 0, or the default block when a product
+  // photo opens the hero (TICKET-066). Not `k === 0`: with a deal that asked for
+  // a later slot, the first deal's block is an invisible sizer at mount, and the
+  // entrance must animate exactly what the visitor sees. The h1s stay out of the
+  // array: RevealText owns the titles.
   useGSAP(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
 
@@ -204,11 +219,12 @@ export default function NewHeroSection({ heroDeals }: { heroDeals?: Deal[] } = {
                     after the desktop CTA row, the chips and the rating. */}
                 <div data-testid="hero-copy-above" className={`order-1 md:order-none ${COPY_SLOT}`}>
                   {dealStates.map(({ deal, copy }, k) => (
-                    <CopyState key={deal.id} active={slide === k} className={COPY_BLOCK}>
-                      {/* The three GSAP refs land on deal 0 only — the state SSR
-                          paints at mount. A later deal's block is an invisible
-                          sizer there, and the entrance must never animate one. */}
-                      <div ref={k === 0 ? badgeRef : undefined} data-testid="hero-deal-badge" className="order-1 md:order-none inline-flex items-center gap-2 px-5 py-1.5 bg-[#ffc32e] rounded-full text-[#3b2600] text-sm font-extrabold border border-[#fbbf24] shadow-[0_2px_12px_-4px_rgba(245,158,11,0.4)]">
+                    <CopyState key={deal.id} active={k === activeDeal} className={COPY_BLOCK}>
+                      {/* The three GSAP refs land on the deal in SLOT 0 only —
+                          the state SSR paints at mount. Any other deal's block
+                          is an invisible sizer there, and the entrance must
+                          never animate one. */}
+                      <div ref={k === openingDeal ? badgeRef : undefined} data-testid="hero-deal-badge" className="order-1 md:order-none inline-flex items-center gap-2 px-5 py-1.5 bg-[#ffc32e] rounded-full text-[#3b2600] text-sm font-extrabold border border-[#fbbf24] shadow-[0_2px_12px_-4px_rgba(245,158,11,0.4)]">
                         מבצע
                         <Tag className="w-3.5 h-3.5" />
                       </div>
@@ -221,14 +237,14 @@ export default function NewHeroSection({ heroDeals }: { heroDeals?: Deal[] } = {
                         className="order-2 md:order-none text-[1.9rem] sm:text-[2.1rem] md:text-5xl lg:text-[4rem] font-extrabold text-[#1e293b] leading-[1.1] tracking-tight"
                       />
                       {deal.priceText && (
-                        <h2 ref={k === 0 ? subtitleRef : undefined} className="order-4 md:order-none text-2xl md:text-3xl font-semibold text-[#f59e0b] tracking-wide">
+                        <h2 ref={k === openingDeal ? subtitleRef : undefined} className="order-4 md:order-none text-2xl md:text-3xl font-semibold text-[#f59e0b] tracking-wide">
                           {deal.priceText}
                         </h2>
                       )}
                     </CopyState>
                   ))}
                   <CopyState active={defaultActive} className={COPY_BLOCK}>
-                    {defaultBadge()}
+                    {defaultBadge(openingDeal === null ? badgeRef : undefined)}
                     {defaultTitle1()}
                     {/* In production the wrapper's md:space-y-5 outranks the
                         span's -mt-3 (0,3,0 vs 0,1,0) so the desktop gap is the
@@ -236,26 +252,26 @@ export default function NewHeroSection({ heroDeals }: { heroDeals?: Deal[] } = {
                         so it is cancelled on the element itself — the one place
                         nothing outranks it. */}
                     {defaultTitle2('md:mt-0')}
-                    {defaultSubtitle()}
+                    {defaultSubtitle(openingDeal === null ? subtitleRef : undefined)}
                   </CopyState>
                 </div>
 
                 <div data-testid="hero-copy-below" className={`order-6 md:order-none ${COPY_SLOT}`}>
                   {dealStates.map(({ deal, copy }, k) => (
-                    <CopyState key={deal.id} active={slide === k} className={COPY_BLOCK}>
-                      <p ref={k === 0 ? descRef : undefined} className="order-6 md:order-none text-lg md:text-[22px] text-gray-500 max-w-3xl mx-auto leading-relaxed px-4 md:px-0">
+                    <CopyState key={deal.id} active={k === activeDeal} className={COPY_BLOCK}>
+                      <p ref={k === openingDeal ? descRef : undefined} className="order-6 md:order-none text-lg md:text-[22px] text-gray-500 max-w-3xl mx-auto leading-relaxed px-4 md:px-0">
                         {copy.text}
                       </p>
                     </CopyState>
                   ))}
-                  <CopyState active={defaultActive} className={COPY_BLOCK}>{defaultDesc()}</CopyState>
+                  <CopyState active={defaultActive} className={COPY_BLOCK}>{defaultDesc(openingDeal === null ? descRef : undefined)}</CopyState>
                 </div>
 
                 {/* Desktop CTA — every state in one cell, so the trust chips and
                     the rating row below them never move. */}
                 <div className={`hidden md:grid mt-6 justify-items-center items-center`}>
                   {dealStates.map(({ deal, copy, path, waHref }, k) => (
-                    <CopyState key={deal.id} active={slide === k}>
+                    <CopyState key={deal.id} active={k === activeDeal}>
                       <div className="flex flex-wrap items-center justify-center gap-3">
                         <Link href={path} className="bg-[#fbbf24] hover:bg-[#f59e0b] text-white text-xl font-bold py-3.5 px-12 rounded-full shadow-xl transition-all hover:scale-105 hover:shadow-2xl min-w-[280px] inline-flex items-center justify-center gap-2">
                           {copy.ctaLabel}
@@ -352,7 +368,7 @@ export default function NewHeroSection({ heroDeals }: { heroDeals?: Deal[] } = {
           {hasDeals && (
             <div data-testid="hero-deal-mobile-actions" className="order-5 md:hidden grid w-full px-1">
               {dealStates.map(({ deal, copy, path, waHref }, k) => (
-                <CopyState key={deal.id} active={slide === k}>
+                <CopyState key={deal.id} active={k === activeDeal}>
                   <div className="flex flex-wrap gap-3">
                     <Link href={path} className="inline-flex min-h-[48px] flex-1 basis-0 whitespace-nowrap items-center justify-center rounded-full bg-[#fbbf24] hover:bg-[#f59e0b] px-3 text-center text-base font-bold leading-tight text-white shadow-lg">
                       {copy.ctaLabel}
