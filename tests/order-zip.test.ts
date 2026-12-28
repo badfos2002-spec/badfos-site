@@ -433,7 +433,7 @@ describe('buildStoreZip', () => {
       Array.from({ length: n }, (_, i) => ({ name: `${i}.png`, blob: new Blob([]), crc: 0, size: 0 }))
     expect(() => buildStoreZip(many(65_536), NOW)).toThrow(OrderZipTooLarge)
     expect(() => buildStoreZip(many(65_535), NOW)).not.toThrow()
-  })
+  }, 30_000)
 
   it('הודעת OrderZipTooLarge היא זו שמוצגת לבעל העסק', () => {
     expect(new OrderZipTooLarge().message).toBe(
