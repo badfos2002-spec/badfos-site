@@ -44,12 +44,17 @@ describe('privacy policy — the server-side report to Meta is disclosed', () =>
     expect(document.body.textContent ?? '').toContain('נתוני דפדפן טכניים (user agent)')
   })
 
+  // TICKET-042 dropped the «אך ורק לספקים הבאים» assertion from this
+  // case: the new §4 intro no longer claims the list is exhaustive, because the
+  // page now also names Make, Google, ManyChat, Resend, Replicate, Telegram and
+  // OpenAI, and the claim was unbackable for Google and Meta. The two recipients
+  // this case was written for stay pinned. The removed phrase is now asserted
+  // ABSENT, three cases below.
   it('leaves the existing recipients in place', () => {
     render(<PrivacyPage />)
     const text = document.body.textContent ?? ''
     expect(text).toContain('חברת המשלוחים')
     expect(text).toContain('ספק התשלום (Grow Payment)')
-    expect(text).toContain('אך ורק לספקים הבאים')
   })
 
   // TICKET-041. The user added «ad matching, under Meta own privacy policy» to
@@ -62,24 +67,36 @@ describe('privacy policy — the server-side report to Meta is disclosed', () =>
     )
   })
 
-  // «Keep everything else in section 4 as is» — these two pin the intro and the
-  // closing sentence in the SOURCE, with their delimiters (content: / extra: and
-  // the closing quote), so appending an exception clause inside either string,
-  // or rewording it, fails here. Green before AND after the implementation.
+  // TICKET-042 supersedes the TICKET-041 freeze on these two sentences: the user
+  // listed the old closing promise as an open problem, so both the intro and the
+  // closing are rewritten here. They stay pinned in the SOURCE with their
+  // delimiters, so appending a clause inside either string, or rewording it,
+  // still fails here. The Meta bullet above is untouched, byte for byte.
   const section4 = () => {
     const src = readFileSync(join(__dirname, '..', 'app', 'privacy', 'page.tsx'), 'utf8')
     return src.slice(src.indexOf('4. למי המידע נמסר'), src.indexOf('5. עוגיות'))
   }
 
-  it('keeps the §4 intro sentence word for word', () => {
+  it('keeps the new §4 intro sentence word for word', () => {
     expect(section4()).toContain(
-      'content: \'אנו לא מוכרים ולא משכירים את המידע האישי שלכם לצדדים שלישיים. אנו מעבירים מידע חלקי אך ורק לספקים הבאים, לצורך מתן השירות בלבד:\','
+      'content: \'אנו לא מוכרים ולא משכירים את המידע האישי שלכם לצדדים שלישיים. אנו מעבירים מידע לספקי השירות הבאים, לכל אחד בהיקף הדרוש לתפקידו:\','
     )
   })
 
-  it('keeps the §4 closing sentence word for word', () => {
+  it('keeps the new §4 closing sentence word for word', () => {
     expect(section4()).toContain(
-      'extra: \'ספקים אלו מחויבים לסודיות ואינם רשאים להשתמש במידע למטרות אחרות.\','
+      'extra: \'ספקים אלו מעבדים את המידע כדי לספק לנו את השירות, בכפוף לתנאים ולמדיניות הפרטיות של כל אחד מהם. Google ו-Meta משתמשות במידע שמגיע אליהן גם במסגרת מערכות הפרסום שלהן, בהתאם למדיניות הפרטיות שלהן.\','
     )
+  })
+
+  // The three promises the page can no longer make: an exhaustive recipient
+  // list, "service only", and "may not use it for anything else" — none of
+  // which the business can back for Google and Meta.
+  it('drops the blanket promises from the page', () => {
+    render(<PrivacyPage />)
+    const text = document.body.textContent ?? ''
+    expect(text).not.toContain('אך ורק לספקים הבאים')
+    expect(text).not.toContain('לצורך מתן השירות בלבד')
+    expect(text).not.toContain('אינם רשאים להשתמש במידע למטרות אחרות')
   })
 })
