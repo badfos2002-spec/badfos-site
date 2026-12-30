@@ -137,10 +137,10 @@ export const TSHIRT_COLORS = [
 ] as const
 
 // Colors available per fabric type (undefined = all TSHIRT_COLORS)
-// chocolate is stocked for cotton only — dri-fit lists everything but it.
+// chocolate: cotton + oversized. dri-fit, polo and long-sleeve do not stock it.
 export const FABRIC_COLOR_FILTER: Record<string, string[]> = {
   'dri-fit': ['white', 'black', 'gray', 'red', 'navy', 'beige', 'burgundy', 'olive'],
-  oversized: ['white', 'black', 'beige'],
+  oversized: ['white', 'black', 'beige', 'chocolate'],
   polo: ['white', 'black', 'gray'],
   'long-sleeve': ['white', 'black'],
 }
