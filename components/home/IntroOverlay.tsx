@@ -61,7 +61,12 @@ export default function IntroOverlay() {
     signalIntroDone()
     const el = overlayRef.current
     if (!el) return setShow(false)
-    gsap.killTweensOf('*')
+    // Only the intro's own timeline. `gsap.killTweensOf('*')` stood here and
+    // killed every tween of every element on the page, including the entrance
+    // tweens of Reveal/RevealText still waiting on their ScrollTrigger: their
+    // `gsap.set(opacity: 0)` had already run, so those sections — the contact
+    // form among them — stayed blank for good (TICKET-071).
+    tlRef.current?.kill()
     gsap.to(el, {
       autoAlpha: 0,
       duration: 0.35,
