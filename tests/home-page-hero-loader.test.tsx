@@ -41,15 +41,6 @@ vi.mock('@/components/home/DesignGuideSection', () => ({ default: () => <div dat
 vi.mock('@/components/home/HomePrintsSection', () => ({ default: () => <div data-testid="prints" /> }))
 vi.mock('@/components/home/IntroOverlay', () => ({ default: () => null }))
 vi.mock('@/components/common/SmoothScrollProvider', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
-// Still mocked only because today's page imports them: they are the four statically
-// imported sections §2 retires. Without these the page CRASHES here (MouseImageTrail
-// reaches for window.matchMedia), and a crash is red for any reason at all — it would
-// hide whether the order assertions below actually detect anything. They come out in
-// the commit that deletes the components, once nothing imports them.
-vi.mock('@/components/home/NewWhyChooseSection', () => ({ default: () => null }))
-vi.mock('@/components/home/NewPackagesSection', () => ({ default: () => null }))
-vi.mock('@/components/home/EventLinksSection', () => ({ default: () => null }))
-vi.mock('@/components/home/NewDealsSection', () => ({ default: () => null }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 
 import RootPage, { revalidate } from '@/app/page'

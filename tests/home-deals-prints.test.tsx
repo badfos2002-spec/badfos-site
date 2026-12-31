@@ -18,8 +18,17 @@ import type { Deal } from '@/lib/types'
 // ה-iframe נטען בלחיצה ומוסר בסגירה. **Esc סוגר ומחזיר פוקוס אינו נבדק כאן** —
 // את זה הדפדפן עושה ו-jsdom לא מממש; הראיה לכך היא בפלייווייט.
 
-const getDocument = vi.fn<(collection: string, id: string) => Promise<Record<string, string> | null>>()
-vi.mock('@/lib/db', () => ({ getDocument }))
+// vi.hoisted, not a plain const: HomePrintsSection reaches @/lib/db through a dynamic
+// import, but a component that ever imports it STATICALLY makes the factory below run
+// before a plain const is initialized, and the suite dies with «Cannot access
+// 'getDocument' before initialization» — `Tests no tests`, which proves nothing either
+// way. Measured here while killing the §5 «no Firestore read» claim: with a plain const
+// that claim had no detector at all, because the mutation could not even be collected.
+const h = vi.hoisted(() => ({
+  getDocument: vi.fn<(collection: string, id: string) => Promise<Record<string, string> | null>>(),
+}))
+const getDocument = h.getDocument
+vi.mock('@/lib/db', () => ({ getDocument: h.getDocument }))
 
 import HomeDealsSection from '@/components/home/HomeDealsSection'
 import HomePrintsSection from '@/components/home/HomePrintsSection'
@@ -185,6 +194,34 @@ describe('§5 HomeDealsSection', () => {
     const src = source('HomeDealsSection')
     expect(src).not.toMatch(/from '@?gsap/)
     expect(src).not.toMatch(/\b(duration|delay)-\[/)
+  })
+
+  // ── שתי טענות שעברו לכאן מ-tests/home-deals-section (TICKET-069D §4) ──
+  // הקובץ ההוא בדק את NewDealsSection, שנמחק בהרכבה. רוב טענותיו כבר נעולות כאן
+  // (עד 3, dealPath, מחיר, נפילת תמונה, אזור ריק); שתי אלה לא היו, ולכן הן נוסעות.
+
+  it('כותרת המבצע מרונדרת — ולא רק «הרביעי לא מוצג»', () => {
+    render(<HomeDealsSection deals={[d(1), d(2)]} />)
+    // «עד 3 מבצעים» שולל את מבצע 4; זו הטענה החיובית המשלימה, שרכיב שהפסיק
+    // לרנדר כותרות בכלל היה עובר בלעדיה.
+    expect(screen.getByRole('heading', { name: 'מבצע 1' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'מבצע 2' })).toBeInTheDocument()
+  })
+
+  it('רכיב שרת שניזון מ-prop: אין fetch ואין קריאת Firestore', () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    try {
+      render(<HomeDealsSection deals={[d(1), d(2), d(3)]} />)
+      expect(screen.getAllByTestId('home-deal')).toHaveLength(3)
+      // הטענה המקורית מ-home-deals-section: המבצעים נקראים פעם אחת ב-app/page.tsx,
+      // והאזור עצמו אינו פונה לרשת ואינו קורא את settings/deals. getDocument הוא
+      // ה-mock של @/lib/db שבראש הקובץ — §6 משתמש בו, §5 אסור לו.
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(getDocument).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
