@@ -330,8 +330,11 @@ describe('§6 HomePrintsSection', () => {
     fireEvent.click(videoButton())
     const frame = container.querySelector('iframe')!
     expect(frame.className).not.toContain('aspect-video')
-    expect(frame.className).toContain('80dvh')
-    expect(frame.className).toContain('92vw')
+    // סקירת איתן: `toContain('80dvh')` על המחרוזת כולה שורד הסרה של תקרת הגובה, כי
+    // `80dvh` נשאר בתוך מחלקת הרוחב. הטענה נבדקת על **טוקנים שלמים**, כל אחד בנפרד.
+    const classes = frame.className.split(/\s+/)
+    expect(classes).toContain('h-[min(80dvh,calc(92vw*16/9))]')
+    expect(classes).toContain('w-[calc(min(80dvh,calc(92vw*16/9))*9/16)]')
   })
 
   // הסקיצה סוגרת גם בלחיצה על הרקע (שורות 803–805: `e.target === viewer`).
