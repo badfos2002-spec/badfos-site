@@ -18,8 +18,36 @@ import Image from 'next/image'
 /** ברירת המחדל: מה שמוצג כשאין כתובת ב-settings/homepage, או כשהיא נדחית בשער שלמטה. */
 const DEFAULT_VIDEO_URL =
   'https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8'
-/** תמונת הפתיחה של הסרטון המקורי. כתובת אחרת = סרטון אחר, ואז הפוסטר הזה כבר לא מתאים לו. */
+/** המזהה של ברירת המחדל. הפוסטר המקומי נבחר לפיו ולא לפי שוויון מחרוזות: אותו סרטון
+ *  יכול להגיע מ-settings/homepage בכתובת שאינה זהה בייט-בבייט (פרמטר שהוסר, סדר אחר),
+ *  ואז השוואת מחרוזות הייתה מפילה אותו ל-img.youtube.com — דומיין שאינו ב-remotePatterns
+ *  שב-next.config.js, כלומר פוסטר שבור. */
+const DEFAULT_VIDEO_ID = 'ZBnLtKpF3l8'
+/** תמונת הפתיחה של הסרטון המקורי. מזהה אחר = סרטון אחר, ואז הפוסטר הזה כבר לא מתאים לו. */
 const DEFAULT_POSTER = '/assets/video-poster.webp'
+
+/**
+ * ה-src של ה-iframe נגזר מהכתובת **אחרי** שהיא עברה את השער שבתוך הרכיב, ולכן הגזירה
+ * חלה גם על ברירת המחדל וגם על ערך שמור ב-settings/homepage — תיקון של DEFAULT_VIDEO_URL
+ * לבדו לא היה מספיק, כי הערך השמור הוא כנראה אותה כתובת עם `start=64`.
+ *
+ * `start` מוסר: נמדד בדפדפן על ca92c91 שהסרטון באורך 64.8 שניות ו-`start=64` נותן לנגן
+ * ~0.3 שניות לפני ש-`loop=1` מחזיר אותו לאפס (390: 64.5 → 64.75 → 0.05), ובדסקטופ הוא
+ * נתקע על readyState=0 ב-3/3 ריצות. כלומר הפרמטר לא הראה את השנייה ה-64 לאף אחד גם
+ * כשלא נתקע — הוא רק סיכן את הטעינה.
+ *
+ * `rel=0` נכפה: מאז 2018 הוא **מגביל** את ההמלצות בסוף הסרטון לאותו ערוץ ואינו מבטל
+ * אותן. הכוונה כאן היא שלא יופיעו המלצות מערוצים זרים, לא «בלי המלצות».
+ *
+ * כל שאר הפרמטרים נשמרים כפי שהם — autoplay, mute, loop, playlist וכל מה שייערך באדמין
+ * בעתיד. `set` ולא `append`, כדי ש-`rel=1` שמור יוחלף ולא יצטרף.
+ */
+function toEmbedSrc(url: string) {
+  const u = new URL(url)
+  u.searchParams.delete('start')
+  u.searchParams.set('rel', '0')
+  return u.toString()
+}
 
 const ICON = {
   zoom: 'M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5',
@@ -80,8 +108,9 @@ export default function HomePrintsSection() {
     dialogRef.current?.showModal()
   }
 
-  const videoId = videoUrl.match(/embed\/([^?]+)/)?.[1] || 'ZBnLtKpF3l8'
-  const videoPoster = videoUrl === DEFAULT_VIDEO_URL ? DEFAULT_POSTER : `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`
+  const videoId = videoUrl.match(/embed\/([^?]+)/)?.[1] || DEFAULT_VIDEO_ID
+  const videoPoster = videoId === DEFAULT_VIDEO_ID ? DEFAULT_POSTER : `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`
+  const embedSrc = toEmbedSrc(videoUrl)
 
   return (
     <>
@@ -168,6 +197,13 @@ export default function HomePrintsSection() {
 
       <dialog
         ref={dialogRef}
+        // Lenis גולל את הדף מאחורי המודאל בדסקטופ: הוא אינו מסתמך על גלילה נייטיבית,
+        // ולכן `html{overflow:hidden}` שלמעלה — שכן נדרש ונשאר — אינו עוצר אותו. המאפיין
+        // הזה הוא ממשק של lenis 1.3.23: הוא בודק את composedPath של האירוע עד rootElement
+        // (html) ומדלג כשהוא מוצא אותו. נמדד: בלעדיו גלגלת מעל הרקע ומעל הכיתוב מזיזה
+        // את הדף 600px, איתו 0, ובהסרה חוזר ל-600. **לא לפתור ע"י שינוי SmoothScrollProvider**
+        // — הוא משותף לכל הדף, וזו הייתה התקלה של 069D.
+        data-lenis-prevent
         onClose={() => setView(null)}
         // לחיצה על הרקע סוגרת (סקיצה 803–805). ברקע של מודאל נייטיב ה-target הוא
         // ה-dialog עצמו, ולכן לחיצה בתוך התיבה לא מגיעה לכאן.
@@ -190,7 +226,7 @@ export default function HomePrintsSection() {
 
         {view?.kind === 'video' ? (
           <iframe
-            src={videoUrl}
+            src={embedSrc}
             title="סרטון ההדפסה"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowFullScreen
