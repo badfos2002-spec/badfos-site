@@ -17,31 +17,10 @@ const HOMEPAGE_DEFAULTS: Record<string, string> = {
   hero_desc1: 'במקום אחד - העלה תמונה, בחר עיצוב, וקבל',
   hero_desc2: 'חולצה איכותית עם הדיזיין האישי שלך.',
   hero_ctaText: 'התחילו לעצב',
-  // Why Choose
-  why_title: 'למה לבחור בנו?',
-  why_subtitle: 'הכנסה לחשבון, עיצוב חולצה ותפוקה — כל זה מיידי ויעיל ביותר',
+  // «מהדפוס שלנו» — the key kept its old `why_` name on purpose: it is the address
+  // HomePrintsSection reads, and renaming it here would orphan every document the
+  // owner has already saved.
   why_videoUrl: 'https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8',
-  why_b1_title: 'איכות הדפסה גבוהה',
-  why_b1_desc: 'הדפסת DTF באיכות פרימיום על חולצות ומוצרי טקסטיל',
-  why_b2_title: 'משלוח מהיר',
-  why_b2_desc: 'משלוח עד הבית או איסוף עצמי מהסניף',
-  why_b3_title: 'תשלום מאובטח',
-  why_b3_desc: 'מערכת תשלום מאובטחת ושירות לקוחות 24/7',
-  // How It Works
-  hiw_title: 'איך זה עובד?',
-  hiw_subtitle: 'תהליך פשוט בשלושה שלבים',
-  hiw_s1_title: 'העלה תמונה',
-  hiw_s1_desc: 'העלה את העיצוב שלך או בחר מהגלריה',
-  hiw_s2_title: 'בחר עיצוב',
-  hiw_s2_desc: 'התאם אישית עם צבעים, טקסט וגרפיקה',
-  hiw_s3_title: 'צפה בעיצוב שלך',
-  hiw_s3_desc: 'ראה תצוגה מקדימה בזמן אמת',
-  hiw_ctaText: 'בואו נתחיל!',
-  // Final CTA
-  cta_title: 'מוכן ליצור את החולצה הבאה שלך?',
-  cta_subtitle: 'צרו עיצובים ייחודיים, הזמינו בקלות, וקבלו משלוח מהיר עד הבית',
-  cta_buttonText: '⚡ התחל עכשיו - זה בחינם!',
-  cta_footnote: 'ללא התחייבות • ללא עלות • תמיכה 24/7',
 }
 
 function Field({
@@ -157,60 +136,13 @@ export default function AdminHomepagePage() {
           </div>
         </div>
 
-        {/* ── Why Choose ── */}
+        {/* ── מהדפוס שלנו ── */}
         <div className="bg-white rounded-2xl shadow-lg p-6">
           <h2 className="text-xl font-bold text-gray-900 mb-5 pb-3 border-b flex items-center gap-2">
-            <span className="text-2xl">⭐</span> למה לבחור בנו
+            <span className="text-2xl">🎬</span> מהדפוס שלנו — סרטון
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-            {f('כותרת ראשית', 'why_title')}
-            {f('כתובית', 'why_subtitle')}
-            <div className="md:col-span-2">
-              {f('קישור וידאו YouTube (embed URL)', 'why_videoUrl')}
-            </div>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="p-4 bg-gray-50 rounded-xl space-y-3">
-                <p className="font-semibold text-gray-700">יתרון {i}</p>
-                {f('כותרת', `why_b${i}_title`)}
-                {f('תיאור', `why_b${i}_desc`, true)}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* ── How It Works ── */}
-        <div className="bg-white rounded-2xl shadow-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 mb-5 pb-3 border-b flex items-center gap-2">
-            <span className="text-2xl">⚙️</span> איך זה עובד
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            {f('כותרת ראשית', 'hiw_title')}
-            {f('כתובית', 'hiw_subtitle')}
-            {f('טקסט כפתור CTA', 'hiw_ctaText')}
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="p-4 bg-gray-50 rounded-xl space-y-3">
-                <p className="font-semibold text-gray-700">שלב {i}</p>
-                {f('כותרת', `hiw_s${i}_title`)}
-                {f('תיאור', `hiw_s${i}_desc`, true)}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* ── Final CTA ── */}
-        <div className="bg-white rounded-2xl shadow-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 mb-5 pb-3 border-b flex items-center gap-2">
-            <span className="text-2xl">📣</span> קריאה לפעולה — סוף דף
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {f('כותרת ראשית', 'cta_title')}
-            {f('כתובית', 'cta_subtitle')}
-            {f('טקסט כפתור', 'cta_buttonText')}
-            {f('הערת תחתית', 'cta_footnote')}
+          <div className="grid grid-cols-1 gap-4">
+            {f('קישור וידאו YouTube (embed URL) — מהדפוס שלנו', 'why_videoUrl')}
           </div>
         </div>
 
