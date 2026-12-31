@@ -51,7 +51,10 @@ export default function HomePrintsSection() {
     import('@/lib/db').then(({ getDocument }) => {
       getDocument<Record<string, string>>('settings', 'homepage')
         .then((data) => {
-          if (data?.why_videoUrl) setVideoUrl(data.why_videoUrl)
+          // אותו שער שקיים היום ב-NewWhyChooseSection:187, מועתק כפי שהוא: https של
+          // יוטיוב בלבד. הוא יושב לפני setVideoUrl, ולכן תנאי אחד מגן גם על ה-iframe
+          // וגם על הפוסטר — שנגזר מאותה מחרוזת. אין ולידציה שנייה על הפוסטר.
+          if (data?.why_videoUrl?.startsWith('https://www.youtube.com/')) setVideoUrl(data.why_videoUrl)
         })
         .catch(() => {})
     })
@@ -160,6 +163,11 @@ export default function HomePrintsSection() {
       <dialog
         ref={dialogRef}
         onClose={() => setView(null)}
+        // לחיצה על הרקע סוגרת (סקיצה 803–805). ברקע של מודאל נייטיב ה-target הוא
+        // ה-dialog עצמו, ולכן לחיצה בתוך התיבה לא מגיעה לכאן.
+        onClick={(e) => {
+          if (e.target === dialogRef.current) dialogRef.current.close()
+        }}
         aria-labelledby="prints-caption"
         className="max-h-[94dvh] w-fit max-w-[min(92vw,780px)] rounded-2xl border-0 bg-[#121b2c] p-0 text-white backdrop:bg-[#0a1223d9]"
       >
@@ -180,7 +188,10 @@ export default function HomePrintsSection() {
             title="סרטון ההדפסה"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowFullScreen
-            className="aspect-video w-[min(92vw,780px)]"
+            // הסרטון עומד (הפוסטר 720×1280). המסגרת 9:16 ונכנסת במסך: הגובה עד 80dvh,
+            // והרוחב נגזר ממנו ולא עובר 92vw. אין כאן זיהוי יחס בכוונה — הכתובת נערכת
+            // באדמין, וסרטון רוחבי עתידי יוצג במסגרת עומדת, כמו שקורה היום.
+            className="h-[min(80dvh,calc(92vw*16/9))] w-[calc(min(80dvh,calc(92vw*16/9))*9/16)]"
           />
         ) : (
           view && (

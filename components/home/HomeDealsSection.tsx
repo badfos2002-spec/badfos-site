@@ -65,10 +65,10 @@ export default function HomeDealsSection({ deals: all }: { deals: Deal[] }) {
           className={`[scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
             single
               ? 'min-[800px]:contents'
-              : `-mx-4 flex gap-[14px] overflow-x-auto px-4 pb-[26px] [scroll-padding-inline:16px] [scroll-snap-type:x_proximity] min-[800px]:mx-0 min-[800px]:mt-2 min-[800px]:grid min-[800px]:gap-7 min-[800px]:overflow-visible min-[800px]:p-0 ${
+              : `-mx-4 flex gap-[14px] overflow-x-auto px-4 pb-[26px] [scroll-padding-inline:16px] [scroll-snap-type:x_proximity] min-[800px]:mx-0 min-[800px]:grid min-[800px]:gap-7 min-[800px]:overflow-visible min-[800px]:p-0 ${
                   pair
                     ? 'min-[800px]:col-start-2 min-[800px]:grid-cols-2 min-[800px]:[grid-row:1/span_2]'
-                    : 'min-[800px]:grid-cols-3'
+                    : 'min-[800px]:mt-2 min-[800px]:grid-cols-3'
                 }`
           }`}
         >
@@ -115,7 +115,7 @@ export default function HomeDealsSection({ deals: all }: { deals: Deal[] }) {
                 {deal.priceText && (
                   <span
                     data-testid="home-deal-price"
-                    className="mt-2 inline-block self-center rounded-full bg-white px-3 py-0.5 text-sm font-extrabold text-[#3b2600] min-[800px]:self-start"
+                    className="mt-2 inline-block self-start rounded-full bg-white px-3 py-0.5 text-sm font-extrabold text-[#3b2600]"
                   >
                     {deal.priceText}
                   </span>
