@@ -254,6 +254,21 @@ describe('§6 HomePrintsSection', () => {
   const videoButton = () => screen.getByRole('button', { name: /סרטון ההדפסה/ })
   const poster = () => videoButton().querySelector('img')!
 
+  /** פירוק ה-src לטוקנים ולא חיפוש תת-מחרוזת. `toContain('rel=0')` היה עובר גם על
+   *  `correl=0`, ו-`not.toContain('start')` גם על `autostart` — זה בדיוק הכשל של 069C,
+   *  שם טענה על גובה עברה כי המחרוזת הופיעה במחלקת הרוחב. `getAll` ולא `get`, כדי
+   *  שפרמטר כפול (`rel=1&rel=0`) ייראה כאן ולא יתחבא מאחורי «הראשון מנצח». */
+  function srcParts(el: Element | null) {
+    const u = new URL(el!.getAttribute('src')!)
+    return {
+      origin: u.origin,
+      pathname: u.pathname,
+      params: Object.fromEntries(u.searchParams.entries()),
+      rels: u.searchParams.getAll('rel'),
+      starts: u.searchParams.getAll('start'),
+    }
+  }
+
   async function mount(settings: Record<string, string> | null) {
     getDocument.mockResolvedValue(settings)
     const view = render(<HomePrintsSection />)
@@ -276,9 +291,11 @@ describe('§6 HomePrintsSection', () => {
     fireEvent.click(videoButton())
     const frames = container.querySelectorAll('iframe')
     expect(frames).toHaveLength(1)
-    // ההכרעה שנבדקת כאן: הכתובת מגיעה מההגדרות, לא מהקוד.
-    expect(frames[0]).toHaveAttribute('src', custom)
-    expect(frames[0].getAttribute('src')).not.toBe(DEFAULT_VIDEO)
+    // ההכרעה שנבדקת כאן לא השתנתה — הכתובת מגיעה מההגדרות ולא מהקוד — אבל מאז 069E
+    // ה-src נגזר מהכתובת השמורה ואינו זהה לה, ולכן הטענה נבדקת על המזהה.
+    const fromAdmin = srcParts(frames[0])
+    expect(fromAdmin.pathname).toBe('/embed/AbCdEf12345')
+    expect(fromAdmin.pathname).not.toBe('/embed/ZBnLtKpF3l8')
     expect(showModal).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'סגירה' }))
@@ -304,7 +321,61 @@ describe('§6 HomePrintsSection', () => {
     const { container } = await mount(null)
     expect(poster()).toHaveAttribute('src', DEFAULT_POSTER)
     fireEvent.click(videoButton())
-    expect(container.querySelector('iframe')).toHaveAttribute('src', DEFAULT_VIDEO)
+    // הייתה כאן השוואה ל-DEFAULT_VIDEO המלאה; מאז 069E ה-src נגזר, והטענה «ברירת המחדל
+    // היא שמגיעה ל-iframe» נבדקת על המזהה. הגזירה עצמה נבדקת בבדיקה הייעודית שמתחתיה.
+    expect(srcParts(container.querySelector('iframe')).pathname).toBe('/embed/ZBnLtKpF3l8')
+  })
+
+  it('ברירת המחדל: start מוסר, rel=0 נוסף פעם אחת, ושאר הפרמטרים נשמרים', async () => {
+    const { container } = await mount(null)
+    fireEvent.click(videoButton())
+    const s = srcParts(container.querySelector('iframe'))
+    expect(s.origin).toBe('https://www.youtube.com')
+    expect(s.pathname).toBe('/embed/ZBnLtKpF3l8')
+    // `start=64` על סרטון באורך 64.8 שניות: נמדד בדפדפן על ca92c91 שהנגן מקבל ~0.3 שניות
+    // ואז `loop=1` מחזיר אותו ל-0 (390: 64.5 → 64.75 → 0.05), ובדסקטופ נתקע על
+    // readyState=0 ב-3/3 ריצות. כלומר הפרמטר לא השיג את מטרתו גם כשלא נתקע.
+    expect(s.starts).toEqual([])
+    expect(s.rels).toEqual(['0'])
+    expect(s.params).toEqual({ autoplay: '1', mute: '1', loop: '1', playlist: 'ZBnLtKpF3l8', rel: '0' })
+  })
+
+  it('מזהה זהה לברירת המחדל אך מחרוזת שונה ⇒ הפוסטר המקומי, לא img.youtube.com', async () => {
+    // הפיקסצ'ר שמבחין בין «שוויון מחרוזות» ל«שוויון מזהה»: אותו סרטון בדיוק, כתובת שאינה
+    // זהה בייט-בבייט. תחת השוואת מחרוזות זה נופל ל-img.youtube.com — דומיין שאינו
+    // ב-remotePatterns, כלומר פוסטר שבור. כתובת זהה-בייט עוברת גם בלי התיקון ולכן אינה ראיה.
+    await mount({ why_videoUrl: 'https://www.youtube.com/embed/ZBnLtKpF3l8?autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8' })
+    await waitFor(() => expect(poster()).toHaveAttribute('src', DEFAULT_POSTER))
+    expect(poster().getAttribute('src')).not.toContain('img.youtube.com')
+  })
+
+  it('סרטון אחר: הפוסטר שלו, start מוסר, rel=0, וכל שאר הפרמטרים נשמרים', async () => {
+    const { container } = await mount({ why_videoUrl: 'https://www.youtube.com/embed/AbCdEf12345?start=5&end=30&autoplay=1' })
+    await waitFor(() =>
+      expect(poster()).toHaveAttribute('src', 'https://img.youtube.com/vi/AbCdEf12345/hqdefault.jpg')
+    )
+    fireEvent.click(videoButton())
+    const s = srcParts(container.querySelector('iframe'))
+    expect(s.pathname).toBe('/embed/AbCdEf12345')
+    expect(s.starts).toEqual([])
+    // `end=30` אינו פרמטר שהרכיב מכיר — הוא כאן כדי לנעול «כל השאר נשמר» ולא רק השלושה המוכרים.
+    expect(s.params).toEqual({ end: '30', autoplay: '1', rel: '0' })
+  })
+
+  it('rel=1 שמור מוחלף ב-rel=0 יחיד ולא מצטרף אליו', async () => {
+    const { container } = await mount({ why_videoUrl: 'https://www.youtube.com/embed/ZBnLtKpF3l8?rel=1&mute=1' })
+    fireEvent.click(videoButton())
+    expect(srcParts(container.querySelector('iframe')).rels).toEqual(['0'])
+  })
+
+  it('ה-dialog נושא data-lenis-prevent', async () => {
+    // מה שנבדק כאן הוא נוכחות המאפיין בלבד. ההתנהגות עצמה אינה ניתנת לבדיקה ב-jsdom:
+    // Lenis לא רץ כאן, ואין top-layer. הראיה להתנהגות נמדדה בפלייווייט על ca92c91 —
+    // גלגלת מעל הרקע ומעל הכיתוב הזיזה את הדף 600px, ועם המאפיין 0, וכשהוסר חזרה ל-600.
+    // (גלגלת מעל ה-iframe עצמו מראה 0 גם בלי המאפיין — אירוע מעל מסגרת חוצת-מקור אינו
+    // מגיע ל-Lenis של ההורה — ולכן אותה עמדה אינה גלאי ולא נספרת כראיה.)
+    const { container } = await mount(null)
+    expect(container.querySelector('dialog')).toHaveAttribute('data-lenis-prevent')
   })
 
   it('לחיצה על תמונה פותחת תצוגה מוגדלת עם אותו כיתוב, ובלי iframe', async () => {
@@ -352,8 +423,12 @@ describe('§6 HomePrintsSection', () => {
       expect(poster()).toHaveAttribute('src', DEFAULT_POSTER)
       fireEvent.click(videoButton())
       const frame = container.querySelector('iframe')!
-      expect(frame).toHaveAttribute('src', DEFAULT_VIDEO)
-      expect(frame.getAttribute('src')).not.toBe(bad)
+      // הטענה לא השתנתה — ערך שנדחה בשער אינו מגיע ל-iframe — רק צורת הבדיקה, כי
+      // מאז 069E ה-src נגזר. חשוב שהנפילה כאן תהיה על הטענה: `new URL` על ברירת המחדל
+      // לעולם לא זורק, ולכן מוטציית «הסרת השער» מגיעה עד ההשוואה.
+      const rejectedSrc = srcParts(frame)
+      expect(rejectedSrc.pathname).toBe('/embed/ZBnLtKpF3l8')
+      expect(rejectedSrc.pathname).not.toBe('/embed/x')
       fireEvent.click(screen.getByRole('button', { name: 'סגירה' }))
     }
   })
