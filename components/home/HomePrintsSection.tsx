@@ -15,7 +15,7 @@ import Image from 'next/image'
  * נקודת השבירה 800px ולא `md`(768) — זו הנקודה בסקיצה.
  */
 
-/** ברירת המחדל של NewWhyChooseSection; הכתובת עצמה נקראת מ-settings/homepage. */
+/** ברירת המחדל: מה שמוצג כשאין כתובת ב-settings/homepage, או כשהיא נדחית בשער שלמטה. */
 const DEFAULT_VIDEO_URL =
   'https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8'
 /** תמונת הפתיחה של הסרטון המקורי. כתובת אחרת = סרטון אחר, ואז הפוסטר הזה כבר לא מתאים לו. */
@@ -51,9 +51,13 @@ export default function HomePrintsSection() {
     import('@/lib/db').then(({ getDocument }) => {
       getDocument<Record<string, string>>('settings', 'homepage')
         .then((data) => {
-          // אותו שער שקיים היום ב-NewWhyChooseSection:187, מועתק כפי שהוא: https של
-          // יוטיוב בלבד. הוא יושב לפני setVideoUrl, ולכן תנאי אחד מגן גם על ה-iframe
-          // וגם על הפוסטר — שנגזר מאותה מחרוזת. אין ולידציה שנייה על הפוסטר.
+          // שער כתובת הסרטון — אל תסירו אותו. מ-settings/homepage מתקבלות אך ורק
+          // כתובות שמתחילות ב-https://www.youtube.com/ ; כל ערך אחר (http://, דומיין
+          // אחר, כתובת ריקה) נדחה והמסגרת נשארת על ברירת המחדל. הערך הזה נערך באדמין
+          // ומגיע ישירות ל-src של ה-iframe, ולכן בלי התנאי הזה ערך שרירותי מ-Firestore
+          // נכנס לדף — הפרה של HTTPS-בלבד שב-CLAUDE.md §1 ו-§4. התנאי יושב לפני
+          // setVideoUrl, ולכן הוא מגן בבת אחת גם על ה-iframe וגם על הפוסטר, שנגזר
+          // מאותה מחרוזת; אין ולידציה שנייה על הפוסטר.
           if (data?.why_videoUrl?.startsWith('https://www.youtube.com/')) setVideoUrl(data.why_videoUrl)
         })
         .catch(() => {})
@@ -142,8 +146,10 @@ export default function HomePrintsSection() {
           aria-label="תצוגה מקדימה של סרטון ההדפסה"
           className={`${PHOTO_BUTTON} bottom-0 left-0 h-[42%] w-[46%] [clip-path:polygon(0_0,100%_0,84.8%_100%,0_100%)] min-[800px]:h-full min-[800px]:w-[33%] min-[800px]:[clip-path:polygon(0_0,100%_0,81.8%_100%,0_100%)]`}
         >
-          {/* תמונה רגילה ולא next/image: הכתובת דינמית, ו-`img.youtube.com` אינו ב-remotePatterns
-              שב-next.config.js — האופטימייזר היה זורק עליה. אותו פתרון כמו NewWhyChooseSection. */}
+          {/* תמונה רגילה ולא next/image, בכוונה: הכתובת דינמית, ו-`img.youtube.com` אינו
+              ב-remotePatterns שב-next.config.js (שם רק firebasestorage.googleapis.com
+              ו-*.googleusercontent.com) — האופטימייזר היה זורק עליה. הוספת דומיין
+              ל-remotePatterns היא החלטה של הבעלים, לא של הרכיב הזה. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={videoPoster}
