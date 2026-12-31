@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, act } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SEO_PAGES } from '@/lib/seo-pages'
-import { expectOptimized } from './helpers/next-image-config'
+
 
 // TICKET-069B — §3 «מה בתכנון?» (client) and §4 «מעצבים לבד בכמה דקות» (server, static).
 //
@@ -155,7 +155,12 @@ describe('§3 «מה בתכנון?» — OccasionPickerSection', () => {
 
     const eager = imgs.filter((i) => i.getAttribute('loading') === 'eager')
     expect(eager).toHaveLength(1)
-    expectOptimized(eager[0], 'src', SCENES[0].img)
+    // Not expectOptimized(): jest-dom rejects a node from a DOMParser document
+    // ("value must be an HTMLElement", its defaultView is null), so the optimizer
+    // route is asserted on the attribute string itself.
+    expect(eager[0].getAttribute('src')).toContain(
+      `/_next/image?url=${encodeURIComponent(SCENES[0].img)}`
+    )
     expect(
       imgs.filter((i) => i.getAttribute('loading') === 'lazy')
     ).toHaveLength(5)
