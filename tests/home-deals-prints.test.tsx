@@ -1,0 +1,264 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
+import { expectOptimized, useProjectImageConfig } from './helpers/next-image-config'
+import { dealPath } from '@/lib/deals'
+import type { Deal } from '@/lib/types'
+
+// TICKET-069C — שני האזורים החדשים של דף הבית: §5 «המבצעים שלנו עכשיו» (הבלוק
+// הצהוב, רכיב שרת שמקבל את המבצעים כ-prop) ו-§6 «מהדפוס שלנו» (פס אלכסוני +
+// <dialog>). הרכיבים האלה עוד לא מחוברים ל-/ — 069D מחליף שם.
+//
+// על ה-<dialog>: jsdom 29.1.1 מביא HTMLDialogElement עם `open` בלבד —
+// showModal ו-close אינם פונקציות (נמדד בעץ הזה). הרכיב משתמש ב-showModal()
+// בכוונה, כי זה מה שנותן בדפדפן top-layer, מלכודת פוקוס ו-Esc בחינם; ויתור
+// עליו לטובת ניהול `open` ביד היה מוריד נגישות בשביל נוחות בדיקה. לכן כאן
+// מוחלפים שני המתודות ב-STUB, והבדיקות מוכיחות אך ורק מה שהמטפל עושה:
+// ה-iframe נטען בלחיצה ומוסר בסגירה. **Esc סוגר ומחזיר פוקוס אינו נבדק כאן** —
+// את זה הדפדפן עושה ו-jsdom לא מממש; הראיה לכך היא בפלייווייט.
+
+const getDocument = vi.fn<[string, string], Promise<Record<string, string> | null>>()
+vi.mock('@/lib/db', () => ({ getDocument }))
+
+import HomeDealsSection from '@/components/home/HomeDealsSection'
+import HomePrintsSection from '@/components/home/HomePrintsSection'
+
+useProjectImageConfig()
+
+// הכתובת שבטיקט, כמחרוזת מפורשת: אם הרכיב ישנה את ברירת המחדל שלו, הבדיקה תיפול.
+const DEFAULT_VIDEO =
+  'https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8'
+const DEFAULT_POSTER = '/assets/video-poster.webp'
+
+function d(i: number, extra: Partial<Deal> = {}): Deal {
+  return {
+    id: `d${i}`,
+    slug: `deal-${i}`,
+    title: `מבצע ${i}`,
+    shortText: `שורה א ${i}`,
+    priceText: `₪${30 + i}`,
+    imageSquare: `/images/deals/${i}-square.jpg`,
+    isActive: true,
+    sortOrder: i,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...extra,
+  }
+}
+
+const ALL_DEALS = /לכל המבצעים/
+
+/** שתי הבדיקות הסטטיות: `duration-[…]`/`delay-[…]` לא מתקמפלים ברפו הזה, ואין GSAP באזורים החדשים. */
+const source = (name: string) => readFileSync(join(__dirname, '..', 'components', 'home', `${name}.tsx`), 'utf8')
+
+afterEach(() => cleanup())
+
+describe('§5 HomeDealsSection', () => {
+  it('בלי מבצע חי האזור כולו לא מרונדר — לא כותרת ולא מסגרת ריקה', () => {
+    const { container } = render(<HomeDealsSection deals={[]} />)
+    expect(container).toBeEmptyDOMElement()
+    expect(screen.queryByText('המבצעים שלנו עכשיו')).not.toBeInTheDocument()
+  })
+
+  it('מבצע אחד: data-count="1", יש «לפרטי המבצע» ואין «לכל המבצעים»', () => {
+    render(<HomeDealsSection deals={[d(1)]} />)
+    expect(screen.getByTestId('home-deals')).toHaveAttribute('data-count', '1')
+    expect(screen.getAllByTestId('home-deal')).toHaveLength(1)
+    expect(screen.getByRole('link', { name: /לפרטי המבצע/ })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: ALL_DEALS })).not.toBeInTheDocument()
+    expect(screen.queryByText('לכל המבצעים')).not.toBeInTheDocument()
+  })
+
+  it('שני מבצעים: «לכל המבצעים» קיים פעם אחת ומצביע ל-/deals, ו-data-count="2"', () => {
+    render(<HomeDealsSection deals={[d(1), d(2)]} />)
+    expect(screen.getByTestId('home-deals')).toHaveAttribute('data-count', '2')
+    const all = screen.getAllByRole('link', { name: ALL_DEALS })
+    expect(all).toHaveLength(1)
+    expect(all[0]).toHaveAttribute('href', '/deals')
+  })
+
+  it('עד 3 מבצעים: הרביעי לא מוצג ו-data-count="3"', () => {
+    render(<HomeDealsSection deals={[d(1), d(2), d(3), d(4)]} />)
+    expect(screen.getAllByTestId('home-deal')).toHaveLength(3)
+    expect(screen.getByTestId('home-deals')).toHaveAttribute('data-count', '3')
+    expect(screen.queryByText('מבצע 4')).not.toBeInTheDocument()
+  })
+
+  it('כל קישור בכרטיס שווה ל-dealPath(slug) — גם לסלאג עברי עם תו שמור', () => {
+    const slug = 'מבצע-חורף&קיץ'
+    render(<HomeDealsSection deals={[d(1, { slug })]} />)
+    const card = screen.getByTestId('home-deal')
+    const links = Array.from(card.querySelectorAll('a'))
+    expect(links.length).toBeGreaterThan(0)
+    // dealPath מקודד; נתיב שנבנה ביד (`/deals/${slug}`) ייתן href אחר ויפיל את זה.
+    links.forEach((a) => expect(a).toHaveAttribute('href', dealPath(slug)))
+    expect(dealPath(slug)).not.toBe(`/deals/${slug}`)
+    links.forEach((a) => expect(a.getAttribute('href')).not.toBe(`/deals/${slug}`))
+  })
+
+  it('shortText שומר שורות: גם בטקסט וגם בעיצוב', () => {
+    const shortText = 'שורה ראשונה\nשורה שנייה\nשורה שלישית'
+    render(<HomeDealsSection deals={[d(1, { shortText })]} />)
+    const p = screen.getByTestId('home-deal-text')
+    // getByText מכווץ רווחים, ולכן ההשוואה היא על textContent הגולמי.
+    expect(p.textContent).toBe(shortText)
+    expect(p.textContent).toContain('\n')
+    expect(p.className).toContain('whitespace-pre-line')
+  })
+
+  it('priceText מוצג כשהוא קיים ואינו מרונדר כשאין', () => {
+    const { rerender } = render(<HomeDealsSection deals={[d(1, { priceText: '₪35 למטר' })]} />)
+    expect(screen.getByTestId('home-deal-price')).toHaveTextContent('₪35 למטר')
+    rerender(<HomeDealsSection deals={[d(1, { priceText: undefined })]} />)
+    expect(screen.queryByTestId('home-deal-price')).not.toBeInTheDocument()
+  })
+
+  it('התמונה ריבועית בכל רוחב ועוברת באופטימייזר', () => {
+    render(<HomeDealsSection deals={[d(1, { imageSquare: '/images/deals/s.jpg', imageDesktop: '/images/deals/wide.jpg' })]} />)
+    const img = screen.getByTestId('home-deal').querySelector('picture img')
+    expectOptimized(img, 'src', '/images/deals/s.jpg')
+    const box = img!.closest('div')!
+    expect(box.className).toContain('aspect-square')
+    expect(box.className).not.toContain('aspect-[16/10]')
+    expect(box.className).not.toContain('aspect-[4/5]')
+  })
+
+  it('לפס המבצעים אין סרגל גלילה בשום רוחב', () => {
+    for (const deals of [[d(1)], [d(1), d(2)], [d(1), d(2), d(3)]]) {
+      cleanup()
+      render(<HomeDealsSection deals={deals} />)
+      const list = screen.getByTestId('home-deals-list')
+      expect(list.className).toContain('[scrollbar-width:none]')
+      expect(list.className).toContain('[&::-webkit-scrollbar]:hidden')
+    }
+  })
+
+  it('בלי GSAP ובלי duration/delay שרירותיים', () => {
+    const src = source('HomeDealsSection')
+    expect(src).not.toMatch(/from '@?gsap/)
+    expect(src).not.toMatch(/\b(duration|delay)-\[/)
+  })
+})
+
+describe('§6 HomePrintsSection', () => {
+  let showModal: ReturnType<typeof vi.fn>
+  let close: ReturnType<typeof vi.fn>
+
+  beforeAll(() => {
+    showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true
+    })
+    close = vi.fn(function (this: HTMLDialogElement) {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    })
+    Object.assign(HTMLDialogElement.prototype, { showModal, close })
+  })
+  afterAll(() => {
+    delete (HTMLDialogElement.prototype as Record<string, unknown>).showModal
+    delete (HTMLDialogElement.prototype as Record<string, unknown>).close
+  })
+
+  beforeEach(() => {
+    getDocument.mockReset()
+    showModal.mockClear()
+    close.mockClear()
+  })
+
+  const videoButton = () => screen.getByRole('button', { name: /סרטון ההדפסה/ })
+  const poster = () => videoButton().querySelector('img')!
+
+  async function mount(settings: Record<string, string> | null) {
+    getDocument.mockResolvedValue(settings)
+    const view = render(<HomePrintsSection />)
+    await waitFor(() => expect(getDocument).toHaveBeenCalled())
+    return view
+  }
+
+  it('קורא את ההגדרות פעם אחת מ-settings/homepage', async () => {
+    await mount({ why_videoUrl: DEFAULT_VIDEO })
+    expect(getDocument).toHaveBeenCalledTimes(1)
+    expect(getDocument).toHaveBeenCalledWith('settings', 'homepage')
+  })
+
+  it('ה-iframe נטען רק בלחיצה, עם הכתובת מהאדמין, ומוסר בסגירה', async () => {
+    const custom = 'https://www.youtube.com/embed/AbCdEf12345?start=5&autoplay=1&mute=1'
+    const { container } = await mount({ why_videoUrl: custom })
+
+    expect(container.querySelectorAll('iframe')).toHaveLength(0)
+
+    fireEvent.click(videoButton())
+    const frames = container.querySelectorAll('iframe')
+    expect(frames).toHaveLength(1)
+    // ההכרעה שנבדקת כאן: הכתובת מגיעה מההגדרות, לא מהקוד.
+    expect(frames[0]).toHaveAttribute('src', custom)
+    expect(frames[0].getAttribute('src')).not.toBe(DEFAULT_VIDEO)
+    expect(showModal).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'סגירה' }))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(container.querySelectorAll('iframe')).toHaveLength(0)
+  })
+
+  it('כתובת שונה מברירת המחדל ⇒ הפוסטר הוא תמונת YouTube של אותו מזהה', async () => {
+    await mount({ why_videoUrl: 'https://www.youtube.com/embed/AbCdEf12345?start=5' })
+    await waitFor(() =>
+      expect(poster()).toHaveAttribute('src', 'https://img.youtube.com/vi/AbCdEf12345/hqdefault.jpg')
+    )
+    expect(poster().getAttribute('src')).not.toContain('video-poster')
+  })
+
+  it('כתובת השווה לברירת המחדל ⇒ הפוסטר הוא video-poster.webp', async () => {
+    await mount({ why_videoUrl: DEFAULT_VIDEO })
+    await waitFor(() => expect(poster()).toHaveAttribute('src', DEFAULT_POSTER))
+    expect(poster().getAttribute('src')).not.toContain('img.youtube.com')
+  })
+
+  it('בלי הגדרות כלל ⇒ ברירת המחדל: הפוסטר המקומי וכתובת ברירת המחדל ב-iframe', async () => {
+    const { container } = await mount(null)
+    expect(poster()).toHaveAttribute('src', DEFAULT_POSTER)
+    fireEvent.click(videoButton())
+    expect(container.querySelector('iframe')).toHaveAttribute('src', DEFAULT_VIDEO)
+  })
+
+  it('לחיצה על תמונה פותחת תצוגה מוגדלת עם אותו כיתוב, ובלי iframe', async () => {
+    const { container } = await mount(null)
+    const photo = screen.getByRole('button', { name: /הדפס כיתוב לבן על גב חולצה שחורה/ })
+    fireEvent.click(photo)
+    const dialog = container.querySelector('dialog')!
+    expect(dialog.open).toBe(true)
+    expect(container.querySelectorAll('iframe')).toHaveLength(0)
+    const big = within(dialog as HTMLElement).getByRole('img')
+    expect(big).toHaveAttribute('alt', 'הדפס כיתוב לבן על גב חולצה שחורה')
+    expect(dialog.querySelector('p')).toHaveTextContent('הדפס כיתוב לבן על גב חולצה שחורה')
+  })
+
+  it('שתי תמונות הפס עוברות באופטימייזר, בלי priority', async () => {
+    await mount(null)
+    const back = screen.getByRole('button', { name: /גב חולצה שחורה/ }).querySelector('img')!
+    const gray = screen.getByRole('button', { name: /חולצה אפורה/ }).querySelector('img')!
+    expectOptimized(back, 'src', '/assets/work-back.webp')
+    expectOptimized(gray, 'src', '/assets/work-greatest.webp')
+    for (const img of [back, gray]) {
+      expect(img).toHaveAttribute('loading', 'lazy')
+      expect(img).not.toHaveAttribute('fetchpriority', 'high')
+      expect(img.getAttribute('sizes')).toBeTruthy()
+    }
+  })
+
+  it('גלילת הדף ננעלת כשהתצוגה פתוחה וחוזרת בסגירה', async () => {
+    await mount(null)
+    expect(document.documentElement.style.overflow).toBe('')
+    fireEvent.click(videoButton())
+    expect(document.documentElement.style.overflow).toBe('hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'סגירה' }))
+    expect(document.documentElement.style.overflow).toBe('')
+  })
+
+  it('בלי GSAP ובלי duration/delay שרירותיים', () => {
+    const src = source('HomePrintsSection')
+    expect(src).not.toMatch(/from '@?gsap/)
+    expect(src).not.toMatch(/\b(duration|delay)-\[/)
+  })
+})
