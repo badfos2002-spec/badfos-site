@@ -215,7 +215,7 @@ export default function LandingPage() {
           <h2 className="text-lg font-bold text-gray-900 mb-4">ראו את איכות ההדפסה שלנו</h2>
           <div className="relative w-full max-w-sm mx-auto aspect-[9/16] rounded-2xl shadow-xl overflow-hidden border border-gray-200">
             <iframe
-              src="https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8&controls=0&modestbranding=1&rel=0"
+              src="https://www.youtube.com/embed/ZBnLtKpF3l8?autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8&controls=0&modestbranding=1&rel=0"
               title="בדפוס - הדפסת חולצות באיכות גבוהה"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
@@ -301,7 +301,7 @@ export default function LandingPage() {
           <div className="hidden lg:block">
             <div className="relative w-full max-w-xs mx-auto aspect-[9/16] rounded-2xl shadow-xl overflow-hidden border border-gray-200 sticky top-8">
               <iframe
-                src="https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8&controls=0&modestbranding=1&rel=0"
+                src="https://www.youtube.com/embed/ZBnLtKpF3l8?autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8&controls=0&modestbranding=1&rel=0"
                 title="בדפוס - הדפסת חולצות באיכות גבוהה"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
