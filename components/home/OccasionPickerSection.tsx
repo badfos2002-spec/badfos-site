@@ -20,6 +20,14 @@ import Link from 'next/link'
 // (/Users/mac/Desktop/badfos-home-redesign/final/index.html, lines 466–584). Its
 // breakpoint here is 800px, not Tailwind's md/lg — hence `min-[800px]:`.
 
+// Injected with dangerouslySetInnerHTML, not as `<style>{OCCASION_CSS}</style>`:
+// React escapes a text child, so a quote, `&` or angle bracket anywhere in this string
+// would reach the browser escaped from the server and raw from the client, and React
+// answers that mismatch by throwing the whole SSR tree away and re-rendering the page
+// («the server HTML was replaced with client content in #document»). Measured on
+// DesignGuideSection, whose `content: ""` did exactly that. This CSS happens to contain
+// none of those characters today, which is precisely why the form — and not today's
+// content — is what the test pins: the next edit here must not have to know.
 const OCCASION_CSS = `
 @keyframes oc-appear { from { opacity: .7; translate: 0 8px } }
 .oc-garment { animation: oc-appear .25s ease-out }
@@ -401,7 +409,7 @@ export default function OccasionPickerSection() {
       aria-labelledby="occasion-title"
       className={`overflow-clip text-[#1e293b] transition-colors duration-300 ${scene.background}`}
     >
-      <style>{OCCASION_CSS}</style>
+      <style dangerouslySetInnerHTML={{ __html: OCCASION_CSS }} />
       <OccasionDefs />
       <div className="mx-auto grid w-[calc(100%-32px)] max-w-[510px] grid-cols-[minmax(0,1fr)] gap-3.5 pb-8 pt-11 min-[700px]:w-[calc(100%-64px)] min-[800px]:max-w-[1120px] min-[800px]:grid-cols-[44%_54%] min-[800px]:items-center min-[800px]:gap-[2%] min-[800px]:pb-[54px] min-[800px]:pt-12">
         <div className="text-center min-[800px]:text-start">
