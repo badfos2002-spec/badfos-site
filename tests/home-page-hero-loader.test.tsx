@@ -13,13 +13,15 @@ import { join } from 'node:path'
 // sections of 069B/069C were built but wired to nothing; from here on the order below
 // is what a customer sees, so it is an assertion and not a comment.
 //
-// Why the order is pinned TWICE — once rendered, once read from the source:
-// `NewTestimonialsSection` and `NewContactFormSection` are `next/dynamic` imports, and
-// `dynamic` is mocked away here (resolving a loader needs RSC support jsdom has not).
-// The rendered pass therefore sees only the five statically imported sections; the
-// source pass is what covers all seven, the two dynamic ones included. Dropping either
-// pass leaves a hole: the rendered one alone cannot see Testimonials move, and the
-// source one alone passes against a page that renders nothing at all.
+// All seven are pinned in the RENDERED order, the two `next/dynamic` ones included.
+// That costs one trick: `dynamic()` is handed a loader, not a name, so the mock below
+// reads the module path out of `String(loader)` and renders a marker for it. If a
+// bundler ever rewrites that source text the marker becomes `dyn-UNKNOWN` and the
+// assertion fails loudly — it cannot degrade into a silent pass.
+// An earlier version of this file pinned the order in the SOURCE instead, on the
+// assumption that resolving the loader needed RSC support jsdom lacks. That assumption
+// was wrong — measured, not reasoned — and a source-order test is strictly weaker: it
+// passes against a page that renders nothing at all.
 
 const h = vi.hoisted(() => ({ getLiveDeals: vi.fn() }))
 vi.mock('@/lib/deals-server', () => ({ getLiveDeals: h.getLiveDeals }))
@@ -41,7 +43,13 @@ vi.mock('@/components/home/DesignGuideSection', () => ({ default: () => <div dat
 vi.mock('@/components/home/HomePrintsSection', () => ({ default: () => <div data-testid="prints" /> }))
 vi.mock('@/components/home/IntroOverlay', () => ({ default: () => null }))
 vi.mock('@/components/common/SmoothScrollProvider', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
-vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('next/dynamic', () => ({
+  default: (loader: () => unknown) => {
+    const name = String(loader).match(/components\/home\/(\w+)/)?.[1] ?? 'UNKNOWN'
+    const Dyn = () => <div data-testid={`dyn-${name}`} />
+    return Dyn
+  },
+}))
 
 import RootPage, { revalidate } from '@/app/page'
 
@@ -57,7 +65,8 @@ describe('home page deals loader', () => {
     h.getLiveDeals.mockResolvedValueOnce([deal('a'), deal('b', true), deal('c'), deal('d')])
     render(await RootPage())
     expect(screen.getByTestId('hero')).toHaveTextContent('t-b')
-    // uncut on the way in — the cut to 3 is HomeDealsSection's own (home-deals-prints:81)
+    // uncut on the way in — the cut to 3 is HomeDealsSection's own, pinned by
+    // home-deals-prints «עד 3 מבצעים: הרביעי לא מוצג ו-data-count="3"»
     expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c,d')
     expect(h.getLiveDeals).toHaveBeenCalledTimes(1)
     expect(revalidate).toBe(60)
@@ -98,7 +107,7 @@ describe('home page deals loader', () => {
 
 // ── TICKET-069D §1: the assembled page ──
 describe('§1 the assembled home page', () => {
-  it('renders the five statically imported sections in the sketch’s order, each a direct child', async () => {
+  it('renders all seven sections in the sketch’s order, each a direct child', async () => {
     h.getLiveDeals.mockResolvedValueOnce([deal('a')])
     const { container } = render(await RootPage())
     const root = container.firstElementChild!
@@ -107,26 +116,15 @@ describe('§1 the assembled home page', () => {
     // yellow and its own padding, and returns null with no live deal — a wrapper in the
     // page would leave an empty yellow box behind.
     const ids = Array.from(root.children).map((n) => n.getAttribute('data-testid'))
-    expect(ids).toEqual(['hero', 'occasion', 'guide', 'deals', 'prints'])
-  })
-
-  it('the seven sections stand in the sketch’s order in the source, the two dynamic ones included', () => {
-    const src = readFileSync(join(process.cwd(), 'app/page.tsx'), 'utf8')
-    const body = src.slice(src.indexOf('<SmoothScrollProvider>'))
-    const order = [
-      'NewHeroSection',
-      'OccasionPickerSection',
-      'DesignGuideSection',
-      'HomeDealsSection',
-      'HomePrintsSection',
-      'NewTestimonialsSection',
-      'NewContactFormSection',
-    ]
-    const found = order.map((name) => ({ name, at: body.indexOf(`<${name}`) }))
-    found.forEach(({ name, at }) => expect(at, `<${name} /> is not rendered`).toBeGreaterThan(-1))
-    expect(found.map((f) => f.name)).toEqual(
-      [...found].sort((a, b) => a.at - b.at).map((f) => f.name),
-    )
+    expect(ids).toEqual([
+      'hero',
+      'occasion',
+      'guide',
+      'deals',
+      'prints',
+      'dyn-NewTestimonialsSection',
+      'dyn-NewContactFormSection',
+    ])
   })
 
   it('keeps Testimonials and the contact form split out of the first load', () => {
