@@ -1,0 +1,204 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import Image from 'next/image'
+
+/**
+ * §6 «מהדפוס שלנו» — פס אלכסוני של שתי תמונות וסרטון (TICKET-069C).
+ * לחיצה פותחת `<dialog>` מודאלי: תמונה גדולה, או הסרטון עצמו.
+ *
+ * למה `showModal()` ולא ניהול `open` ביד: רק המודאל הנייטיב נותן top-layer,
+ * מלכודת פוקוס, Esc והחזרת פוקוס לאלמנט הפותח — בחינם ובלי קוד. jsdom 29 לא
+ * מממש את showModal, ולכן בדיקת ה-vitest מחליפה אותו ב-stub ומוכיחה רק את
+ * המטפל (iframe נטען בלחיצה ומוסר בסגירה); Esc והפוקוס נבדקים בפלייווייט.
+ *
+ * נקודת השבירה 800px ולא `md`(768) — זו הנקודה בסקיצה.
+ */
+
+/** ברירת המחדל של NewWhyChooseSection; הכתובת עצמה נקראת מ-settings/homepage. */
+const DEFAULT_VIDEO_URL =
+  'https://www.youtube.com/embed/ZBnLtKpF3l8?start=64&autoplay=1&mute=1&loop=1&playlist=ZBnLtKpF3l8'
+/** תמונת הפתיחה של הסרטון המקורי. כתובת אחרת = סרטון אחר, ואז הפוסטר הזה כבר לא מתאים לו. */
+const DEFAULT_POSTER = '/assets/video-poster.webp'
+
+const ICON = {
+  zoom: 'M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5',
+  play: 'M6 3v18l15-9z',
+  close: 'm5 5 14 14M5 19 19 5',
+}
+
+const PHOTOS = {
+  back: { src: '/assets/work-back.webp', alt: 'הדפס כיתוב לבן על גב חולצה שחורה', width: 768, height: 1024 },
+  greatest: { src: '/assets/work-greatest.webp', alt: 'איור לבן מפורט על חולצה אפורה', width: 800, height: 898 },
+}
+
+type Photo = (typeof PHOTOS)[keyof typeof PHOTOS]
+type View = { kind: 'photo'; photo: Photo } | { kind: 'video' }
+
+const BADGE = 'grid place-items-center rounded-full group-hover:bg-[#ffc32e] group-hover:text-[#1e293b]'
+/** המסגרת פנימה: `clip-path` חותך כל outline חיצוני, ואז הפוקוס פשוט נעלם (שורה 74 בסקיצה). */
+const FOCUS =
+  'focus-visible:outline focus-visible:outline-[3px] focus-visible:-outline-offset-[5px] focus-visible:outline-[#ffc32e] focus-visible:shadow-[inset_0_0_0_7px_#1e293b]'
+const PHOTO_BUTTON = `group absolute block overflow-hidden bg-[#101827] ${FOCUS}`
+const IMG = 'object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.04]'
+
+export default function HomePrintsSection() {
+  const [videoUrl, setVideoUrl] = useState(DEFAULT_VIDEO_URL)
+  const [view, setView] = useState<View | null>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    import('@/lib/db').then(({ getDocument }) => {
+      getDocument<Record<string, string>>('settings', 'homepage')
+        .then((data) => {
+          if (data?.why_videoUrl) setVideoUrl(data.why_videoUrl)
+        })
+        .catch(() => {})
+    })
+  }, [])
+
+  // נעילת גלילת הדף כל עוד התצוגה פתוחה (`html:has(.viewer[open])` בסקיצה).
+  useEffect(() => {
+    if (!view) return
+    const html = document.documentElement
+    const previous = html.style.overflow
+    html.style.overflow = 'hidden'
+    return () => {
+      html.style.overflow = previous
+    }
+  }, [view])
+
+  function open(next: View) {
+    setView(next)
+    dialogRef.current?.showModal()
+  }
+
+  const videoId = videoUrl.match(/embed\/([^?]+)/)?.[1] || 'ZBnLtKpF3l8'
+  const videoPoster = videoUrl === DEFAULT_VIDEO_URL ? DEFAULT_POSTER : `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`
+
+  return (
+    <>
+      <section
+        id="prints"
+        aria-labelledby="prints-title"
+        className="relative isolate mx-auto h-[min(148vw,780px)] max-w-[1920px] min-[800px]:h-[clamp(378px,36vw,610px)]"
+      >
+        <h2
+          id="prints-title"
+          className="pointer-events-none absolute bottom-[calc(42%+21px)] right-[18px] z-[1] text-[clamp(34px,8vw,50px)] font-black leading-[1.12] tracking-[-0.02em] text-white min-[800px]:bottom-8 min-[800px]:right-[3.3%] min-[800px]:text-[clamp(36px,3.65vw,62px)]"
+        >
+          מהדפוס שלנו
+        </h2>
+
+        <button
+          type="button"
+          onClick={() => open({ kind: 'photo', photo: PHOTOS.back })}
+          aria-haspopup="dialog"
+          aria-label={`הגדלה של ${PHOTOS.back.alt}`}
+          className={`${PHOTO_BUTTON} right-0 top-0 h-[calc(58%-5px)] w-full after:absolute after:inset-x-0 after:bottom-0 after:top-1/2 after:bg-[linear-gradient(transparent,#080f1ed9_76%)] after:content-[''] min-[800px]:h-full min-[800px]:w-[calc(40%-6px)] min-[800px]:[clip-path:polygon(15.2%_0,100%_0,100%_100%,0_100%)]`}
+        >
+          <Image
+            src={PHOTOS.back.src}
+            alt={PHOTOS.back.alt}
+            fill
+            sizes="(max-width: 799px) 100vw, 40vw"
+            className={`${IMG} [object-position:50%_36%] min-[800px]:[object-position:33%_40%]`}
+          />
+          <span className={`${BADGE} absolute bottom-[18px] left-[18px] z-[1] h-[42px] w-[42px] bg-[#0e1828bf] text-white min-[800px]:bottom-[34px] min-[800px]:left-[10%]`}>
+            <svg viewBox="0 0 24 24" className="h-[19px] w-[19px] fill-none stroke-current stroke-2 [stroke-linecap:round] [stroke-linejoin:round]" aria-hidden="true">
+              <path d={ICON.zoom} />
+            </svg>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => open({ kind: 'photo', photo: PHOTOS.greatest })}
+          aria-haspopup="dialog"
+          aria-label={`הגדלה של ${PHOTOS.greatest.alt}`}
+          className={`${PHOTO_BUTTON} bottom-0 right-0 h-[42%] w-[calc(61%-5px)] [clip-path:polygon(12%_0,100%_0,100%_100%,0_100%)] min-[800px]:left-[calc(27%+6px)] min-[800px]:right-auto min-[800px]:h-full min-[800px]:w-[calc(39%-6px)] min-[800px]:[clip-path:polygon(15.6%_0,100%_0,84.4%_100%,0_100%)]`}
+        >
+          <Image
+            src={PHOTOS.greatest.src}
+            alt={PHOTOS.greatest.alt}
+            fill
+            sizes="(max-width: 799px) 61vw, 39vw"
+            className={`${IMG} [object-position:48%_45%]`}
+          />
+          <span className={`${BADGE} absolute bottom-[18px] left-[18px] z-[1] h-[42px] w-[42px] bg-[#0e1828bf] text-white min-[800px]:bottom-[34px] min-[800px]:left-[10%]`}>
+            <svg viewBox="0 0 24 24" className="h-[19px] w-[19px] fill-none stroke-current stroke-2 [stroke-linecap:round] [stroke-linejoin:round]" aria-hidden="true">
+              <path d={ICON.zoom} />
+            </svg>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => open({ kind: 'video' })}
+          aria-haspopup="dialog"
+          aria-label="תצוגה מקדימה של סרטון ההדפסה"
+          className={`${PHOTO_BUTTON} bottom-0 left-0 h-[42%] w-[46%] [clip-path:polygon(0_0,100%_0,84.8%_100%,0_100%)] min-[800px]:h-full min-[800px]:w-[33%] min-[800px]:[clip-path:polygon(0_0,100%_0,81.8%_100%,0_100%)]`}
+        >
+          {/* תמונה רגילה ולא next/image: הכתובת דינמית, ו-`img.youtube.com` אינו ב-remotePatterns
+              שב-next.config.js — האופטימייזר היה זורק עליה. אותו פתרון כמו NewWhyChooseSection. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={videoPoster}
+            alt="הדפס קוברה מתוך סרטון ההדפסה"
+            loading="lazy"
+            decoding="async"
+            className={`absolute inset-0 h-full w-full ${IMG} [object-position:50%_62%] min-[800px]:[object-position:50%_40%]`}
+          />
+          <span className={`${BADGE} absolute inset-0 right-[7%] m-auto h-[clamp(54px,5vw,80px)] w-[clamp(54px,5vw,80px)] bg-white text-[#1e293b] shadow-[0_2px_12px_#0004]`}>
+            <svg viewBox="0 0 24 24" className="h-[42%] w-[42%] fill-current stroke-none" aria-hidden="true">
+              <path d={ICON.play} />
+            </svg>
+          </span>
+        </button>
+      </section>
+
+      <dialog
+        ref={dialogRef}
+        onClose={() => setView(null)}
+        aria-labelledby="prints-caption"
+        className="max-h-[94dvh] w-fit max-w-[min(92vw,780px)] rounded-2xl border-0 bg-[#121b2c] p-0 text-white backdrop:bg-[#0a1223d9]"
+      >
+        <button
+          type="button"
+          onClick={() => dialogRef.current?.close()}
+          aria-label="סגירה"
+          className="absolute right-[10px] top-[10px] z-[1] grid h-[46px] w-[46px] place-items-center rounded-full bg-white text-[#1e293b]"
+        >
+          <svg viewBox="0 0 24 24" className="h-[22px] w-[22px] fill-none stroke-current stroke-2 [stroke-linecap:round] [stroke-linejoin:round]" aria-hidden="true">
+            <path d={ICON.close} />
+          </svg>
+        </button>
+
+        {view?.kind === 'video' ? (
+          <iframe
+            src={videoUrl}
+            title="סרטון ההדפסה"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            className="aspect-video w-[min(92vw,780px)]"
+          />
+        ) : (
+          view && (
+            <Image
+              src={view.photo.src}
+              alt={view.photo.alt}
+              width={view.photo.width}
+              height={view.photo.height}
+              sizes="min(92vw, 780px)"
+              className="mx-auto max-h-[74dvh] w-auto object-contain"
+            />
+          )
+        )}
+
+        <p id="prints-caption" className="mx-auto max-w-[440px] px-[18px] py-3.5 text-center text-base">
+          {view ? (view.kind === 'video' ? 'סרטון ההדפסה' : view.photo.alt) : ''}
+        </p>
+      </dialog>
+    </>
+  )
+}
