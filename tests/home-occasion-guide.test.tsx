@@ -1,7 +1,14 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, act } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { SEO_PAGES } from '@/lib/seo-pages'
+
+const srcOf = (name: string) =>
+  readFileSync(join(__dirname, '..', 'components', 'home', `${name}.tsx`), 'utf8')
+const GUIDE_SRC = srcOf('DesignGuideSection')
+const PICKER_SRC = srcOf('OccasionPickerSection')
 
 
 // TICKET-069B — §3 «מה בתכנון?» (client) and §4 «מעצבים לבד בכמה דקות» (server, static).
@@ -18,12 +25,12 @@ import { SEO_PAGES } from '@/lib/seo-pages'
 // stage looks identical to a working picker in every count-free assertion.
 
 const SCENES = [
-  { key: 'trip', label: 'טיול משפחתי', slug: 'חולצות-משפחתיות', caption: 'שם המשפחה, היעד ואיור של כולכם יחד.', img: '/assets/cut-family-purple.webp' },
-  { key: 'bride', label: 'מסיבת רווקות', slug: 'חולצות-למסיבת-רווקות', caption: 'בדיחה שרק החברות של הכלה מבינות.', img: '/assets/cut-bachelorette-he.webp' },
-  { key: 'party', label: 'יום הולדת', slug: 'חולצות-ליום-הולדת', caption: 'שם הילד או הילדה ואיור של החגיגה.', img: '/assets/cut-birthday-boy.webp' },
-  { key: 'team', label: 'צוות בעבודה', slug: 'הדפסת-חולצות-לעסקים', caption: 'הלוגו של העסק בגודל שאי אפשר לפספס.', img: '/assets/cut-business.webp' },
-  { key: 'unit', label: 'חיילים ויחידות', slug: 'חולצות-לחיילים', caption: 'סמל שעיצבתם במיוחד לצוות שלכם.', img: '/assets/hoodie.webp' },
-  { key: 'class', label: 'סוף שנת לימודים', slug: 'חולצות-לסוף-שנה', caption: 'משפט שכולם בכיתה חיכו להגיד.', img: '/assets/oversized.webp' },
+  { key: 'trip', label: 'טיול משפחתי', slug: 'חולצות-משפחתיות', caption: 'שם המשפחה, היעד ואיור של כולכם יחד.', img: '/assets/cut-family-purple.webp', bg: 'bg-[#e3f3f9]' },
+  { key: 'bride', label: 'מסיבת רווקות', slug: 'חולצות-למסיבת-רווקות', caption: 'בדיחה שרק החברות של הכלה מבינות.', img: '/assets/cut-bachelorette-he.webp', bg: 'bg-[#fce7ef]' },
+  { key: 'party', label: 'יום הולדת', slug: 'חולצות-ליום-הולדת', caption: 'שם הילד או הילדה ואיור של החגיגה.', img: '/assets/cut-birthday-boy.webp', bg: 'bg-[#fff1d8]' },
+  { key: 'team', label: 'צוות בעבודה', slug: 'הדפסת-חולצות-לעסקים', caption: 'הלוגו של העסק בגודל שאי אפשר לפספס.', img: '/assets/cut-business.webp', bg: 'bg-[#e6edf8]' },
+  { key: 'unit', label: 'חיילים ויחידות', slug: 'חולצות-לחיילים', caption: 'סמל שעיצבתם במיוחד לצוות שלכם.', img: '/assets/hoodie.webp', bg: 'bg-[#e8efde]' },
+  { key: 'class', label: 'סוף שנת לימודים', slug: 'חולצות-לסוף-שנה', caption: 'משפט שכולם בכיתה חיכו להגיד.', img: '/assets/oversized.webp', bg: 'bg-[#f2ebfc]' },
 ] as const
 
 import OccasionPickerSection from '@/components/home/OccasionPickerSection'
@@ -42,14 +49,21 @@ function optionButtons(): HTMLElement[] {
 
 // IntersectionObserver does not exist in jsdom. The stub keeps the callback so a test
 // can fire the intersection itself — without it «the five warm up» has no detector.
-let intersect: (() => void) | null = null
+//
+// It fires with a CHOSEN isIntersecting, because a browser calls the callback once
+// right after observe() with isIntersecting:false while the section is still out of
+// view. A stub that only ever says `true` lets `entries.some(e => e.isIntersecting)`
+// decay into `entries.length > 0` with every test still green — and that mutant warms
+// all six images during the initial page load, which is the regression this component
+// was measured and fixed for (reviewer's finding on ca21086).
+let intersect: ((isIntersecting: boolean) => void) | null = null
 beforeEach(() => {
   intersect = null
   class FakeIO {
     constructor(private cb: IntersectionObserverCallback) {
-      intersect = () =>
+      intersect = (isIntersecting: boolean) =>
         this.cb(
-          [{ isIntersecting: true } as IntersectionObserverEntry],
+          [{ isIntersecting } as IntersectionObserverEntry],
           this as unknown as IntersectionObserver
         )
     }
@@ -138,6 +152,26 @@ describe('§3 «מה בתכנון?» — OccasionPickerSection', () => {
     })
   })
 
+  it('a click swaps the field colour too — the ticket counts it among what changes', () => {
+    const { container } = render(<OccasionPickerSection />)
+    const section = container.querySelector('section[data-scene]') as HTMLElement
+    const buttons = optionButtons()
+    SCENES.forEach((scene, i) => {
+      fireEvent.click(buttons[i])
+      expect(section.dataset.scene).toBe(scene.key)
+      expect(section.className).toContain(scene.bg)
+      // one background at a time, or two literal colour classes fight in the markup
+      expect(SCENES.filter((s) => section.className.includes(s.bg))).toHaveLength(1)
+    })
+  })
+
+  it('announces the swapped panel: the stage is a polite live region', () => {
+    const { container } = render(<OccasionPickerSection />)
+    const live = container.querySelector('[aria-live="polite"]')
+    expect(live).not.toBeNull()
+    expect(live!.querySelectorAll('figure[data-panel]')).toHaveLength(6)
+  })
+
   it('«הדמיה» rides with every panel: the assets are simulations, not past orders', () => {
     const markup = renderToStaticMarkup(<OccasionPickerSection />)
     const doc = new DOMParser().parseFromString(markup, 'text/html')
@@ -171,14 +205,19 @@ describe('§3 «מה בתכנון?» — OccasionPickerSection', () => {
 
   it('warms the other five when the section comes into view, so a click never flashes', () => {
     const { container } = render(<OccasionPickerSection />)
-    expect(
+    const eagerCount = () =>
       [...container.querySelectorAll('figure[data-panel] img')].filter(
         (i) => i.getAttribute('loading') === 'eager'
-      )
-    ).toHaveLength(1)
+      ).length
+    expect(eagerCount()).toBe(1)
 
     expect(intersect).toBeTypeOf('function')
-    act(() => intersect!())
+    // The browser's first callback, fired right after observe() while the section is
+    // still below the fold. Reacting to it would load six images during page load.
+    act(() => intersect!(false))
+    expect(eagerCount()).toBe(1)
+
+    act(() => intersect!(true))
 
     expect(
       [...container.querySelectorAll('figure[data-panel] img')].filter(
@@ -206,9 +245,71 @@ describe('§4 «מעצבים לבד בכמה דקות» — DesignGuideSection',
     expect(screen.getByRole('heading', { name: 'בוחרים מידות וכמויות' })).toBeInTheDocument()
   })
 
-  it('is static: no client directive, no state', () => {
+  it('server-renders its heading and carries no pressed state', () => {
     const markup = renderToStaticMarkup(<DesignGuideSection />)
     expect(markup).toContain('מעצבים לבד בכמה דקות')
     expect(markup).not.toContain('aria-pressed')
+  })
+
+  // The old name of the test above claimed «no client directive, no state» while
+  // asserting neither. The ticket asks for a SERVER component, so read the source.
+  it('is a server component: no client directive and no state hook in the source', () => {
+    expect(GUIDE_SRC).not.toContain("'use client'")
+    expect(GUIDE_SRC).not.toMatch(/\buseState\b|\buseEffect\b|\buseRef\b/)
+  })
+})
+
+describe('the two bugs measured in the browser stay fixed', () => {
+  // Both were found at 390×844 on ca21086 and fixed before the code commit. A fix
+  // without a test is a bug with a timer on it.
+
+  it('no <style> child is HTML-escaped: React would break hydration of the document', () => {
+    for (const markup of [
+      renderToStaticMarkup(<DesignGuideSection />),
+      renderToStaticMarkup(<OccasionPickerSection />),
+    ]) {
+      const styles = [...markup.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1])
+      expect(styles.length).toBeGreaterThan(0)
+      for (const css of styles) {
+        // `content: ""` arrived as `content: &quot;&quot;` from the server and raw from
+        // the client: «Text content did not match», then React threw away the whole SSR
+        // tree («the server HTML was replaced with client content in #document»).
+        expect(css).not.toMatch(/&quot;|&#x27;|&amp;|&lt;|&gt;/)
+      }
+    }
+    expect(renderToStaticMarkup(<DesignGuideSection />)).toContain('content: ""')
+  })
+
+  it('both components inject their CSS in the form that cannot be escaped', () => {
+    // Asserting the OUTPUT only locks today's CSS: OccasionPickerSection happens to
+    // contain no quote, & or angle bracket, so `<style>{CSS}</style>` is safe there
+    // until someone adds one. The invariant is the FORM, so it is asserted on the
+    // source — and it keeps the two files from contradicting each other, one carrying
+    // a comment warning against what the other does.
+    // Comments are stripped first: DesignGuideSection's own comment quotes the bad
+    // form in order to warn about it, and matching that would be reading the warning
+    // as the offence.
+    const code = (src: string) =>
+      src.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')
+    for (const src of [GUIDE_SRC, PICKER_SRC]) {
+      expect(code(src)).toContain('<style dangerouslySetInnerHTML=')
+      expect(code(src)).not.toMatch(/<style>\{/)
+    }
+  })
+
+  it('observes with no rootMargin: the section sits one hero below the fold', () => {
+    // rootMargin '200px' made the section intersect at scroll 0 under a full-height
+    // hero, so all six images were fetched during the initial load — measured, six
+    // /_next/image requests before a single scroll.
+    const seen: (IntersectionObserverInit | undefined)[] = []
+    const Fake = vi.fn(function (this: unknown, _cb, options) {
+      seen.push(options)
+      return { observe() {}, unobserve() {}, disconnect() {}, takeRecords: () => [] }
+    })
+    vi.stubGlobal('IntersectionObserver', Fake)
+    render(<OccasionPickerSection />)
+    expect(seen).toHaveLength(1)
+    const margin = seen[0]?.rootMargin
+    expect(margin === undefined || /^0px(\s+0px)*$/.test(margin)).toBe(true)
   })
 })
