@@ -18,7 +18,7 @@ import type { Deal } from '@/lib/types'
 // ה-iframe נטען בלחיצה ומוסר בסגירה. **Esc סוגר ומחזיר פוקוס אינו נבדק כאן** —
 // את זה הדפדפן עושה ו-jsdom לא מממש; הראיה לכך היא בפלייווייט.
 
-const getDocument = vi.fn<[string, string], Promise<Record<string, string> | null>>()
+const getDocument = vi.fn<(collection: string, id: string) => Promise<Record<string, string> | null>>()
 vi.mock('@/lib/db', () => ({ getDocument }))
 
 import HomeDealsSection from '@/components/home/HomeDealsSection'
@@ -114,7 +114,7 @@ describe('§5 HomeDealsSection', () => {
     expect(screen.queryByTestId('home-deal-price')).not.toBeInTheDocument()
   })
 
-  it('התמונה ריבועית בכל רוחב ועוברת באופטימייזר', () => {
+  it('מבצע עם תמונה ריבועית: ריבועי בכל רוחב, דרך האופטימייזר', () => {
     render(<HomeDealsSection deals={[d(1, { imageSquare: '/images/deals/s.jpg', imageDesktop: '/images/deals/wide.jpg' })]} />)
     const img = screen.getByTestId('home-deal').querySelector('picture img')
     expectOptimized(img, 'src', '/images/deals/s.jpg')
@@ -122,6 +122,23 @@ describe('§5 HomeDealsSection', () => {
     expect(box.className).toContain('aspect-square')
     expect(box.className).not.toContain('aspect-[16/10]')
     expect(box.className).not.toContain('aspect-[4/5]')
+  })
+
+  // הכרעת הליד: `imageSquare` אינו חובה (lib/types.ts:448, והטופס מאתחל ל-''), ולתמונת
+  // מבצע יש טקסט. לכן האילוץ הקשיח «אסור לחתוך» גובר על הרך «ריבועי בכל רוחב»: מבצע בלי
+  // תמונה ריבועית מקבל את הצורה הטבעית שלו ולא נדחס לריבוע חותך.
+  it('מבצע בלי תמונה ריבועית לא נדחס לתיבה ריבועית חותכת', () => {
+    render(
+      <HomeDealsSection
+        deals={[d(1, { imageSquare: undefined, imageMobile: '/images/deals/m.jpg', imageDesktop: '/images/deals/wide.jpg' })]}
+      />
+    )
+    const img = screen.getByTestId('home-deal').querySelector('picture img')!
+    expectOptimized(img, 'src', '/images/deals/m.jpg')
+    const box = img.closest('div')!
+    expect(box.className).not.toContain('aspect-square')
+    expect(box.className).toContain('aspect-[4/5]')
+    expect(box.className).toContain('md:aspect-[16/10]')
   })
 
   it('לפס המבצעים אין סרגל גלילה בשום רוחב', () => {
@@ -156,8 +173,9 @@ describe('§6 HomePrintsSection', () => {
     Object.assign(HTMLDialogElement.prototype, { showModal, close })
   })
   afterAll(() => {
-    delete (HTMLDialogElement.prototype as Record<string, unknown>).showModal
-    delete (HTMLDialogElement.prototype as Record<string, unknown>).close
+    const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>
+    delete proto.showModal
+    delete proto.close
   })
 
   beforeEach(() => {
