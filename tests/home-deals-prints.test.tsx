@@ -141,6 +141,36 @@ describe('§5 HomeDealsSection', () => {
     expect(box.className).toContain('md:aspect-[16/10]')
   })
 
+  // סקירת איתן: ההערה בקוד מבטיחה שהתמונה מוסתרת מהקורא ומסדר הטאב (כמו בסקיצה),
+  // ולא הייתה בדיקה — מחיקת שני האטריבוטים השאירה את הסוויטה ירוקה.
+  it('קישור התמונה מוסתר מהקורא ומסדר הטאב, וקישור הפרטים לא', () => {
+    render(<HomeDealsSection deals={[d(1)]} />)
+    const pic = screen.getByTestId('home-deal').querySelector('picture')!.closest('a')!
+    expect(pic).toHaveAttribute('aria-hidden', 'true')
+    expect(pic).toHaveAttribute('tabindex', '-1')
+    const details = screen.getByRole('link', { name: /לפרטי המבצע/ })
+    expect(details).not.toHaveAttribute('aria-hidden')
+    expect(details).not.toHaveAttribute('tabindex')
+  })
+
+  // סקיצה שורה 275: `margin: 8px 0 0` לפס · שורה 279: בשני מבצעים `margin: 0`.
+  // שתי המחלקות יחד הן התנגשות שהסדר בגיליון מכריע, ולכן `mt-2` פשוט לא נפלט לזוג.
+  it('בשני מבצעים אין מרווח עליון לפס בדסקטופ, ובשלושה יש', () => {
+    render(<HomeDealsSection deals={[d(1), d(2)]} />)
+    expect(screen.getByTestId('home-deals-list').className).not.toContain('min-[800px]:mt-2')
+    cleanup()
+    render(<HomeDealsSection deals={[d(1), d(2), d(3)]} />)
+    expect(screen.getByTestId('home-deals-list').className).toContain('min-[800px]:mt-2')
+  })
+
+  // בפס, `.copy` הוא flex-column והכיתוב מיושר להתחלה; גלולה ממורכזת בתוכו נראית תלושה.
+  it('גלולת המחיר מיושרת להתחלה ואינה ממורכזת', () => {
+    render(<HomeDealsSection deals={[d(1), d(2)]} />)
+    const pill = screen.getAllByTestId('home-deal-price')[0]
+    expect(pill.className).toContain('self-start')
+    expect(pill.className).not.toContain('self-center')
+  })
+
   it('לפס המבצעים אין סרגל גלילה בשום רוחב', () => {
     for (const deals of [[d(1)], [d(1), d(2)], [d(1), d(2), d(3)]]) {
       cleanup()
@@ -263,6 +293,61 @@ describe('§6 HomePrintsSection', () => {
       expect(img).not.toHaveAttribute('fetchpriority', 'high')
       expect(img.getAttribute('sizes')).toBeTruthy()
     }
+    // סקירת איתן: גם הפוסטר — הוא `<img>` רגיל ולכן lazy הוא כתיבה מפורשת שלנו
+    expect(poster()).toHaveAttribute('loading', 'lazy')
+    expect(poster()).not.toHaveAttribute('fetchpriority', 'high')
+  })
+
+  // סקירת איתן (חוסם): `NewWhyChooseSection:187` מסנן היום
+  // `startsWith('https://www.youtube.com/')` לפני שהוא מזין את ה-iframe. בלי אותו שער,
+  // ערך שרירותי ב-settings/homepage נכנס ישר ל-iframe ולפוסטר — נסיגה מול הקוד הקיים
+  // ומנוגד ל-HTTPS-בלבד שב-CLAUDE.md.
+  it('כתובת שאינה https של יוטיוב נדחית: ברירת המחדל ב-iframe והפוסטר המקומי', async () => {
+    const rejected = [
+      'http://example.com/embed/x', // איתן
+      'https://evil.example/embed/x', // איתן
+      'http://www.youtube.com/embed/x', // אותו דומיין, סכימה לא בטוחה
+    ]
+    for (const bad of rejected) {
+      cleanup()
+      getDocument.mockReset()
+      const { container } = await mount({ why_videoUrl: bad })
+      expect(poster()).toHaveAttribute('src', DEFAULT_POSTER)
+      fireEvent.click(videoButton())
+      const frame = container.querySelector('iframe')!
+      expect(frame).toHaveAttribute('src', DEFAULT_VIDEO)
+      expect(frame.getAttribute('src')).not.toBe(bad)
+      fireEvent.click(screen.getByRole('button', { name: 'סגירה' }))
+    }
+  })
+
+  // ORCH מדד מול הסקיצה: הסרטון עומד (הפוסטר 720×1280, ו-NewWhyChooseSection מציג אותו
+  // במסגרת עומדת), ולכן 16:9 נותן רצועה צרה עם שחור מהצדדים ב-390. המסגרת היא 9:16 שנכנסת
+  // במסך: גובה עד 80dvh, והרוחב נגזר מהיחס ולא יותר מ-92vw. **אין זיהוי יחס** — הכתובת
+  // ניתנת לעריכה באדמין, וסרטון רוחבי עתידי יוצג במסגרת עומדת. כך גם היום.
+  it('מסגרת הסרטון עומדת ומוגבלת למסך, ולא 16:9', async () => {
+    const { container } = await mount(null)
+    fireEvent.click(videoButton())
+    const frame = container.querySelector('iframe')!
+    expect(frame.className).not.toContain('aspect-video')
+    expect(frame.className).toContain('80dvh')
+    expect(frame.className).toContain('92vw')
+  })
+
+  // הסקיצה סוגרת גם בלחיצה על הרקע (שורות 803–805: `e.target === viewer`).
+  it('לחיצה על הרקע סוגרת ומסירה את ה-iframe; לחיצה בתוך התיבה לא', async () => {
+    const { container } = await mount(null)
+    const dialog = container.querySelector('dialog')!
+    fireEvent.click(videoButton())
+    expect(container.querySelectorAll('iframe')).toHaveLength(1)
+
+    fireEvent.click(dialog.querySelector('p')!) // בתוך התיבה — לא סוגר
+    expect(close).not.toHaveBeenCalled()
+    expect(container.querySelectorAll('iframe')).toHaveLength(1)
+
+    fireEvent.click(dialog) // ה-target הוא ה-dialog עצמו = הרקע
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(container.querySelectorAll('iframe')).toHaveLength(0)
   })
 
   it('גלילת הדף ננעלת כשהתצוגה פתוחה וחוזרת בסגירה', async () => {
