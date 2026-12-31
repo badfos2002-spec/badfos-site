@@ -1,11 +1,27 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 // TICKET-022: app/page.tsx (server) reads the live deals ONCE, passes the hero deal to
-// NewHeroSection (Addendum A) and up to 3 deals to NewDealsSection (review H4).
+// NewHeroSection (Addendum A) and the deals to the home deals section (review H4).
 // TICKET-029: the hero takes the ARRAY of every live deal marked «בהירו», in the
 // read's order (already sortDeals order) — `data-hero-count` records the array's
 // length, so «none» (the prop missing) is told apart from an empty array.
+//
+// TICKET-069D §1: this file also pins the ORDER of the assembled page. The four
+// sections of 069B/069C were built but wired to nothing; from here on the order below
+// is what a customer sees, so it is an assertion and not a comment.
+//
+// All seven are pinned in the RENDERED order, the two `next/dynamic` ones included.
+// That costs one trick: `dynamic()` is handed a loader, not a name, so the mock below
+// reads the module path out of `String(loader)` and renders a marker for it. If a
+// bundler ever rewrites that source text the marker becomes `dyn-UNKNOWN` and the
+// assertion fails loudly — it cannot degrade into a silent pass.
+// An earlier version of this file pinned the order in the SOURCE instead, on the
+// assumption that resolving the loader needed RSC support jsdom lacks. That assumption
+// was wrong — measured, not reasoned — and a source-order test is strictly weaker: it
+// passes against a page that renders nothing at all.
 
 const h = vi.hoisted(() => ({ getLiveDeals: vi.fn() }))
 vi.mock('@/lib/deals-server', () => ({ getLiveDeals: h.getLiveDeals }))
@@ -16,15 +32,24 @@ vi.mock('@/components/home/NewHeroSection', () => ({
     </div>
   ),
 }))
-vi.mock('@/components/home/NewDealsSection', () => ({
+// 069C contract: HomeDealsSection cuts to 3 ITSELF. The page hands it every live deal,
+// so this stub records the full array it was given — a page that cuts to 3 on the way in
+// is the mutation this catches.
+vi.mock('@/components/home/HomeDealsSection', () => ({
   default: ({ deals }: { deals: { id: string }[] }) => <div data-testid="deals">{deals.map((d) => d.id).join(',')}</div>,
 }))
+vi.mock('@/components/home/OccasionPickerSection', () => ({ default: () => <div data-testid="occasion" /> }))
+vi.mock('@/components/home/DesignGuideSection', () => ({ default: () => <div data-testid="guide" /> }))
+vi.mock('@/components/home/HomePrintsSection', () => ({ default: () => <div data-testid="prints" /> }))
 vi.mock('@/components/home/IntroOverlay', () => ({ default: () => null }))
 vi.mock('@/components/common/SmoothScrollProvider', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
-vi.mock('@/components/home/NewWhyChooseSection', () => ({ default: () => null }))
-vi.mock('@/components/home/NewPackagesSection', () => ({ default: () => null }))
-vi.mock('@/components/home/EventLinksSection', () => ({ default: () => null }))
-vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('next/dynamic', () => ({
+  default: (loader: () => unknown) => {
+    const name = String(loader).match(/components\/home\/(\w+)/)?.[1] ?? 'UNKNOWN'
+    const Dyn = () => <div data-testid={`dyn-${name}`} />
+    return Dyn
+  },
+}))
 
 import RootPage, { revalidate } from '@/app/page'
 
@@ -36,11 +61,13 @@ afterEach(() => {
 const deal = (id: string, hero = false) => ({ id, title: `t-${id}`, ...(hero ? { hero: { enabled: true } } : {}) })
 
 describe('home page deals loader', () => {
-  it('passes the hero deal and the first 3 live deals, from one read', async () => {
+  it('passes the hero deal and every live deal, from one read', async () => {
     h.getLiveDeals.mockResolvedValueOnce([deal('a'), deal('b', true), deal('c'), deal('d')])
     render(await RootPage())
     expect(screen.getByTestId('hero')).toHaveTextContent('t-b')
-    expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c')
+    // uncut on the way in — the cut to 3 is HomeDealsSection's own, pinned by
+    // home-deals-prints «עד 3 מבצעים: הרביעי לא מוצג ו-data-count="3"»
+    expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c,d')
     expect(h.getLiveDeals).toHaveBeenCalledTimes(1)
     expect(revalidate).toBe(60)
   })
@@ -57,7 +84,7 @@ describe('home page deals loader', () => {
     render(await RootPage())
     expect(screen.getByTestId('hero')).toHaveTextContent('t-b,t-d')
     expect(screen.getByTestId('hero')).toHaveAttribute('data-hero-count', '2')
-    expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c')
+    expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c,d')
     expect(h.getLiveDeals).toHaveBeenCalledTimes(1)
     expect(revalidate).toBe(60)
   })
@@ -75,5 +102,51 @@ describe('home page deals loader', () => {
     expect(screen.getByTestId('hero')).toHaveAttribute('data-hero-count', '0')
     expect(screen.getByTestId('hero')).toHaveTextContent('default')
     expect(screen.getByTestId('deals')).toHaveTextContent('a,b,c')
+  })
+})
+
+// ── TICKET-069D §1: the assembled page ──
+describe('§1 the assembled home page', () => {
+  it('renders all seven sections in the sketch’s order, each a direct child', async () => {
+    h.getLiveDeals.mockResolvedValueOnce([deal('a')])
+    const { container } = render(await RootPage())
+    const root = container.firstElementChild!
+    // Direct children only: a section wrapped in a padding/background div would be
+    // absent from this list. 069C: HomeDealsSection brings its own <section>, its own
+    // yellow and its own padding, and returns null with no live deal — a wrapper in the
+    // page would leave an empty yellow box behind.
+    const ids = Array.from(root.children).map((n) => n.getAttribute('data-testid'))
+    expect(ids).toEqual([
+      'hero',
+      'occasion',
+      'guide',
+      'deals',
+      'prints',
+      'dyn-NewTestimonialsSection',
+      'dyn-NewContactFormSection',
+    ])
+  })
+
+  it('keeps Testimonials and the contact form split out of the first load', () => {
+    const src = readFileSync(join(process.cwd(), 'app/page.tsx'), 'utf8')
+    expect(src).toMatch(/dynamic\(\(\) => import\('@\/components\/home\/NewTestimonialsSection'\)/)
+    expect(src).toMatch(/dynamic\(\(\) => import\('@\/components\/home\/NewContactFormSection'\)/)
+  })
+
+  // §2: seven components were orphaned by the assembly and deleted. The page must not
+  // reach for them again — a re-import is how a deleted section creeps back.
+  it('imports none of the seven sections the assembly retired', () => {
+    const src = readFileSync(join(process.cwd(), 'app/page.tsx'), 'utf8')
+    for (const gone of [
+      'NewWhyChooseSection',
+      'MouseImageTrail',
+      'NewPackagesSection',
+      'NewHowItWorksSection',
+      'EventLinksSection',
+      'NewFinalCTASection',
+      'NewDealsSection',
+    ]) {
+      expect(src, `${gone} is back on the home page`).not.toContain(gone)
+    }
   })
 })

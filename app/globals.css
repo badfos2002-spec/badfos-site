@@ -92,6 +92,22 @@
   ::-webkit-scrollbar-thumb:hover {
     @apply bg-gray-500;
   }
+
+  /* TICKET-069D §5 — on phones the page itself carries no scrollbar.
+     Scoped to `html` and to max-width:767px on purpose. The rules above are GLOBAL
+     (they match every element), so widening them would also strip the desktop page
+     scrollbar, which the ticket forbids. The horizontal strips are a separate
+     problem with a separate, per-component answer
+     (`[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`). */
+  @media (max-width: 767px) {
+    html {
+      scrollbar-width: none;
+    }
+
+    html::-webkit-scrollbar {
+      display: none;
+    }
+  }
 }
 
 @layer components {
