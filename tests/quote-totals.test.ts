@@ -249,6 +249,7 @@ describe('computeQuoteTotals — the column always adds up, on many inputs', () 
 
   it('in before mode the payable total is the pre-VAT net grossed up, never the entered sum', () => {
     let differed = 0
+    let zeroNet = 0
     let checked = 0
     for (const c of cases()) {
       if (c.vatMode !== 'before') continue
@@ -256,12 +257,18 @@ describe('computeQuoteTotals — the column always adds up, on many inputs', () 
       const t = computeQuoteTotals(c)
       expect(agorot(t.net)).toBe(agorot(base.total))
       expect(agorot(t.vat)).toBe(Math.round(agorot(base.total) * 0.18))
-      if (agorot(t.total) !== agorot(base.total)) differed++
+      // A quote discounted down to nothing grosses up to nothing, so it is the
+      // one family where before mode and the entered sum legitimately agree.
+      // Counted separately rather than tolerated, so the control stays exact.
+      if (agorot(base.total) === 0) zeroNet++
+      else if (agorot(t.total) !== agorot(base.total)) differed++
       checked++
     }
     expect(checked).toBeGreaterThan(1000)
-    // positive control: the two modes really do disagree on these inputs
-    expect(differed).toBe(checked)
+    // positive control: every non-zero case really does disagree with the
+    // entered sum — if before mode silently returned it, differed would be 0
+    expect(differed).toBe(checked - zeroNet)
+    expect(differed).toBeGreaterThan(1000)
   })
 })
 
