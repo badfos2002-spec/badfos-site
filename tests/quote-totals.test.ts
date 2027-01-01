@@ -182,8 +182,17 @@ function* cases(): Generator<QuoteTotalsInput> {
     const types: QuoteDiscountType[] = ['none', 'percent', 'amount']
     for (let i = 0; i < 3000; i++) {
       const items = Array.from({ length: 1 + rnd(5) }, () => ({
-        quantity: 1 + rnd(120),
-        unitPrice: (10 + rnd(19990)) / 10, // one decimal, like the form's step
+        // HALF-STEP QUANTITIES ARE THE POINT. With whole quantities and a
+        // one-decimal price, q x p always has one decimal, so per-line and
+        // once-rounding coincide and the rounding split NEVER OCCURS — every
+        // property assertion that depends on it is blind, including the
+        // negative-net one below. That blindness hid a negative payable total
+        // in before mode through 140 tests and ~60 mutations.
+        quantity: 1 + rnd(120) + (rnd(2) ? 0.5 : 0),
+        // Some prices carry TWO decimals. A half-step quantity times a
+        // one-decimal price is still exact to the agora, so one-decimal prices
+        // alone leave the split unreachable — measured: 0 splitting cases.
+        unitPrice: rnd(2) ? (10 + rnd(19990)) / 10 : (100 + rnd(199900)) / 100,
       }))
       yield {
         items,
@@ -256,8 +265,19 @@ describe('computeQuoteTotals — the column always adds up, on many inputs', () 
       if (c.vatMode !== 'before') continue
       const base = baseComputeTotals(c.items, c.discountType, c.discountValue, c.shippingPrice)
       const t = computeQuoteTotals(c)
-      expect(agorot(t.net)).toBe(agorot(base.total))
-      expect(agorot(t.vat)).toBe(Math.round(agorot(base.total) * 0.18))
+      // NOT `base.total`: before mode sums the rows AS PRINTED, and on a
+      // fractional quantity that differs from the once-rounded base by an
+      // agora — deliberately, because §1 requires the customer's column to add
+      // up and no SAVED quote is in before mode. The invariant here is the
+      // column, so that is what is asserted.
+      const column = round2(
+        round2(t.lines.reduce((sum, l) => sum + l.lineTotal, 0)) - t.discountAmount + t.shippingPrice
+      )
+      expect(agorot(t.net)).toBe(agorot(column))
+      // computed the module's own way, not by scaling to agorot and taking 18%
+      // of that: the two differ by an agora in floating point on large sums,
+      // which asserts a rounding artefact rather than the rule.
+      expect(t.vat).toBe(round2((t.net * 18) / 100))
       // A quote discounted down to nothing grosses up to nothing, so it is the
       // one family where before mode and the entered sum legitimately agree.
       // Counted separately rather than tolerated, so the control stays exact.
@@ -540,6 +560,62 @@ describe('formatQuoteAmount — two decimals or none', () => {
 
   it('prints a thousands amount with decimals in full', () => {
     expect(formatQuoteAmount(2955.9)).toBe('₪2,955.90')
+  })
+})
+
+describe('the sweep can actually SEE the rounding split', () => {
+  // Without this count the generator can drift back to whole quantities and
+  // every split-dependent property silently goes blind again — which is exactly
+  // how a negative payable total survived 140 tests and ~60 mutations. Counted,
+  // not assumed: it asserts that the cases which DISTINGUISH the two roundings
+  // are actually produced.
+  it('produces cases where per-line and once-rounding disagree', () => {
+    let fractional = 0
+    let splitting = 0
+    for (const c of cases()) {
+      if (c.items.some(it => !Number.isInteger(it.quantity))) fractional++
+      const once = round2(c.items.reduce((s, it) => s + it.quantity * it.unitPrice, 0))
+      const perLine = round2(c.items.reduce((s, it) => s + round2(it.quantity * it.unitPrice), 0))
+      if (once !== perLine) splitting++
+    }
+    expect(fractional).toBeGreaterThan(1000)
+    expect(splitting).toBeGreaterThan(200)
+  })
+})
+
+describe('before mode never prints a negative payable — the cap applies in BOTH modes', () => {
+  // The clamp ran only in incl mode. In before mode the discount is capped at
+  // `enteredSubtotal` (the sum rounded ONCE) while the printed subtotal is the
+  // per-line sum, which can be an agora lower — so a fully discounted quote
+  // printed `net -0.01` AND `total -0.01` on the customer's document.
+  // Measured through the module: [[4.5, 6.18], [5.5, 19.15]] gave lines
+  // [27.81, 105.32] = 133.13 against a discount of 133.14.
+  const full = { discountType: 'amount' as const, discountValue: 9_999_999, shippingPrice: 0, vatMode: 'before' as const, vatRatePercent: 18 }
+  const reproducers: [string, { quantity: number; unitPrice: number }[]][] = [
+    ['two lines', [{ quantity: 4.5, unitPrice: 6.18 }, { quantity: 5.5, unitPrice: 19.15 }]],
+    ['three lines', [{ quantity: 2.5, unitPrice: 7.81 }, { quantity: 1.5, unitPrice: 2.51 }, { quantity: 4.5, unitPrice: 3.73 }]],
+    ['three more', [{ quantity: 4.5, unitPrice: 8.77 }, { quantity: 8.5, unitPrice: 3.54 }, { quantity: 10.5, unitPrice: 2.61 }]],
+    ['five lines', [{ quantity: 10.5, unitPrice: 11.29 }, { quantity: 10.5, unitPrice: 2.24 }, { quantity: 5.5, unitPrice: 19.16 }, { quantity: 2.5, unitPrice: 8.6 }, { quantity: 5.5, unitPrice: 14.92 }]],
+  ]
+
+  for (const [label, items] of reproducers) {
+    it(`zeroes ${label} instead of printing a negative payable`, () => {
+      const t = computeQuoteTotals({ items, ...full })
+      expect(t.net).toBe(0)
+      expect(t.total).toBe(0)
+    })
+  }
+
+  it('leaves a partial discount untouched — the cap must not fire early', () => {
+    // positive control: without it, a cap that clamped everything to zero would
+    // satisfy all four assertions above
+    const t = computeQuoteTotals({
+      items: [{ quantity: 15, unitPrice: 37 }],
+      discountType: 'percent', discountValue: 5, shippingPrice: 0,
+      vatMode: 'before', vatRatePercent: 18,
+    })
+    expect(t.discountAmount).toBe(27.75)
+    expect(t.net).toBe(527.25)
   })
 })
 
