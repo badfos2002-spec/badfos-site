@@ -475,7 +475,12 @@ describe('ORCH #1 — saving twice must not shave the shipping off the total', (
     await click(/הדפסה|PDF/)
     await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
     const after = document.getElementById('quote-print-sheet')!.textContent ?? ''
-    expect(after).toBe(before)
+    // The quote NUMBER legitimately differs between the two fixtures, so it is
+    // stripped; every amount must be byte-identical. Stripping one known-variable
+    // token is not the same as loosening the comparison — the whole rest of the
+    // document, amounts included, is still compared exactly.
+    const money = (t: string) => t.replace(/Q-\d+/g, 'Q-N')
+    expect(money(after)).toBe(money(before))
   })
 })
 
@@ -497,6 +502,21 @@ describe('ORCH #2 — an exempt-date quote is printed and summarised without VAT
     const t = document.getElementById('quote-print-sheet')!.textContent ?? ''
     expect(t).not.toContain('33.9')
     expect(t).not.toContain('338.98')
+  })
+
+  it('stores the same total it prints — not the grossed-up one', async () => {
+    // ORCH: buildDocData kept `totals.total`, so a 10 × ₪40 quote dated before
+    // 1.11.2026 was STORED as 472 (400 + 18% VAT it may not charge) while the
+    // document printed 400. The saved number and the printed number must be one
+    // number. No difference in incl mode, where total IS enteredTotal.
+    db.getAllQuotes.mockResolvedValue([exemptQuote])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    fireEvent.click(modeButton('before')!)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.updateQuote).toHaveBeenCalled())
+    expect((db.updateQuote.mock.calls[0][1] as DocData).total).toBe(400)
+    expect(document.getElementById('quote-print-sheet')!.textContent ?? '').toContain('₪400')
   })
 
   it('shows no VAT rows in the editor summary for an exempt-date quote', async () => {
