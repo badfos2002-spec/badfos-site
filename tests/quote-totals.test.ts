@@ -6,6 +6,7 @@ import {
   type QuoteTotalsInput,
   type QuoteVatMode,
 } from '@/lib/quote-totals'
+import { round2 } from '@/lib/order-sanitize'
 import type { QuoteDiscountType } from '@/lib/types'
 
 // TICKET-073 — quotes in עוסק מורשה format.
@@ -542,36 +543,62 @@ describe('formatQuoteAmount — two decimals or none', () => {
   })
 })
 
-describe('the entered subtotal rounds the SUM once, never per line', () => {
-  // The property sweep cannot see this: its generator uses whole quantities and
-  // one-decimal prices, so q × p already has one decimal and per-line rounding
-  // is identical to rounding once. The form allows BOTH a fractional quantity
-  // (step="0.5") and a three-decimal price, so this is reachable, not academic.
-  // Measured in node: once=0.99 against per-line=1.00, and once=0.05 against 0.06.
+describe('which rounding each mode owes the customer — same input, two answers', () => {
+  // ORCH's ruling, and it corrects an inverted assertion of mine. The two modes
+  // owe the customer DIFFERENT things on the very same input, and 1.5 × ₪0.33
+  // is where they separate (the property sweep cannot reach it: whole
+  // quantities × one-decimal prices make per-line and once-rounding identical).
+  //
+  //   before: the document shows a line per row, so net MUST equal the sum of
+  //           the rows as printed — ₪0.50 + ₪0.50 = ₪1.00. Asserting 0.99 here
+  //           would print a column that does not add up, which is finding 2's
+  //           defect in the opposite direction. No stored quote is in this mode
+  //           (every quote saved to date is VAT-inclusive), so nothing moves.
+  //   incl:   the payable total is anchored on the sum rounded ONCE, which is
+  //           exactly the 45ff858 calculation — ₪0.99. The frozen-copy anchor
+  //           belongs here and only here.
+  const rows = (q: number, p: number, n: number) => Array.from({ length: n }, () => ({ quantity: q, unitPrice: p }))
   const at = (vatMode: QuoteVatMode) => ({ discountType: 'none' as const, discountValue: 0, shippingPrice: 0, vatMode, vatRatePercent: 18 })
 
-  it('two lines of 1.5 × ₪0.33 total ₪0.99, not ₪1.00', () => {
-    const t = computeQuoteTotals({
-      items: [{ quantity: 1.5, unitPrice: 0.33 }, { quantity: 1.5, unitPrice: 0.33 }],
-      ...at('before'),
-    })
-    expect(t.net).toBe(0.99)
+  it('before mode: two lines of 1.5 × ₪0.33 give a net of ₪1.00', () => {
+    const t = computeQuoteTotals({ items: rows(1.5, 0.33, 2), ...at('before') })
+    expect(t.net).toBe(1)
   })
 
-  it('three lines of 1.5 × ₪0.01 total ₪0.05, not ₪0.06', () => {
-    const t = computeQuoteTotals({
-      items: [{ quantity: 1.5, unitPrice: 0.01 }, { quantity: 1.5, unitPrice: 0.01 }, { quantity: 1.5, unitPrice: 0.01 }],
-      ...at('before'),
-    })
-    expect(t.net).toBe(0.05)
+  it('before mode: the net equals the sum of the lines AS PRINTED', () => {
+    // the real invariant — the column on the customer's page must add up
+    const t = computeQuoteTotals({ items: rows(1.5, 0.33, 2), ...at('before') })
+    expect(t.lines.map(l => l.lineTotal)).toEqual([0.5, 0.5])
+    expect(round2(t.lines.reduce((s, l) => s + l.lineTotal, 0))).toBe(t.net)
   })
 
-  it('matches the frozen base calculation on the same input — the anchor', () => {
-    // positive control tying it to what 45ff858 actually computed, so the pin
+  it('before mode: three lines of 1.5 × ₪0.01 give a net of ₪0.06', () => {
+    const t = computeQuoteTotals({ items: rows(1.5, 0.01, 3), ...at('before') })
+    expect(t.net).toBe(0.06)
+  })
+
+  it('incl mode: the same input is anchored on the once-rounded ₪0.99', () => {
+    const t = computeQuoteTotals({ items: rows(1.5, 0.33, 2), ...at('incl') })
+    expect(t.total).toBe(0.99)
+  })
+
+  it('incl mode: and ₪0.05 for the three-line case', () => {
+    const t = computeQuoteTotals({ items: rows(1.5, 0.01, 3), ...at('incl') })
+    expect(t.total).toBe(0.05)
+  })
+
+  it('incl mode: that anchor IS the frozen 45ff858 calculation', () => {
+    // positive control tying the pin to what the base actually computed, so it
     // cannot drift to whatever the new code happens to produce
-    const items = [{ quantity: 1.5, unitPrice: 0.33 }, { quantity: 1.5, unitPrice: 0.33 }]
+    const items = rows(1.5, 0.33, 2)
     const base = baseComputeTotals(items, 'none', 0, 0)
     expect(base.total).toBe(0.99)
-    expect(computeQuoteTotals({ items, ...at('before') }).net).toBe(base.total)
+    expect(computeQuoteTotals({ items, ...at('incl') }).total).toBe(base.total)
+  })
+
+  it('the two modes really do disagree on this input — positive control', () => {
+    const items = rows(1.5, 0.33, 2)
+    expect(computeQuoteTotals({ items, ...at('before') }).net)
+      .not.toBe(computeQuoteTotals({ items, ...at('incl') }).total)
   })
 })
