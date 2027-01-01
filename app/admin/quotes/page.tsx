@@ -16,6 +16,7 @@ import {
   quoteVatMode,
   quoteVatRatePercent,
   quoteSurvivesExpiry,
+  quoteShowsVat,
 } from '@/lib/quote-totals'
 import QuotePrintSheet, { type QuotePrintData } from './QuotePrintSheet'
 
@@ -178,6 +179,12 @@ export default function AdminQuotesPage() {
     loadQuotes()
   }, [loadQuotes])
 
+  // The עוסק פטור switch, and it is the DATE alone — not the mode. A quote
+  // dated before 1.11.2026 carries no VAT at all: the summary hides the VAT rows
+  // and the document prints the figures exactly as typed, undivided. Derived
+  // ONCE here so the screen and the customer's page can never disagree.
+  const showsVat = quoteShowsVat(inputToDate(quoteDate))
+
   const totals = computeQuoteTotals({
     items: items.map(it => ({ quantity: num(it.quantity), unitPrice: num(it.unitPrice) })),
     discountType,
@@ -186,6 +193,26 @@ export default function AdminQuotesPage() {
     vatMode,
     vatRatePercent,
   })
+
+  /**
+   * What the summary and the document actually show. An exempt-dated quote
+   * carries no VAT, so it shows the typed figures undivided; otherwise the
+   * pre-VAT column. Picked ONCE, so the screen and the customer's page cannot
+   * diverge — they diverged before exactly because each chose for itself.
+   */
+  const shown = showsVat
+    ? {
+        subtotal: totals.subtotal,
+        discountAmount: totals.discountAmount,
+        shippingPrice: totals.shippingPrice,
+        total: totals.total,
+      }
+    : {
+        subtotal: totals.enteredSubtotal,
+        discountAmount: totals.enteredDiscountAmount,
+        shippingPrice: totals.enteredShippingPrice,
+        total: totals.enteredTotal,
+      }
 
   const openNew = () => {
     setEditingId(null)
@@ -281,7 +308,13 @@ export default function AdminQuotesPage() {
       })),
     discountType,
     discountValue: num(discountValue),
-    shippingPrice: totals.shippingPrice,
+    // STORED IN THE BASIS THE OWNER TYPED, never `totals.shippingPrice`, which
+    // in incl mode has already been divided by 1.18. page.tsx:246 loads this
+    // field straight back into the entered box, so storing the divided value
+    // closed a loop that shaved the shipping off on every save:
+    // 976.80 → 971.46 → 967.63, measured over three rounds. Every quote saved
+    // before 073 holds the entered basis too, so this is also back-compatible.
+    shippingPrice: num(shipping),
     businessNumber: businessNumber.trim(),
     customerTaxId: customerTaxId.trim(),
     customerAddress: customerAddress.trim(),
@@ -292,8 +325,16 @@ export default function AdminQuotesPage() {
     quoteDate: Timestamp.fromDate(inputToDate(quoteDate)),
     validUntil: Timestamp.fromDate(inputToDate(validUntil)),
     notes: notes.trim(),
-    subtotal: totals.subtotal,
-    total: totals.total,
+    // Same basis as the stored total and as every pre-073 record. Its only
+    // quote-side readers are the printed sheet and handleDuplicate.
+    subtotal: totals.enteredSubtotal,
+    // `shown.total`, NEVER `totals.total`: the saved number and the printed
+    // number must be one number, and printData prints `shown.total`. On an
+    // exempt-dated «before» quote of 10 × ₪40, totals.total is 472 (400 grossed
+    // up by VAT the business may not charge at that date) while the document
+    // prints 400. Correct in all three branches: incl → enteredTotal, before with
+    // VAT → net + vat, exempt date → enteredTotal.
+    total: shown.total,
   })
 
   const handleSave = async (): Promise<boolean> => {
@@ -568,7 +609,7 @@ export default function AdminQuotesPage() {
         quoteDate: Timestamp.fromDate(inputToDate(todayStr())),
         validUntil: Timestamp.fromDate(inputToDate(plus14Str())),
         notes: q.notes ?? '',
-        subtotal: copied.subtotal,
+        subtotal: copied.enteredSubtotal,
         total: copied.total,
       })
       await loadQuotes()
@@ -614,18 +655,23 @@ export default function AdminQuotesPage() {
       .map((it, i) => ({
         description: it.description.trim(),
         quantity: num(it.quantity),
-        unitPrice: totals.lines[i]?.unitPrice ?? 0,
-        lineTotal: totals.lines[i]?.lineTotal ?? 0,
+        // An exempt-dated quote prints what was TYPED. Dividing it would show
+        // the customer a unit price they never agreed to and a column that does
+        // not add up: 10 × ₪40 came out 33.90 / 338.98 / 400.
+        unitPrice: showsVat ? (totals.lines[i]?.unitPrice ?? 0) : num(it.unitPrice),
+        lineTotal: showsVat
+          ? (totals.lines[i]?.lineTotal ?? 0)
+          : (totals.lines[i]?.enteredLineTotal ?? 0),
       }))
       .filter(it => it.description),
-    subtotal: totals.subtotal,
+    subtotal: shown.subtotal,
     discountLabel: discountType === 'percent' ? `הנחה ${num(discountValue)}%` : 'הנחה',
-    discountAmount: totals.discountAmount,
-    shippingPrice: totals.shippingPrice,
+    discountAmount: shown.discountAmount,
+    shippingPrice: shown.shippingPrice,
     net: totals.net,
     vat: totals.vat,
     vatRatePercent,
-    total: totals.total,
+    total: shown.total,
     customerTaxId: customerTaxId.trim(),
     customerAddress: customerAddress.trim(),
     paymentTerms: paymentTerms.trim(),
@@ -917,28 +963,41 @@ export default function AdminQuotesPage() {
                         placeholder="לדוגמה: חולצת כותנה שחורה + הדפסה קדמית"
                       />
                     </div>
-                    <Input
-                      type="number"
-                      min="0"
-                      inputMode="numeric"
-                      value={item.quantity}
-                      onChange={e => updateItem(i, 'quantity', e.target.value)}
-                      className="text-center"
-                      placeholder="כמות"
-                    />
-                    {/* On mobile there is no header row, so the basis has to be
-                        on the field itself — §Responsive of the ticket. */}
-                    <Input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      inputMode="decimal"
-                      aria-label={`מחיר ליחידה, ${vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}`}
-                      value={item.unitPrice}
-                      onChange={e => updateItem(i, 'unitPrice', e.target.value)}
-                      className="text-center"
-                      placeholder="₪ ליח׳"
-                    />
+                    {/* Each field is wrapped so its mobile label sits ABOVE it
+                        instead of consuming a grid cell and shifting the row. */}
+                    <div>
+                      <span className="sm:hidden block text-xs text-gray-500 mb-1">כמות</span>
+                      <Input
+                        type="number"
+                        min="0"
+                        inputMode="numeric"
+                        value={item.quantity}
+                        onChange={e => updateItem(i, 'quantity', e.target.value)}
+                        className="text-center"
+                        placeholder="כמות"
+                      />
+                    </div>
+                    <div>
+                      {/* At 390px there is no header row, the aria-label is
+                          invisible and the placeholder vanishes on the first
+                          keystroke — so the owner had NO visible text saying which
+                          basis they were typing in. Desktop unchanged: sm:hidden,
+                          and the header row carries it there. */}
+                      <span className="sm:hidden block text-xs text-gray-500 mb-1">
+                        {vatMode === 'incl' ? 'מחיר ליחידה, כולל מע״מ' : 'מחיר ליחידה, לפני מע״מ'}
+                      </span>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        inputMode="decimal"
+                        aria-label={`מחיר ליחידה, ${vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}`}
+                        value={item.unitPrice}
+                        onChange={e => updateItem(i, 'unitPrice', e.target.value)}
+                        className="text-center"
+                        placeholder="₪ ליח׳"
+                      />
+                    </div>
                     <div className="text-sm font-bold text-gray-900 text-center whitespace-nowrap">
                       {fmt(rowTotal)}
                     </div>
@@ -1043,37 +1102,47 @@ export default function AdminQuotesPage() {
           <div className="bg-white rounded-2xl shadow-lg p-6 sticky top-20">
             <h2 className="text-lg font-bold mb-4">סיכום</h2>
             <div className="space-y-2 text-sm">
-              {(totals.discountAmount > 0 || totals.shippingPrice > 0) && (
+              {(shown.discountAmount > 0 || shown.shippingPrice > 0) && (
                 <div className="flex justify-between text-gray-700">
                   <span>סכום ביניים</span>
-                  <span className="font-medium">{fmt(totals.subtotal)}</span>
+                  <span className="font-medium">{fmt(shown.subtotal)}</span>
                 </div>
               )}
-              {totals.discountAmount > 0 && (
+              {shown.discountAmount > 0 && (
                 <div className="flex justify-between text-green-700">
                   <span>{discountType === 'percent' ? `הנחה ${num(discountValue)}%` : 'הנחה'}</span>
-                  <span className="font-medium">-{fmt(totals.discountAmount)}</span>
+                  <span className="font-medium">-{fmt(shown.discountAmount)}</span>
                 </div>
               )}
-              {totals.shippingPrice > 0 && (
+              {shown.shippingPrice > 0 && (
                 <div className="flex justify-between text-gray-700">
                   <span>משלוח</span>
-                  <span className="font-medium">{fmt(totals.shippingPrice)}</span>
+                  <span className="font-medium">{fmt(shown.shippingPrice)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-gray-700 border-t border-gray-200 pt-2 mt-2">
-                <span>סה&quot;כ לפני מע&quot;מ</span>
-                <span className="font-medium">{fmt(totals.net)}</span>
-              </div>
-              <div className="flex justify-between text-gray-700">
-                <span>מע&quot;מ {vatRatePercent}%</span>
-                <span className="font-medium">{fmt(totals.vat)}</span>
-              </div>
+              {showsVat ? (
+                <>
+                  <div className="flex justify-between text-gray-700 border-t border-gray-200 pt-2 mt-2">
+                    <span>סה&quot;כ לפני מע&quot;מ</span>
+                    <span className="font-medium">{fmt(totals.net)}</span>
+                  </div>
+                  <div className="flex justify-between text-gray-700">
+                    <span>מע&quot;מ {vatRatePercent}%</span>
+                    <span className="font-medium">{fmt(totals.vat)}</span>
+                  </div>
+                </>
+              ) : null}
               <div className="flex justify-between items-center border-t border-gray-200 pt-3 mt-3">
-                <span className="font-bold text-gray-900">סה&quot;כ לתשלום, כולל מע&quot;מ</span>
-                <span className="text-2xl font-extrabold text-yellow-600">{fmt(totals.total)}</span>
+                <span className="font-bold text-gray-900">
+                  {showsVat ? 'סה״כ לתשלום, כולל מע״מ' : 'סה״כ לתשלום'}
+                </span>
+                <span className="text-2xl font-extrabold text-yellow-600">
+                  {fmt(shown.total)}
+                </span>
               </div>
-              <p className="text-xs text-gray-400 pt-1">{BUSINESS_LEGAL.vatStatus} {BUSINESS_LEGAL.vatNumber}</p>
+              {showsVat ? (
+                <p className="text-xs text-gray-400 pt-1">{BUSINESS_LEGAL.vatStatus} {BUSINESS_LEGAL.vatNumber}</p>
+              ) : null}
             </div>
           </div>
         </div>

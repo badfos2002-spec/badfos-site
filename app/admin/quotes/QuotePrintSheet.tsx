@@ -115,14 +115,15 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
           <div className="text-xs font-bold text-amber-600 mb-1">לכבוד</div>
           <div className="text-lg font-bold text-gray-900">{quote.customerName}</div>
           {quote.customerTaxId?.trim() ? (
-            <div className="text-sm text-gray-600">
-              {'\u05d7.\u05e4 / \u05e2.\u05de: '}
-              {/* block+w-fit, never inline-block: html2canvas drops inline-block text in RTL */}
-              <span className="block w-fit" dir="ltr">{quote.customerTaxId.trim()}</span>
+            // flex, never inline-block: html2canvas drops inline-block text in
+            // RTL, and a block+w-fit span pushed the number onto its own line
+            <div className="text-sm text-gray-600 flex gap-1">
+              <span>ח.פ / ע.מ:</span>
+              <span dir="ltr">{quote.customerTaxId.trim()}</span>
             </div>
           ) : null}
           {quote.customerAddress?.trim() ? (
-            <div className="text-sm text-gray-600">\u05db\u05ea\u05d5\u05d1\u05ea: {quote.customerAddress.trim()}</div>
+            <div className="text-sm text-gray-600">כתובת: {quote.customerAddress.trim()}</div>
           ) : null}
           <div className="text-sm text-gray-600 leading-relaxed">
             {quote.contactPerson ? <span>איש קשר: {quote.contactPerson}</span> : null}
@@ -142,11 +143,15 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
               <th className="py-2.5 px-3 text-center font-bold w-20">כמות</th>
               <th className="py-2.5 px-3 text-center font-bold w-28">
                 מחיר ליחידה
-                <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+                {showVat ? (
+                  <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+                ) : null}
               </th>
               <th className="py-2.5 px-3 text-center font-bold rounded-tl-lg w-28">
                 סה&quot;כ
-                <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+                {showVat ? (
+                  <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+                ) : null}
               </th>
             </tr>
           </thead>
@@ -172,7 +177,10 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
 
         {/* Totals */}
         <div className="flex justify-end mt-5">
-          <div className="w-72">
+          {/* w-80, not w-72: «סה״כ לתשלום, כולל מע״מ» wrapped to two lines
+              inside the orange bar on every single quote. ~24px of the 92px the
+              sheet had to lose to stay on one A4 page. */}
+          <div className="w-80">
             {hasAdjustments ? (
               <div className="flex justify-between py-1.5 text-sm text-gray-700">
                 <span>סכום ביניים</span>
@@ -204,7 +212,7 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
               </>
             ) : null}
             <div className="flex justify-between items-center mt-2 bg-amber-500 text-white rounded-lg px-4 py-2.5">
-              <span className="font-bold">{showVat ? 'סה״כ לתשלום, כולל מע״מ' : 'סה״כ לתשלום'}</span>
+              <span className="font-bold whitespace-nowrap">{showVat ? 'סה״כ לתשלום, כולל מע״מ' : 'סה״כ לתשלום'}</span>
               <span className="text-lg font-extrabold">{fmt(quote.total)}</span>
             </div>
           </div>
@@ -230,7 +238,9 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
         {quote.showSignature ? (
           <div className="mt-6 border border-gray-300 rounded-xl px-4 py-3">
             <div className="text-xs font-bold text-gray-700 mb-3">אישור הלקוח</div>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-5 text-xs text-gray-600">
+            {/* One row of four, not two of two: ~55px of the 92px the sheet had
+                to lose to fit on one A4 page. */}
+            <div className="grid grid-cols-4 gap-x-4 text-xs text-gray-600">
               <div className="border-b border-gray-400 pb-5">שם</div>
               <div className="border-b border-gray-400 pb-5">תאריך</div>
               <div className="border-b border-gray-400 pb-5">חתימה</div>

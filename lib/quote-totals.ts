@@ -63,6 +63,17 @@ export interface QuoteTotals {
    * quote up would invent VAT the business could not charge at the time.
    */
   enteredTotal: number
+  /**
+   * The line sum in the basis the owner TYPED, rounded once over the whole sum
+   * exactly as 45ff858 did. THIS is the figure that gets STORED, never the
+   * pre-VAT `subtotal`: every quote saved before 073 holds the entered basis
+   * (45ff858 page.tsx:101, `const shippingPrice = round2(num(shipping))`), and
+   * a stored record that mixes bases is divided a second time on the next load.
+   */
+  enteredSubtotal: number
+  /** The discount and the shipping as typed. Printed on an exempt-dated quote. */
+  enteredDiscountAmount: number
+  enteredShippingPrice: number
 }
 
 /** Mirrors the page's historic `num()`: junk and non-positive values are 0. */
@@ -90,7 +101,21 @@ export function computeQuoteTotals(input: QuoteTotalsInput): QuoteTotals {
   const enteredShipping = round2(amount(shippingPrice))
   const enteredTotal = round2(enteredSubtotal - enteredDiscount + enteredShipping)
 
-  /** In incl mode the typed figures carry VAT, so the document divides them out. */
+  /**
+   * In incl mode the typed figures carry VAT, so the document divides them out.
+   *
+   * THE TWO MODES ROUND DIFFERENTLY ON PURPOSE AND MUST NOT BE UNIFIED. On
+   * 1.5 × ₪0.33 twice: incl anchors the payable total on the sum rounded ONCE
+   * (₪0.99, the 45ff858 figure), while before sums the rows AS PRINTED
+   * (₪0.50 + ₪0.50 = ₪1.00), because §1 requires the customer's column to add
+   * up. Both are right, each for its own mode.
+   *
+   * Why before does NOT inherit the frozen anchor: the anchor exists to stop a
+   * SAVED quote's total from moving, and no saved quote is in before mode —
+   * `vatMode` did not exist before 073 and a missing mode resolves to incl (see
+   * quoteVatMode). There is nothing in before mode that can move. Without this
+   * paragraph the next reader sees two bases for one sum and unifies them.
+   */
   const preVat = (v: number) => (vatMode === 'incl' ? round2(v / factor) : round2(v))
 
   const lines = items.map(it => {
@@ -153,6 +178,9 @@ export function computeQuoteTotals(input: QuoteTotalsInput): QuoteTotals {
     vat,
     total: vatMode === 'incl' ? enteredTotal : round2(net + vat),
     enteredTotal,
+    enteredSubtotal,
+    enteredDiscountAmount: enteredDiscount,
+    enteredShippingPrice: enteredShipping,
   }
 }
 
