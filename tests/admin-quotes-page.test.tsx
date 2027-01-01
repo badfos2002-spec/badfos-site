@@ -96,6 +96,15 @@ const boxChecked = (label: RegExp): boolean | null => {
   return els.length > 0 ? els[0].checked : null
 }
 
+/**
+ * Counts the summary's VAT rows. A textContent scan, NOT getByText: the row
+ * renders `מע"מ {vatRatePercent}%` as three sibling text nodes, and getByText
+ * compares direct text nodes only — it reports «Unable to find» on a row that
+ * is plainly on screen, which says nothing about VAT being shown or hidden.
+ */
+const vatRowCount = (): number =>
+  Array.from(document.querySelectorAll('span')).filter(el => /מע.{0,2}מ\s*18%/.test(el.textContent ?? '')).length
+
 const openEditorForNewQuote = async () => {
   render(<AdminQuotesPage />)
   await click(/הצעה חדשה/)
@@ -357,5 +366,279 @@ describe('§5 list-side expiry — an approved quote is never deleted', () => {
     // than as the quote being gone, which is the whole point of this test
     expect(screen.queryAllByText(/Q-1002/).length).toBeGreaterThan(0)
     expect(screen.queryAllByText(/Q-1003/).length).toBe(0)
+  })
+})
+
+// ─── ORCH findings on d924917 ─────────────────────────────────────────────
+describe('ORCH #1 — saving twice must not shave the shipping off the total', () => {
+  // A REGRESSION 073 introduced. At 45ff858 the saved basis was the entered one
+  // (`const shippingPrice = round2(num(shipping))`), so every pre-073 quote
+  // holds entered figures — which makes «store what was typed» the
+  // back-compatible direction, not a preference.
+  //
+  // The loop: save divides by 1.18 → stores → page.tsx:246 loads it straight
+  // back into the ENTERED field → divides again. Measured 929.71 → 924.37 →
+  // 919.85. Asserted THROUGH THE SHEET as well as the saved object, because a
+  // fix to the save alone would leave the customer's document wrong.
+  const setUpThreeLineQuote = () => {
+    fireEvent.change(screen.getAllByPlaceholderText(/לדוגמה: מסעדת השף/)[0], { target: { value: 'מסעדת השף' } })
+    const rows: [string, string][] = [['15', '37'], ['7', '49.9'], ['3', '12.5']]
+    rows.forEach(([q, p], i) => {
+      if (i > 0) fireEvent.click(screen.getAllByRole('button', { name: /הוספת שורה/ })[0])
+      fireEvent.change(screen.getAllByPlaceholderText(/לדוגמה: חולצת כותנה/)[i], { target: { value: `פריט ${i}` } })
+      fireEvent.change(screen.getAllByPlaceholderText(/^כמות$/)[i], { target: { value: q } })
+      fireEvent.change(screen.getAllByPlaceholderText(/₪ ליח/)[i], { target: { value: p } })
+    })
+    // The shipping field carries neither placeholder nor label at 45ff858, so it
+    // is taken positionally as the LAST number input. Chosen because it resolves
+    // identically before and after the fix — a label-based query would make
+    // these four tests fail on «Unable to find» instead of on an amount.
+    const numbers = screen.getAllByRole('spinbutton')
+    fireEvent.change(numbers[numbers.length - 1], { target: { value: '35' } })
+  }
+
+  it('stores the shipping the owner typed, not the VAT-divided one', async () => {
+    await openEditorForNewQuote()
+    setUpThreeLineQuote()
+    fireEvent.click(modeButton('incl')!)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    const saved = db.createQuote.mock.calls[0][0] as DocData
+    expect(saved.shippingPrice).toBe(35)
+  })
+
+  it('stores a subtotal in the same basis as the stored total', async () => {
+    // Its only quote-side readers are the sheet and the duplicate, and until
+    // today it was the entered basis too. Mixing bases inside one stored record
+    // is what makes the reload divide a second time.
+    await openEditorForNewQuote()
+    setUpThreeLineQuote()
+    fireEvent.click(modeButton('incl')!)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    const saved = db.createQuote.mock.calls[0][0] as DocData
+    // 15×37 + 7×49.9 + 3×12.5 = 555 + 349.30 + 37.50 = 941.80 as typed
+    expect(saved.subtotal).toBe(941.8)
+  })
+
+  it('survives THREE save-reload rounds without the total drifting', async () => {
+    // A loop, not a second save: the drift compounds (929.71 → 924.37 → 919.85),
+    // so a single round understates it and a two-round test would still pass a
+    // fix that only halved the division.
+    await openEditorForNewQuote()
+    setUpThreeLineQuote()
+    fireEvent.click(modeButton('incl')!)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    const first = db.createQuote.mock.calls[0][0] as DocData
+    const seen: { total: unknown; shippingPrice: unknown }[] = [
+      { total: first.total, shippingPrice: first.shippingPrice },
+    ]
+    let carried = first
+
+    for (let round = 0; round < 2; round++) {
+      cleanup()
+      db.updateQuote.mockClear()
+      db.getAllQuotes.mockResolvedValue([legacyQuote({ id: `rt-${round}`, ...carried } as Partial<Quote>)])
+      render(<AdminQuotesPage />)
+      await click(/עריכה/)
+      await click(/הורדה כ-PDF|הדפסה/)
+      await waitFor(() => expect(db.updateQuote).toHaveBeenCalled())
+      carried = db.updateQuote.mock.calls[0][1] as DocData
+      seen.push({ total: carried.total, shippingPrice: carried.shippingPrice })
+    }
+
+    // every round identical to the first — reported as the whole series, so a
+    // failure names the drift rather than one mismatched pair
+    expect(seen).toEqual([seen[0], seen[0], seen[0]])
+  })
+
+  it('prints the same numbers on the document after a second save', async () => {
+    // The lead's point: a fix to the save alone would satisfy the assertions
+    // above while the customer's page shows a VAT-inclusive number sitting in
+    // a pre-VAT column. The document is the thing that reaches the customer.
+    await openEditorForNewQuote()
+    setUpThreeLineQuote()
+    fireEvent.click(modeButton('incl')!)
+    // One click saves AND opens the preview — the editor has no separate save
+    // button, so the document rendered here is the first save's.
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    const before = document.getElementById('quote-print-sheet')!.textContent ?? ''
+    const first = db.createQuote.mock.calls[0][0] as DocData
+    cleanup()
+
+    db.getAllQuotes.mockResolvedValue([legacyQuote({ id: 'rt2', ...first } as Partial<Quote>)])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הדפסה|PDF/)
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    const after = document.getElementById('quote-print-sheet')!.textContent ?? ''
+    expect(after).toBe(before)
+  })
+})
+
+describe('ORCH #2 — an exempt-date quote is printed and summarised without VAT', () => {
+  const exemptQuote = legacyQuote({
+    id: 'exempt-1',
+    quoteDate: stamp(new Date(2026, 9, 1)), // 1.10.2026, before the switch
+    items: [{ description: 'חולצות', quantity: 10, unitPrice: 40 }],
+    subtotal: 400,
+    total: 400,
+  } as Partial<Quote>)
+
+  it('prints the typed ₪40 and a ₪400 line, not 33.90 / 338.98', async () => {
+    db.getAllQuotes.mockResolvedValue([exemptQuote])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הדפסה|PDF/)
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    const t = document.getElementById('quote-print-sheet')!.textContent ?? ''
+    expect(t).not.toContain('33.9')
+    expect(t).not.toContain('338.98')
+  })
+
+  it('shows no VAT rows in the editor summary for an exempt-date quote', async () => {
+    db.getAllQuotes.mockResolvedValue([exemptQuote])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    expect(vatRowCount()).toBe(0)
+  })
+
+  it('still shows VAT rows for a מורשה-era quote — positive control', async () => {
+    db.getAllQuotes.mockResolvedValue([legacyQuote()])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    expect(vatRowCount()).toBe(1)
+  })
+})
+
+describe('ORCH #6 — on mobile the basis is a visible label, not an aria-label', () => {
+  // aria-label is invisible and the placeholder disappears on the first
+  // keystroke, so at 390px the owner had no text at all telling them which
+  // basis they were typing in. Desktop is unchanged.
+  it('renders a mobile-only label carrying the basis above the price field', async () => {
+    await openEditorForNewQuote()
+    const labels = screen.queryAllByText(/^מחיר ליחידה, לפני מע״מ$/)
+    expect(labels.length).toBe(1)
+    expect(labels[0].className).toContain('sm:hidden')
+  })
+
+  it('switches that label with the basis', async () => {
+    await openEditorForNewQuote()
+    fireEvent.click(modeButton('incl')!)
+    expect(screen.queryAllByText(/^מחיר ליחידה, כולל מע״מ$/).length).toBe(1)
+  })
+
+  it('renders a mobile-only כמות label so the row stays aligned', async () => {
+    await openEditorForNewQuote()
+    const labels = screen.queryAllByText(/^כמות$/)
+    expect(labels.some(l => l.className.includes('sm:hidden'))).toBe(true)
+  })
+})
+
+describe('§4 a saved quote keeps ITS rate — reviewer mutations C2b, C1c, C5b', () => {
+  // Every fixture until now carried rate 18, which is exactly QUOTE_VAT_PERCENT,
+  // so «reads the stored rate» and «reads the live constant» were
+  // indistinguishable and three mutations stayed green. 17 separates them.
+  const oldRate = legacyQuote({ id: 'rate-17', quoteNumber: 1077, vatRatePercent: 17 } as Partial<Quote>)
+
+  it('opens a 17% quote at 17%, not at the current constant', async () => {
+    db.getAllQuotes.mockResolvedValue([oldRate])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    expect(vatRowCount()).toBe(0) // the 18% row must NOT be there
+    expect(Array.from(document.querySelectorAll('span')).some(el => /17%/.test(el.textContent ?? ''))).toBe(true)
+  })
+
+  it('saves a 17% quote back at 17%', async () => {
+    db.getAllQuotes.mockResolvedValue([oldRate])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(db.updateQuote).toHaveBeenCalled())
+    expect((db.updateQuote.mock.calls[0][1] as DocData).vatRatePercent).toBe(17)
+  })
+
+  it('prints 17% on the document of a 17% quote', async () => {
+    db.getAllQuotes.mockResolvedValue([oldRate])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    const t = document.getElementById('quote-print-sheet')!.textContent ?? ''
+    expect(t).toContain('17%')
+    expect(t).not.toContain('18%')
+  })
+
+  it('does not leak the 17% rate into a brand-new quote', async () => {
+    db.getAllQuotes.mockResolvedValue([oldRate])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/לרשימה/)
+    await click(/הצעה חדשה/)
+    expect(vatRowCount()).toBe(1) // back to the current 18%
+  })
+
+  it('gives a duplicate the CURRENT rate, not the original 17%', async () => {
+    db.getAllQuotes.mockResolvedValue([oldRate])
+    render(<AdminQuotesPage />)
+    await click(/שכפול|שכפל/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    expect((db.createQuote.mock.calls[0][0] as DocData).vatRatePercent).toBe(18)
+  })
+})
+
+describe('duplicate carries the money fields — reviewer mutation C3d', () => {
+  const withShipping = legacyQuote({
+    id: 'dup-src', quoteNumber: 1088, shippingPrice: 35, showSignature: true,
+    total: 99999, // deliberately stale: a duplicate must recompute, never copy
+  } as Partial<Quote>)
+
+  it('recomputes the total instead of copying the stored one', async () => {
+    db.getAllQuotes.mockResolvedValue([withShipping])
+    render(<AdminQuotesPage />)
+    await click(/שכפול|שכפל/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    expect((db.createQuote.mock.calls[0][0] as DocData).total).not.toBe(99999)
+  })
+
+  it('carries the shipping the original was saved with', async () => {
+    db.getAllQuotes.mockResolvedValue([withShipping])
+    render(<AdminQuotesPage />)
+    await click(/שכפול|שכפל/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    expect((db.createQuote.mock.calls[0][0] as DocData).shippingPrice).toBe(35)
+  })
+
+  it('carries the signature flag', async () => {
+    db.getAllQuotes.mockResolvedValue([withShipping])
+    render(<AdminQuotesPage />)
+    await click(/שכפול|שכפל/)
+    await waitFor(() => expect(db.createQuote).toHaveBeenCalled())
+    expect((db.createQuote.mock.calls[0][0] as DocData).showSignature).toBe(true)
+  })
+})
+
+describe('the signature area reaches the document through printData — mutation C5c', () => {
+  it('prints the approval block when the quote carries the flag', async () => {
+    // The sheet tests feed the prop directly, so they never exercised the path
+    // from the editor to the document. This one goes through printData.
+    db.getAllQuotes.mockResolvedValue([legacyQuote({ id: 'sig', showSignature: true } as Partial<Quote>)])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    expect(document.getElementById('quote-print-sheet')!.textContent ?? '').toContain('אישור הלקוח')
+  })
+
+  it('omits it when the flag is off — positive control', async () => {
+    db.getAllQuotes.mockResolvedValue([legacyQuote({ id: 'nosig', showSignature: false } as Partial<Quote>)])
+    render(<AdminQuotesPage />)
+    await click(/עריכה/)
+    await click(/הורדה כ-PDF|הדפסה/)
+    await waitFor(() => expect(document.getElementById('quote-print-sheet')).not.toBeNull())
+    expect(document.getElementById('quote-print-sheet')!.textContent ?? '').not.toContain('אישור הלקוח')
   })
 })

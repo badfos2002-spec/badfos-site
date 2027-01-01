@@ -265,3 +265,69 @@ describe('QuotePrintSheet — html2canvas RTL constraint', () => {
     expect(offenders.map(el => el.getAttribute('class'))).toEqual([])
   })
 })
+
+// ─── ORCH findings 2 + 3, on d924917 ──────────────────────────────────────
+describe('ORCH #3 — the customer document prints Hebrew words, not escape codes', () => {
+  it('prints the word כתובת above the address', () => {
+    render(<QuotePrintSheet quote={data({ customerAddress: 'הרצל 10, תל אביב' })} />)
+    expect(sheetText()).toContain('כתובת')
+  })
+
+  it('never prints a literal \\u escape to the customer', () => {
+    // The real defect: line 125 held `כת...` as raw JSX TEXT, which
+    // React prints verbatim. Counted as a substring of the rendered document,
+    // not read off the source, so it fails on what the customer would see.
+    render(<QuotePrintSheet quote={data({ customerAddress: 'הרצל 10, תל אביב', customerTaxId: '514999888' })} />)
+    expect(sheetText()).not.toContain('\\u05')
+  })
+
+  it('still prints the address itself', () => {
+    // positive control: without it, a sheet that dropped the address entirely
+    // would satisfy both assertions above
+    render(<QuotePrintSheet quote={data({ customerAddress: 'הרצל 10, תל אביב' })} />)
+    expect(sheetText()).toContain('הרצל 10, תל אביב')
+  })
+})
+
+describe('ORCH #2 — a עוסק פטור quote prints the typed figures, undivided', () => {
+  // 10 × ₪40 typed on a quote dated before 1.11.2026. Measured on d924917 the
+  // document printed 33.90 / 338.98 / 400: the column did not add up AND the
+  // unit price the customer agreed to had changed. The saved number and the
+  // printed number must be the same number.
+  const exempt = data({
+    quoteDate: EXEMPT,
+    items: [{ description: 'חולצות', quantity: 10, unitPrice: 40, lineTotal: 400 }],
+    subtotal: 400,
+    net: 400,
+    vat: 0,
+    total: 400,
+  })
+
+  it('prints the typed unit price', () => {
+    render(<QuotePrintSheet quote={exempt} />)
+    expect(sheetText()).toContain('₪40')
+  })
+
+  it('prints a line sum that equals quantity × the printed unit price', () => {
+    render(<QuotePrintSheet quote={exempt} />)
+    expect(sheetText()).toContain('₪400')
+  })
+
+  it('never prints the VAT-divided figures on an exempt-date quote', () => {
+    render(<QuotePrintSheet quote={exempt} />)
+    const t = sheetText()
+    expect(t).not.toContain('33.9')
+    expect(t).not.toContain('338.98')
+  })
+
+  it('does not caption the table columns «לפני מע״מ» when no VAT is shown', () => {
+    render(<QuotePrintSheet quote={exempt} />)
+    expect(sheetText()).not.toContain('לפני מע״מ')
+    expect(sheetText()).not.toContain('לפני מע"מ')
+  })
+
+  it('still captions them on a מורשה-era quote — positive control', () => {
+    render(<QuotePrintSheet quote={data()} />)
+    expect(sheetText()).toContain('לפני מע')
+  })
+})

@@ -541,3 +541,37 @@ describe('formatQuoteAmount — two decimals or none', () => {
     expect(formatQuoteAmount(2955.9)).toBe('₪2,955.90')
   })
 })
+
+describe('the entered subtotal rounds the SUM once, never per line', () => {
+  // The property sweep cannot see this: its generator uses whole quantities and
+  // one-decimal prices, so q × p already has one decimal and per-line rounding
+  // is identical to rounding once. The form allows BOTH a fractional quantity
+  // (step="0.5") and a three-decimal price, so this is reachable, not academic.
+  // Measured in node: once=0.99 against per-line=1.00, and once=0.05 against 0.06.
+  const at = (vatMode: QuoteVatMode) => ({ discountType: 'none' as const, discountValue: 0, shippingPrice: 0, vatMode, vatRatePercent: 18 })
+
+  it('two lines of 1.5 × ₪0.33 total ₪0.99, not ₪1.00', () => {
+    const t = computeQuoteTotals({
+      items: [{ quantity: 1.5, unitPrice: 0.33 }, { quantity: 1.5, unitPrice: 0.33 }],
+      ...at('before'),
+    })
+    expect(t.net).toBe(0.99)
+  })
+
+  it('three lines of 1.5 × ₪0.01 total ₪0.05, not ₪0.06', () => {
+    const t = computeQuoteTotals({
+      items: [{ quantity: 1.5, unitPrice: 0.01 }, { quantity: 1.5, unitPrice: 0.01 }, { quantity: 1.5, unitPrice: 0.01 }],
+      ...at('before'),
+    })
+    expect(t.net).toBe(0.05)
+  })
+
+  it('matches the frozen base calculation on the same input — the anchor', () => {
+    // positive control tying it to what 45ff858 actually computed, so the pin
+    // cannot drift to whatever the new code happens to produce
+    const items = [{ quantity: 1.5, unitPrice: 0.33 }, { quantity: 1.5, unitPrice: 0.33 }]
+    const base = baseComputeTotals(items, 'none', 0, 0)
+    expect(base.total).toBe(0.99)
+    expect(computeQuoteTotals({ items, ...at('before') }).net).toBe(base.total)
+  })
+})
