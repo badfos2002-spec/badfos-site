@@ -8,15 +8,29 @@ export interface QuotePrintData {
   quoteDate: Date
   validUntil: Date
   customerName: string
+  /** TICKET-073 — the CUSTOMER's ח.פ / ע.מ. Never `businessNumber`, which is
+   *  this business's own old עוסק פטור number. Optional. */
+  customerTaxId?: string
+  customerAddress?: string
   contactPerson?: string
   phone?: string
   email?: string
-  items: { description: string; quantity: number; unitPrice: number }[]
+  /** `lineTotal` is the row sum BEFORE VAT, handed in already computed. The
+   *  sheet must never derive it as quantity × unitPrice: in VAT-inclusive mode
+   *  the printed unit price is rounded for display, and 31.36 × 15 = 470.40
+   *  where the real line is 470.34. */
+  items: { description: string; quantity: number; unitPrice: number; lineTotal?: number }[]
   subtotal: number
   discountLabel: string // '' when no discount
   discountAmount: number
   shippingPrice: number
+  /** Total before VAT, the VAT itself, and the rate this quote was made with. */
+  net?: number
+  vat?: number
+  vatRatePercent?: number
   total: number
+  paymentTerms?: string
+  showSignature?: boolean
   businessNumber?: string
   notes?: string
 }
