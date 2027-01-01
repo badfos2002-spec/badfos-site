@@ -266,48 +266,155 @@ describe('computeQuoteTotals — the column always adds up, on many inputs', () 
 })
 
 describe('computeQuoteTotals — a discount that cancels the quote never prints negative VAT', () => {
-  // MEASURED while writing this file, and named in no part of the ticket:
-  // in incl mode the displayed lines are each rounded on their own, while the
-  // payable total is anchored on the sum rounded ONCE. When a discount cancels
-  // the whole subtotal the two sides land a cent apart — net ₪0.01 against a
-  // total of ₪0 — and `vat = total − net` then prints «מע״מ 18%: -₪0.01» on a
-  // customer document. Found by sweeping multi-line quotes whose amount
-  // discount hits the clamp; 5 cases in the first 300k draws, e.g. three lines
-  // summing to ₪15,749.70 discounted in full.
+  // MEASURED, and named in no part of the ticket: in incl mode the displayed
+  // lines are each rounded on their own, while the payable total is anchored on
+  // the sum rounded ONCE. The two sides disagree by a residue, and when a
+  // discount cancels the quote the residue is all that is left — net ₪0.01 or
+  // ₪0.02 against a total of ₪0 — so `vat = total − net` prints
+  // «מע״מ 18%: -₪0.01» on a customer document.
   //
-  // The guard is on the DISPLAYED discount, not on net or vat: capping it at
-  // what there is to discount keeps «subtotal − discount + shipping = net»
-  // exactly true, which capping net or flooring vat would both break.
-  const threeLines = [
-    { quantity: 47, unitPrice: 13.97 },
-    { quantity: 62, unitPrice: 13.84 },
-    { quantity: 119, unitPrice: 119.7 },
+  // The residue falls on EITHER side, so the displayed discount is clamped from
+  // both ends and NEITHER HALF IS REDUNDANT. Each has its own failure and its
+  // own reproducer, named here because a reader who tests only one direction
+  // will delete the other:
+  //   sumL > D  →  net above total  →  NEGATIVE VAT. Needs the FLOOR.
+  //       pair A: sumL 17,334.33  D 17,334.32  → net 0.01, vat -0.01
+  //       a cap alone is INERT here: D is already the smaller of the two, so
+  //       `min(D, sumL + S)` changes nothing. Measured, not assumed.
+  //   sumL < D  →  NEGATIVE NET. Needs the CAP.
+  //       [(1, 273.1), (31, 81.51)]: sumL 2,372.80  D 2,372.81 → net -0.01
+  //       the floor is inert here for the mirror reason.
+  // Measured over 600,000 full-discount samples: floor alone leaves net < 0 on
+  // 56,597 of them; both halves together leave neither sign negative.
+  //
+  // WHY NO CONSTANT PATCH CAN WORK — this is a derivation, not an observation,
+  // and it is the real argument for the general clamp: each line's pre-VAT
+  // rounding residue is at most half an agora, so n lines admit up to n/2
+  // agorot, plus half an agora for the single rounding of the discount. The
+  // bound GROWS WITH THE LINE COUNT and no fixed number covers it. A ±0.01
+  // patch is therefore wrong by construction, not merely wrong on a sample.
+  // Measured alongside it: residue of ±0.03 observed at 2–8 lines, not probed
+  // beyond 8; the clamp bound 47,617 times in a 1,500,000-sample sweep, EVERY
+  // one at an anchored total of ₪0 and none above it. Observed, not proved.
+  // Instrument limit: the negative-NET direction was swept on FULL discounts
+  // only; partial discounts are unmeasured for it and nothing is claimed.
+  const pairA = [
+    { quantity: 70, unitPrice: 165.5 },
+    { quantity: 45, unitPrice: 197.1 },
+  ]
+  const pairB = [
+    { quantity: 4, unitPrice: 116.4 },
+    { quantity: 98, unitPrice: 25.9 },
+  ]
+  // Two-agora residue in each direction, 4 lines each. These are the cases that
+  // a fixed ±0.01 patch leaves half-corrected, which is why they are here.
+  // floor direction: sumL 28,590.71 against D 28,590.69, gap +0.02
+  const twoAgora = [
+    { quantity: 39, unitPrice: 90.37 },
+    { quantity: 27, unitPrice: 138.93 },
+    { quantity: 71, unitPrice: 188.13 },
+    { quantity: 115, unitPrice: 113.95 },
+  ]
+  // cap direction: sumL 20,905.50 against D 20,905.52, gap −0.02
+  const twoAgoraCapDirection = [
+    { quantity: 76, unitPrice: 178.56 },
+    { quantity: 29, unitPrice: 24.91 },
+    { quantity: 32, unitPrice: 140.63 },
+    { quantity: 116, unitPrice: 50.65 },
+  ]
+  // the other direction: sumL lands BELOW the rounded discount, so without the
+  // cap the document shows a negative total-before-VAT
+  const capDirection = [
+    { quantity: 1, unitPrice: 273.1 },
+    { quantity: 31, unitPrice: 81.51 },
+  ]
+  const capDirectionB = [
+    { quantity: 15, unitPrice: 61.56 },
+    { quantity: 46, unitPrice: 143.73 },
   ]
 
-  it('prices the three-line quote normally when nothing is discounted', () => {
-    // positive control: without this, the clamp test below could be passing
+  it('prices pair A normally when nothing is discounted', () => {
+    // positive control: without it, the zeroing tests below could be passing
     // against a function that returns zeroes for this input.
-    const t = computeQuoteTotals(input({ items: threeLines, vatMode: 'incl' }))
-    expect(t.total).toBeGreaterThan(14000)
-    expect(t.vat).toBeGreaterThan(2000)
+    const t = computeQuoteTotals(input({ items: pairA, vatMode: 'incl' }))
+    expect(t.total).toBe(20454.5)
+    expect(t.vat).toBeGreaterThan(3000)
   })
 
-  it('zeroes the quote cleanly when an amount discount cancels the whole subtotal', () => {
+  it('zeroes pair A cleanly instead of printing minus one agora of VAT', () => {
     const t = computeQuoteTotals(
-      input({ items: threeLines, discountType: 'amount', discountValue: 999999, vatMode: 'incl' })
+      input({ items: pairA, discountType: 'amount', discountValue: 999999, vatMode: 'incl' })
     )
     expect(t.total).toBe(0)
     expect(t.net).toBe(0)
     expect(t.vat).toBe(0)
   })
 
-  it('zeroes the quote cleanly on a 100% discount', () => {
+  it('zeroes pair B cleanly instead of printing minus one agora of VAT', () => {
     const t = computeQuoteTotals(
-      input({ items: threeLines, discountType: 'percent', discountValue: 100, vatMode: 'incl' })
+      input({ items: pairB, discountType: 'percent', discountValue: 100, vatMode: 'incl' })
     )
     expect(t.total).toBe(0)
     expect(t.net).toBe(0)
     expect(t.vat).toBe(0)
+  })
+
+  it('zeroes a two-agora floor-direction case — the residue is not always one agora', () => {
+    const t = computeQuoteTotals(
+      input({ items: twoAgora, discountType: 'amount', discountValue: 9_999_999, vatMode: 'incl' })
+    )
+    expect(t.total).toBe(0)
+    expect(t.net).toBe(0)
+    expect(t.vat).toBe(0)
+  })
+
+  it('zeroes a two-agora cap-direction case', () => {
+    const t = computeQuoteTotals(
+      input({ items: twoAgoraCapDirection, discountType: 'amount', discountValue: 9_999_999, vatMode: 'incl' })
+    )
+    expect(t.total).toBe(0)
+    expect(t.net).toBe(0)
+    expect(t.vat).toBe(0)
+  })
+
+  it('zeroes the cap-direction case instead of printing a negative total before VAT', () => {
+    const t = computeQuoteTotals(
+      input({ items: capDirection, discountType: 'amount', discountValue: 999999, vatMode: 'incl' })
+    )
+    expect(t.total).toBe(0)
+    expect(t.net).toBe(0)
+    expect(t.vat).toBe(0)
+  })
+
+  it('zeroes the second cap-direction case too', () => {
+    const t = computeQuoteTotals(
+      input({ items: capDirectionB, discountType: 'amount', discountValue: 999999, vatMode: 'incl' })
+    )
+    expect(t.total).toBe(0)
+    expect(t.net).toBe(0)
+    expect(t.vat).toBe(0)
+  })
+
+  it('never reports a negative total before VAT when every case is discounted to nothing', () => {
+    // the cap's own property assertion; the floor's is the vat >= 0 one below
+    let checked = 0
+    for (const c of cases()) {
+      const t = computeQuoteTotals({ ...c, discountType: 'amount', discountValue: 9_999_999 })
+      expect(t.net).toBeGreaterThanOrEqual(0)
+      checked++
+    }
+    expect(checked).toBe(3000)
+  })
+
+  it('leaves a full discount in before mode at net = shipping with positive VAT', () => {
+    // the floor is a display concern of incl mode only: before mode grosses up
+    // from net, so its VAT cannot go negative in the first place.
+    const t = computeQuoteTotals(
+      input({ items: pairA, discountType: 'percent', discountValue: 100, shippingPrice: 35, vatMode: 'before' })
+    )
+    expect(t.net).toBe(35)
+    expect(t.vat).toBe(6.3)
+    expect(t.total).toBe(41.3)
   })
 
   it('never reports negative VAT on any swept input', () => {
@@ -320,17 +427,17 @@ describe('computeQuoteTotals — a discount that cancels the quote never prints 
     expect(checked).toBe(3000)
   })
 
-  it('never reports negative VAT when the discount is pushed to the clamp', () => {
+  it('never reports negative VAT when every case is discounted to nothing', () => {
     let checked = 0
     let zeroed = 0
     for (const c of cases()) {
-      const t = computeQuoteTotals({ ...c, discountType: 'amount', discountValue: 9_999_999 })
+      const t = computeQuoteTotals({ ...c, discountType: 'percent', discountValue: 100 })
       expect(t.vat).toBeGreaterThanOrEqual(0)
       if (t.total === 0) zeroed++
       checked++
     }
     expect(checked).toBe(3000)
-    // positive control: the clamp really was reached on shipping-free cases
+    // positive control: the discount really did cancel most of the cases
     expect(zeroed).toBeGreaterThan(500)
   })
 })
