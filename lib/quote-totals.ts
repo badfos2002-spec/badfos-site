@@ -136,6 +136,16 @@ export function computeQuoteTotals(input: QuoteTotalsInput): QuoteTotals {
   const shipping = preVat(enteredShipping)
   let discountAmount = preVat(enteredDiscount)
 
+  // THE CAP APPLIES IN BOTH MODES. A discount may never exceed the column it is
+  // subtracted from, and in before mode it could: it is capped at
+  // `enteredSubtotal` (the sum rounded ONCE) while `subtotal` is the per-line
+  // sum, which runs an agora lower. [[4.5, 6.18], [5.5, 19.15]] fully
+  // discounted printed net -0.01 and total -0.01 on the customer's document.
+  // The FLOOR stays incl-only: before mode has no anchored total to floor
+  // against. Measured inert on partial discounts (D 27.75 against 555).
+  const available = round2(subtotal + shipping)
+  discountAmount = Math.min(discountAmount, available)
+
   if (vatMode === 'incl') {
     // THE DISPLAYED DISCOUNT ABSORBS THE ROUNDING RESIDUE, so the displayed
     // column sums to the anchored total. Without this the customer's document
@@ -159,7 +169,6 @@ export function computeQuoteTotals(input: QuoteTotalsInput): QuoteTotals {
     // and no constant covers it. (±0.03 has been observed at 2–8 lines.)
     // Observed, not proved: it has only ever been reached at an anchored total
     // of zero, over a 1,500,000-sample sweep.
-    const available = round2(subtotal + shipping)
     const residueFloor = round2(available - enteredTotal)
     discountAmount = Math.min(Math.max(discountAmount, residueFloor), available)
   }
