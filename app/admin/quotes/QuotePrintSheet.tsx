@@ -177,10 +177,15 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
 
         {/* Totals */}
         <div className="flex justify-end mt-5">
-          {/* w-80, not w-72: «סה״כ לתשלום, כולל מע״מ» wrapped to two lines
-              inside the orange bar on every single quote. ~24px of the 92px the
-              sheet had to lose to stay on one A4 page. */}
-          <div className="w-80">
+          {/* w-96, not w-72: «סה״כ לתשלום, כולל מע״מ» wrapped to two lines
+              inside the orange bar on every single quote (~24px of the 92px the
+              sheet had to lose to stay on one A4 page).
+              w-80 fixed the wrap but not the crowding: with whitespace-nowrap a
+              large total butts against its own label — measured ₪12,263.15 at a
+              3px gap and ₪122,631.50 at 0, spilling out of the padding. w-96
+              leaves room for a six-figure total. Layout only, so no vitest
+              assertion: jsdom has no layout engine and every box measures 0. */}
+          <div className="w-96">
             {hasAdjustments ? (
               <div className="flex justify-between py-1.5 text-sm text-gray-700">
                 <span>סכום ביניים</span>
