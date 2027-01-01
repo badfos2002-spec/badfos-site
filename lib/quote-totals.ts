@@ -3,21 +3,25 @@
  * The editor page, the print sheet, saving and duplication all call this;
  * there is no VAT arithmetic anywhere else.
  *
- * SKELETON STATE (first commit of the ticket): every function below returns
- * today's pre-ticket behaviour in the ticket's final SHAPE, so that the tests
- * committed next fail on their own assertions (a value mismatch) instead of on
- * a missing module. The placeholder answers are deliberately the pre-ticket
- * ones — including the two dangerous defaults the ticket exists to remove
- * (a missing mode read as «before», a missing rate read from the live
- * constant). Those placeholders are what the back-compat tests must kill.
+ * The two modes are NOT one formula, and unifying them is the likeliest way
+ * this file goes wrong:
+ *   before: net = lines − discount + shipping ; vat = round2(net × rate) ; total = net + vat
+ *   incl:   total = the entered sum, EXACT    ; net = Σ of the DISPLAYED parts ; vat = total − net
+ * In incl mode VAT is NOT rate% of net — it is the remainder once the payable
+ * amount is pinned to the agora, which is what the customer actually agreed to.
+ * Rounded to agorot the two happen to coincide on every example in the ticket,
+ * so the table is NOT a detector for the unification; 10 × ₪23 is
+ * (net 194.92, vat 35.08, total 230 — a unified formula gives 35.09 / 230.01).
  */
 
 import { round2 } from './order-sanitize'
 import { QUOTE_VAT_PERCENT } from './constants'
-import type { QuoteDiscountType, QuoteStatus } from './types'
+import type { QuoteDiscountType, QuoteStatus, QuoteVatMode } from './types'
 
-/** Which basis the typed-in prices are expressed in. */
-export type QuoteVatMode = 'before' | 'incl'
+/** Which basis the typed-in prices are expressed in. Declared in lib/types.ts
+ *  beside the Quote it is stored on, and re-exported here because this module
+ *  is where it is given meaning. */
+export type { QuoteVatMode } from './types'
 
 export interface QuoteTotalsInput {
   items: { quantity: number; unitPrice: number }[]
@@ -67,40 +71,109 @@ function amount(n: number): number {
 }
 
 export function computeQuoteTotals(input: QuoteTotalsInput): QuoteTotals {
-  const { items, discountType, discountValue, shippingPrice } = input
+  const { items, discountType, discountValue, shippingPrice, vatMode, vatRatePercent } = input
+  const rate = amount(vatRatePercent)
+  const factor = 1 + rate / 100
 
-  const subtotal = round2(
+  // THE ENTERED BASIS — byte-for-byte the calculation this page shipped with at
+  // 45ff858. It rounds the SUM ONCE over unrounded q × p; it does NOT round per
+  // line. Do not rebuild it from the rounded lines below: on a fractional
+  // quantity or a three-decimal price the two differ by an agora, and THIS one
+  // is what the stored `total` of every quote since 1.11.2026 already equals.
+  const enteredSubtotal = round2(
     items.reduce((sum, it) => sum + amount(it.quantity) * amount(it.unitPrice), 0)
   )
   const dv = amount(discountValue)
-  let discountAmount = 0
-  if (discountType === 'percent') discountAmount = round2((subtotal * Math.min(dv, 100)) / 100)
-  if (discountType === 'amount') discountAmount = round2(Math.min(dv, subtotal))
-  const shipping = round2(amount(shippingPrice))
-  const total = round2(subtotal - discountAmount + shipping)
+  let enteredDiscount = 0
+  if (discountType === 'percent') enteredDiscount = round2((enteredSubtotal * Math.min(dv, 100)) / 100)
+  if (discountType === 'amount') enteredDiscount = round2(Math.min(dv, enteredSubtotal))
+  const enteredShipping = round2(amount(shippingPrice))
+  const enteredTotal = round2(enteredSubtotal - enteredDiscount + enteredShipping)
+
+  /** In incl mode the typed figures carry VAT, so the document divides them out. */
+  const preVat = (v: number) => (vatMode === 'incl' ? round2(v / factor) : round2(v))
+
+  const lines = items.map(it => {
+    const quantity = amount(it.quantity)
+    const enteredLineTotal = round2(quantity * amount(it.unitPrice))
+    const lineTotal = preVat(enteredLineTotal)
+    return {
+      // Display only. Multiplying it back by the quantity does NOT give
+      // `lineTotal`: 31.36 × 15 = 470.40 where the line is 470.34, and grossing
+      // that up reaches 555.07 against an agreed 555.
+      unitPrice: quantity > 0 ? round2(lineTotal / quantity) : preVat(amount(it.unitPrice)),
+      lineTotal,
+      enteredLineTotal,
+    }
+  })
+
+  const subtotal = round2(lines.reduce((sum, l) => sum + l.lineTotal, 0))
+  const shipping = preVat(enteredShipping)
+  let discountAmount = preVat(enteredDiscount)
+
+  if (vatMode === 'incl') {
+    // THE DISPLAYED DISCOUNT ABSORBS THE ROUNDING RESIDUE, so the displayed
+    // column sums to the anchored total. Without this the customer's document
+    // can show a negative VAT line or a negative total-before-VAT.
+    //
+    // Why: the lines are each rounded on their own while the payable total is
+    // anchored on the sum rounded once, so Σ lines lands either side of the
+    // once-rounded discount. BOTH BOUNDS ARE LOAD-BEARING and each has its own
+    // measured reproducer — delete either and one sign goes negative:
+    //   Σ lines > discount → net above total → NEGATIVE VAT. The lower bound.
+    //       [(70, 165.5), (45, 197.1)] fully discounted: Σ 17,334.33 against
+    //       17,334.32 → net 0.01, vat −0.01. An upper bound alone is INERT
+    //       here, because the discount is already the smaller of the two.
+    //   Σ lines < discount → NEGATIVE NET. The upper bound.
+    //       [(1, 273.1), (31, 81.51)] fully discounted: Σ 2,372.80 against
+    //       2,372.81 → net −0.01. The lower bound is inert here, mirror-wise.
+    //
+    // And it must stay a general clamp, never a ±0.01 correction: each line's
+    // residue is at most half an agora, so n lines admit up to n/2 agorot plus
+    // half for the discount's own rounding — the bound GROWS WITH THE LINE COUNT
+    // and no constant covers it. (±0.03 has been observed at 2–8 lines.)
+    // Observed, not proved: it has only ever been reached at an anchored total
+    // of zero, over a 1,500,000-sample sweep.
+    const available = round2(subtotal + shipping)
+    const residueFloor = round2(available - enteredTotal)
+    discountAmount = Math.min(Math.max(discountAmount, residueFloor), available)
+  }
+
+  const net = round2(subtotal - discountAmount + shipping)
+  // incl: vat is the remainder, so the payable total never moves off the agora
+  // that was typed. before: vat is charged on the net and the total grows by it.
+  const vat = vatMode === 'incl' ? round2(enteredTotal - net) : round2((net * rate) / 100)
 
   return {
-    lines: items.map(it => ({
-      unitPrice: round2(amount(it.unitPrice)),
-      lineTotal: round2(amount(it.quantity) * amount(it.unitPrice)),
-      enteredLineTotal: round2(amount(it.quantity) * amount(it.unitPrice)),
-    })),
+    lines,
     subtotal,
     discountAmount,
     shippingPrice: shipping,
-    net: total,
-    vat: 0,
-    total,
-    enteredTotal: total,
+    net,
+    vat,
+    total: vatMode === 'incl' ? enteredTotal : round2(net + vat),
+    enteredTotal,
   }
 }
 
+/**
+ * A MISSING MODE MEANS VAT-INCLUSIVE, NEVER «before». Every quote stored since
+ * 1.11.2026 has VAT-inclusive prices and no mode field; reading those as
+ * «before» would re-quote all of them 18% higher. Separate switch from
+ * `quoteShowsVat`, which is about the date.
+ */
 export function quoteVatMode(quote: { vatMode?: QuoteVatMode | null }): QuoteVatMode {
-  return quote.vatMode ?? 'before'
+  return quote.vatMode ?? 'incl'
 }
 
+/**
+ * The rate a saved quote was made with. A quote stored before the field existed
+ * gets the FROZEN literal 18 — deliberately NOT `QUOTE_VAT_PERCENT`, which is the
+ * rate for NEW quotes. Reading the live constant here would silently re-price
+ * every old quote the day the rate changes, which is what §4 forbids.
+ */
 export function quoteVatRatePercent(quote: { vatRatePercent?: number | null }): number {
-  return quote.vatRatePercent ?? QUOTE_VAT_PERCENT
+  return quote.vatRatePercent ?? 18
 }
 
 /**
@@ -111,11 +184,10 @@ export function quoteVatRatePercent(quote: { vatRatePercent?: number | null }): 
  *                            print an agora-exact quote total as ₪450.9.
  *   • `formatPriceDetailed` — plain `toFixed(2)`; it would print ₪555.00, and the
  *                            ticket wants whole amounts bare.
- * SKELETON: the body below is still the pre-ticket `fmt()` (max 2 digits, so
- * ₪450.9). The two-decimal rule arrives with the implementation.
  */
 export function formatQuoteAmount(n: number): string {
-  return `₪${n.toLocaleString('he-IL', { maximumFractionDigits: 2 })}`
+  const digits = Number.isInteger(n) ? 0 : 2
+  return `₪${n.toLocaleString('he-IL', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
 /**
@@ -140,9 +212,7 @@ export function quoteShowsVat(quoteDate: Date): boolean {
  * the nightly cron. It is a status filter applied INSIDE the delete loop, never
  * a second `where` on the Firestore query: that query needs a composite index,
  * and without one the nightly job throws in production instead of over-deleting.
- *
- * SKELETON: today nothing survives, so this returns false for every status.
  */
-export function quoteSurvivesExpiry(_status: QuoteStatus): boolean {
-  return false
+export function quoteSurvivesExpiry(status: QuoteStatus): boolean {
+  return status === 'approved'
 }

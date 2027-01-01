@@ -7,8 +7,16 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { getAllQuotes, createQuote, updateQuote, deleteQuote } from '@/lib/db'
 import { Timestamp } from 'firebase/firestore'
-import type { Quote, QuoteStatus, QuoteDiscountType } from '@/lib/types'
-import { BUSINESS_LEGAL } from '@/lib/constants'
+import type { Quote, QuoteStatus, QuoteDiscountType, QuoteVatMode } from '@/lib/types'
+import { BUSINESS_LEGAL, QUOTE_VAT_PERCENT } from '@/lib/constants'
+import { round2 } from '@/lib/order-sanitize'
+import {
+  computeQuoteTotals,
+  formatQuoteAmount,
+  quoteVatMode,
+  quoteVatRatePercent,
+  quoteSurvivesExpiry,
+} from '@/lib/quote-totals'
 import QuotePrintSheet, { type QuotePrintData } from './QuotePrintSheet'
 
 const statusLabels: Record<QuoteStatus, { label: string; color: string }> = {
@@ -29,10 +37,6 @@ const emptyItem = (): ItemDraft => ({ description: '', quantity: '1', unitPrice:
 function num(s: string): number {
   const n = parseFloat(s)
   return isFinite(n) && n > 0 ? n : 0
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
 }
 
 function toDateInput(d: Date): string {
@@ -56,9 +60,9 @@ function inputToDate(s: string): Date {
   return new Date(`${s}T12:00:00`)
 }
 
-function fmt(n: number): string {
-  return `₪${n.toLocaleString('he-IL', { maximumFractionDigits: 2 })}`
-}
+// ₪450.90 and ₪555 — the same formatter the printed sheet uses, so the screen
+// and the document can never disagree about an amount.
+const fmt = formatQuoteAmount
 
 /**
  * Waits until #quote-print-sheet is mounted and fully rendered:
@@ -87,22 +91,6 @@ async function waitForSheetReady(): Promise<HTMLElement | null> {
   return el
 }
 
-function computeTotals(
-  items: ItemDraft[],
-  discountType: QuoteDiscountType,
-  discountValue: string,
-  shipping: string
-) {
-  const subtotal = round2(items.reduce((sum, it) => sum + num(it.quantity) * num(it.unitPrice), 0))
-  const dv = num(discountValue)
-  let discountAmount = 0
-  if (discountType === 'percent') discountAmount = round2((subtotal * Math.min(dv, 100)) / 100)
-  if (discountType === 'amount') discountAmount = round2(Math.min(dv, subtotal))
-  const shippingPrice = round2(num(shipping))
-  const total = round2(subtotal - discountAmount + shippingPrice)
-  return { subtotal, discountAmount, shippingPrice, total }
-}
-
 export default function AdminQuotesPage() {
   const [quotes, setQuotes] = useState<Quote[]>([])
   const [loading, setLoading] = useState(true)
@@ -117,6 +105,14 @@ export default function AdminQuotesPage() {
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
   const [businessNumber, setBusinessNumber] = useState('')
+  const [customerTaxId, setCustomerTaxId] = useState('')
+  const [customerAddress, setCustomerAddress] = useState('')
+  const [paymentTerms, setPaymentTerms] = useState('')
+  const [showSignature, setShowSignature] = useState(false)
+  // A NEW quote is typed before VAT; a quote READ BACK defaults to VAT-inclusive
+  // (quoteVatMode), because that is how every quote since 1.11.2026 was stored.
+  const [vatMode, setVatMode] = useState<QuoteVatMode>('before')
+  const [vatRatePercent, setVatRatePercent] = useState<number>(QUOTE_VAT_PERCENT)
   const [quoteDate, setQuoteDate] = useState(todayStr())
   const [validUntil, setValidUntil] = useState(plus14Str())
   const [items, setItems] = useState<ItemDraft[]>([emptyItem()])
@@ -151,12 +147,16 @@ export default function AdminQuotesPage() {
   const loadQuotes = useCallback(async () => {
     try {
       const list = await getAllQuotes()
-      // הצעה שנוצרה לפני 30+ יום — נמחקת אוטומטית (לפי createdAt בלבד)
+      // הצעה שנוצרה לפני 30+ יום — נמחקת אוטומטית (לפי createdAt בלבד),
+      // חוץ מהצעה שאושרה — אותה הבעלים שומר. הסינון בתוך הלולאה, ואותו
+      // מבחן בדיוק רץ גם בניקוי הלילי (api/cleanup-old-designs) — תיקון כאן בלבד
+      // משאיר הצעות מאושרות נמחקות בלילה.
       const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000
       const fresh: Quote[] = []
       const expired: Quote[] = []
       for (const q of list) {
-        if (q.createdAt && q.createdAt.toDate().getTime() < cutoff) expired.push(q)
+        const tooOld = !!q.createdAt && q.createdAt.toDate().getTime() < cutoff
+        if (tooOld && !quoteSurvivesExpiry(q.status)) expired.push(q)
         else fresh.push(q)
       }
       setQuotes(fresh)
@@ -178,7 +178,14 @@ export default function AdminQuotesPage() {
     loadQuotes()
   }, [loadQuotes])
 
-  const totals = computeTotals(items, discountType, discountValue, shipping)
+  const totals = computeQuoteTotals({
+    items: items.map(it => ({ quantity: num(it.quantity), unitPrice: num(it.unitPrice) })),
+    discountType,
+    discountValue: num(discountValue),
+    shippingPrice: num(shipping),
+    vatMode,
+    vatRatePercent,
+  })
 
   const openNew = () => {
     setEditingId(null)
@@ -189,6 +196,14 @@ export default function AdminQuotesPage() {
     setPhone('')
     setEmail('')
     setBusinessNumber('')
+    setCustomerTaxId('')
+    setCustomerAddress('')
+    setPaymentTerms('')
+    setShowSignature(false)
+    // A stale mode leaking into a new quote is a money bug, so the reset is
+    // explicit here rather than inherited from whatever was last edited.
+    setVatMode('before')
+    setVatRatePercent(QUOTE_VAT_PERCENT)
     setQuoteDate(todayStr())
     setValidUntil(plus14Str())
     setItems([emptyItem()])
@@ -209,6 +224,12 @@ export default function AdminQuotesPage() {
     setPhone(q.phone ?? '')
     setEmail(q.email ?? '')
     setBusinessNumber(q.businessNumber ?? '')
+    setCustomerTaxId(q.customerTaxId ?? '')
+    setCustomerAddress(q.customerAddress ?? '')
+    setPaymentTerms(q.paymentTerms ?? '')
+    setShowSignature(q.showSignature ?? false)
+    setVatMode(quoteVatMode(q))
+    setVatRatePercent(quoteVatRatePercent(q))
     setQuoteDate(q.quoteDate?.toDate ? toDateInput(q.quoteDate.toDate()) : todayStr())
     setValidUntil(q.validUntil?.toDate ? toDateInput(q.validUntil.toDate()) : plus14Str())
     setItems(
@@ -262,6 +283,12 @@ export default function AdminQuotesPage() {
     discountValue: num(discountValue),
     shippingPrice: totals.shippingPrice,
     businessNumber: businessNumber.trim(),
+    customerTaxId: customerTaxId.trim(),
+    customerAddress: customerAddress.trim(),
+    paymentTerms: paymentTerms.trim(),
+    showSignature,
+    vatMode,
+    vatRatePercent,
     quoteDate: Timestamp.fromDate(inputToDate(quoteDate)),
     validUntil: Timestamp.fromDate(inputToDate(validUntil)),
     notes: notes.trim(),
@@ -510,6 +537,17 @@ export default function AdminQuotesPage() {
 
   const handleDuplicate = async (q: Quote) => {
     try {
+      // Keeps the mode and the prices, takes the CURRENT rate, and recomputes
+      // from them — a duplicate must never carry a stale total.
+      const mode = quoteVatMode(q)
+      const copied = computeQuoteTotals({
+        items: (q.items ?? []).map(it => ({ quantity: it.quantity, unitPrice: it.unitPrice })),
+        discountType: q.discountType ?? 'none',
+        discountValue: q.discountValue ?? 0,
+        shippingPrice: q.shippingPrice ?? 0,
+        vatMode: mode,
+        vatRatePercent: QUOTE_VAT_PERCENT,
+      })
       await createQuote({
         status: 'draft',
         customerName: q.customerName,
@@ -521,11 +559,17 @@ export default function AdminQuotesPage() {
         discountValue: q.discountValue ?? 0,
         shippingPrice: q.shippingPrice ?? 0,
         businessNumber: q.businessNumber ?? '',
+        customerTaxId: q.customerTaxId ?? '',
+        customerAddress: q.customerAddress ?? '',
+        paymentTerms: q.paymentTerms ?? '',
+        showSignature: q.showSignature ?? false,
+        vatMode: mode,
+        vatRatePercent: QUOTE_VAT_PERCENT,
         quoteDate: Timestamp.fromDate(inputToDate(todayStr())),
         validUntil: Timestamp.fromDate(inputToDate(plus14Str())),
         notes: q.notes ?? '',
-        subtotal: q.subtotal,
-        total: q.total,
+        subtotal: copied.subtotal,
+        total: copied.total,
       })
       await loadQuotes()
     } catch (e) {
@@ -562,18 +606,30 @@ export default function AdminQuotesPage() {
     contactPerson: contactPerson.trim(),
     phone: phone.trim(),
     email: email.trim(),
+    // The sheet gets the PRE-VAT figures straight from the one money function.
+    // `printedLines` is indexed against the unfiltered items, because `totals`
+    // is computed over all of them — zipping a filtered list against it would
+    // shift every row's money by one as soon as a description is left blank.
     items: items
-      .filter(it => it.description.trim())
-      .map(it => ({
+      .map((it, i) => ({
         description: it.description.trim(),
         quantity: num(it.quantity),
-        unitPrice: num(it.unitPrice),
-      })),
+        unitPrice: totals.lines[i]?.unitPrice ?? 0,
+        lineTotal: totals.lines[i]?.lineTotal ?? 0,
+      }))
+      .filter(it => it.description),
     subtotal: totals.subtotal,
     discountLabel: discountType === 'percent' ? `הנחה ${num(discountValue)}%` : 'הנחה',
     discountAmount: totals.discountAmount,
     shippingPrice: totals.shippingPrice,
+    net: totals.net,
+    vat: totals.vat,
+    vatRatePercent,
     total: totals.total,
+    customerTaxId: customerTaxId.trim(),
+    customerAddress: customerAddress.trim(),
+    paymentTerms: paymentTerms.trim(),
+    showSignature,
     businessNumber: businessNumber.trim(),
     notes: notes.trim(),
   }
@@ -775,6 +831,28 @@ export default function AdminQuotesPage() {
                 <Input value={email} onChange={e => setEmail(e.target.value)} dir="ltr" className="text-right" inputMode="email" />
               </div>
               <div>
+                <label className="text-sm text-gray-600 mb-1 block">ח.פ / ע.מ (אופציונלי)</label>
+                {/* The CUSTOMER's number. Not `businessNumber`, which is this
+                    business's own old עוסק פטור number. No validity check blocks
+                    saving — the owner types what the customer gave him. */}
+                <Input
+                  aria-label="ח.פ / ע.מ של הלקוח"
+                  value={customerTaxId}
+                  onChange={e => setCustomerTaxId(e.target.value)}
+                  dir="ltr"
+                  className="text-right"
+                  inputMode="numeric"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-sm text-gray-600 mb-1 block">כתובת (אופציונלי)</label>
+                <Input
+                  aria-label="כתובת הלקוח"
+                  value={customerAddress}
+                  onChange={e => setCustomerAddress(e.target.value)}
+                />
+              </div>
+              <div>
                 <label className="text-sm text-gray-600 mb-1 block">תאריך ההצעה</label>
                 <Input type="date" value={quoteDate} onChange={e => setQuoteDate(e.target.value)} />
               </div>
@@ -788,15 +866,47 @@ export default function AdminQuotesPage() {
           {/* Items */}
           <div className="bg-white rounded-2xl shadow-lg p-6">
             <h2 className="text-lg font-bold mb-4">פריטים</h2>
+            {/* Switching the basis does not change a single number already typed,
+                only what they MEAN. The summary re-reads them immediately. */}
+            <div className="mb-4">
+              <span className="text-sm text-gray-600 mb-2 block">המחירים שאני מקליד:</span>
+              <div className="flex gap-2">
+                {([
+                  ['before', 'לפני מע״מ'],
+                  ['incl', 'כולל מע״מ'],
+                ] as [QuoteVatMode, string][]).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    aria-pressed={vatMode === val}
+                    onClick={() => setVatMode(val)}
+                    className={`flex-1 sm:flex-none sm:px-6 min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                      vatMode === val
+                        ? 'bg-yellow-500 border-yellow-500 text-white'
+                        : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="hidden sm:grid grid-cols-[1fr_5rem_7rem_6rem_2.5rem] gap-2 text-xs font-semibold text-gray-500 mb-2 px-1">
               <span>תיאור המוצר</span>
               <span className="text-center">כמות</span>
-              <span className="text-center">מחיר ליחידה</span>
+              {/* The basis sits on its own line so the long label never clips */}
+              <span className="text-center">
+                מחיר ליחידה
+                <span className="block font-normal text-gray-400">{vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}</span>
+              </span>
               <span className="text-center">סה&quot;כ</span>
               <span />
             </div>
             <div className="space-y-2">
               {items.map((item, i) => {
+                // The TYPED basis, which is not what the document prints for this
+                // row: the sheet shows the before-VAT figure derived from the
+                // entered line sum. Two row totals, two rules, deliberately.
                 const rowTotal = round2(num(item.quantity) * num(item.unitPrice))
                 return (
                   <div key={i} className="grid grid-cols-2 sm:grid-cols-[1fr_5rem_7rem_6rem_2.5rem] gap-2 items-center bg-gray-50 sm:bg-transparent rounded-xl sm:rounded-none p-3 sm:p-0">
@@ -816,11 +926,14 @@ export default function AdminQuotesPage() {
                       className="text-center"
                       placeholder="כמות"
                     />
+                    {/* On mobile there is no header row, so the basis has to be
+                        on the field itself — §Responsive of the ticket. */}
                     <Input
                       type="number"
                       min="0"
                       step="0.5"
                       inputMode="decimal"
+                      aria-label={`מחיר ליחידה, ${vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}`}
                       value={item.unitPrice}
                       onChange={e => updateItem(i, 'unitPrice', e.target.value)}
                       className="text-center"
@@ -867,7 +980,11 @@ export default function AdminQuotesPage() {
               </div>
               <div>
                 <label className="text-sm text-gray-600 mb-1 block">
-                  {discountType === 'percent' ? 'אחוז הנחה' : discountType === 'amount' ? 'סכום הנחה (₪)' : 'ערך הנחה'}
+                  {discountType === 'percent'
+                    ? 'אחוז הנחה'
+                    : discountType === 'amount'
+                      ? `סכום הנחה (₪), ${vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}`
+                      : 'ערך הנחה'}
                 </label>
                 <Input
                   type="number"
@@ -880,7 +997,9 @@ export default function AdminQuotesPage() {
                 />
               </div>
               <div>
-                <label className="text-sm text-gray-600 mb-1 block">משלוח (₪, אופציונלי)</label>
+                <label className="text-sm text-gray-600 mb-1 block">
+                  משלוח (₪, אופציונלי), {vatMode === 'incl' ? 'כולל מע״מ' : 'לפני מע״מ'}
+                </label>
                 <Input
                   type="number"
                   min="0"
@@ -890,6 +1009,27 @@ export default function AdminQuotesPage() {
                   className="text-center"
                 />
               </div>
+            </div>
+            <div className="mb-4">
+              <label className="text-sm text-gray-600 mb-1 block">תנאי תשלום (אופציונלי)</label>
+              <Input
+                aria-label="תנאי תשלום"
+                value={paymentTerms}
+                onChange={e => setPaymentTerms(e.target.value)}
+                placeholder="לדוגמה: שוטף + 30"
+              />
+            </div>
+            <div className="mb-4">
+              <label className="flex items-center gap-3 min-h-[44px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="אזור לאישור וחתימת הלקוח"
+                  checked={showSignature}
+                  onChange={e => setShowSignature(e.target.checked)}
+                  className="w-5 h-5 accent-yellow-500"
+                />
+                <span className="text-sm text-gray-700">אזור לאישור וחתימת הלקוח</span>
+              </label>
             </div>
             <div>
               <label className="text-sm text-gray-600 mb-1 block">הערות (יוצגו ב-PDF)</label>
@@ -903,10 +1043,12 @@ export default function AdminQuotesPage() {
           <div className="bg-white rounded-2xl shadow-lg p-6 sticky top-20">
             <h2 className="text-lg font-bold mb-4">סיכום</h2>
             <div className="space-y-2 text-sm">
-              <div className="flex justify-between text-gray-700">
-                <span>סכום ביניים</span>
-                <span className="font-medium">{fmt(totals.subtotal)}</span>
-              </div>
+              {(totals.discountAmount > 0 || totals.shippingPrice > 0) && (
+                <div className="flex justify-between text-gray-700">
+                  <span>סכום ביניים</span>
+                  <span className="font-medium">{fmt(totals.subtotal)}</span>
+                </div>
+              )}
               {totals.discountAmount > 0 && (
                 <div className="flex justify-between text-green-700">
                   <span>{discountType === 'percent' ? `הנחה ${num(discountValue)}%` : 'הנחה'}</span>
@@ -919,11 +1061,19 @@ export default function AdminQuotesPage() {
                   <span className="font-medium">{fmt(totals.shippingPrice)}</span>
                 </div>
               )}
+              <div className="flex justify-between text-gray-700 border-t border-gray-200 pt-2 mt-2">
+                <span>סה&quot;כ לפני מע&quot;מ</span>
+                <span className="font-medium">{fmt(totals.net)}</span>
+              </div>
+              <div className="flex justify-between text-gray-700">
+                <span>מע&quot;מ {vatRatePercent}%</span>
+                <span className="font-medium">{fmt(totals.vat)}</span>
+              </div>
               <div className="flex justify-between items-center border-t border-gray-200 pt-3 mt-3">
-                <span className="font-bold text-gray-900">סה&quot;כ לתשלום</span>
+                <span className="font-bold text-gray-900">סה&quot;כ לתשלום, כולל מע&quot;מ</span>
                 <span className="text-2xl font-extrabold text-yellow-600">{fmt(totals.total)}</span>
               </div>
-              <p className="text-xs text-gray-400 pt-1">המחירים כוללים מע&quot;מ · {BUSINESS_LEGAL.vatStatus} {BUSINESS_LEGAL.vatNumber}</p>
+              <p className="text-xs text-gray-400 pt-1">{BUSINESS_LEGAL.vatStatus} {BUSINESS_LEGAL.vatNumber}</p>
             </div>
           </div>
         </div>

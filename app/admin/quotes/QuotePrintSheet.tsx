@@ -2,6 +2,7 @@
 
 import { LOGO_DATA_URL } from './logoData'
 import { BUSINESS_LEGAL, BUSINESS_ADDRESS, CONTACT_INFO } from '@/lib/constants'
+import { formatQuoteAmount, quoteShowsVat, OSEK_MURSHE_SINCE } from '@/lib/quote-totals'
 
 export interface QuotePrintData {
   quoteNumber: number | null
@@ -19,15 +20,15 @@ export interface QuotePrintData {
    *  sheet must never derive it as quantity × unitPrice: in VAT-inclusive mode
    *  the printed unit price is rounded for display, and 31.36 × 15 = 470.40
    *  where the real line is 470.34. */
-  items: { description: string; quantity: number; unitPrice: number; lineTotal?: number }[]
+  items: { description: string; quantity: number; unitPrice: number; lineTotal: number }[]
   subtotal: number
   discountLabel: string // '' when no discount
   discountAmount: number
   shippingPrice: number
   /** Total before VAT, the VAT itself, and the rate this quote was made with. */
-  net?: number
-  vat?: number
-  vatRatePercent?: number
+  net: number
+  vat: number
+  vatRatePercent: number
   total: number
   paymentTerms?: string
   showSignature?: boolean
@@ -35,15 +36,12 @@ export interface QuotePrintData {
   notes?: string
 }
 
-function fmt(n: number): string {
-  return `₪${n.toLocaleString('he-IL', { maximumFractionDigits: 2 })}`
-}
-
-// Registered as עוסק מורשה from this date; earlier quotes keep their historical identity line
-const OSEK_MURSHE_SINCE = new Date(2026, 10, 1)
+// ₪450.90 and ₪555 — two decimals or none. Shared with the editor page so the
+// screen and the document can never disagree about an amount.
+const fmt = formatQuoteAmount
 
 function businessIdLine(quote: QuotePrintData): string {
-  if (quote.quoteDate < OSEK_MURSHE_SINCE) {
+  if (!quoteShowsVat(quote.quoteDate)) {
     return quote.businessNumber?.trim()
       ? `עוסק פטור מס׳ ${quote.businessNumber.trim()}`
       : 'עוסק פטור'
@@ -61,6 +59,12 @@ function fmtDate(d: Date): string {
  * via the #quote-print-sheet @media print rules in the quotes page.
  */
 export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
+  // The עוסק פטור switch, and it is the DATE alone — the mode never reaches this
+  // component, so the two switches cannot be conflated here. A quote dated
+  // before OSEK_MURSHE_SINCE carries no VAT and prints the typed figures.
+  const showVat = quoteShowsVat(quote.quoteDate)
+  // Intermediate rows appear only when there is something to reconcile.
+  const hasAdjustments = quote.discountAmount > 0 || quote.shippingPrice > 0
   return (
     <div
       id="quote-print-sheet"
@@ -110,6 +114,16 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
         <div className="mt-6 mb-6">
           <div className="text-xs font-bold text-amber-600 mb-1">לכבוד</div>
           <div className="text-lg font-bold text-gray-900">{quote.customerName}</div>
+          {quote.customerTaxId?.trim() ? (
+            <div className="text-sm text-gray-600">
+              {'\u05d7.\u05e4 / \u05e2.\u05de: '}
+              {/* block+w-fit, never inline-block: html2canvas drops inline-block text in RTL */}
+              <span className="block w-fit" dir="ltr">{quote.customerTaxId.trim()}</span>
+            </div>
+          ) : null}
+          {quote.customerAddress?.trim() ? (
+            <div className="text-sm text-gray-600">\u05db\u05ea\u05d5\u05d1\u05ea: {quote.customerAddress.trim()}</div>
+          ) : null}
           <div className="text-sm text-gray-600 leading-relaxed">
             {quote.contactPerson ? <span>איש קשר: {quote.contactPerson}</span> : null}
             {quote.contactPerson && (quote.phone || quote.email) ? ' · ' : ''}
@@ -126,8 +140,14 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
               <th className="py-2.5 px-3 text-right font-bold rounded-tr-lg w-10">#</th>
               <th className="py-2.5 px-3 text-right font-bold">תיאור</th>
               <th className="py-2.5 px-3 text-center font-bold w-20">כמות</th>
-              <th className="py-2.5 px-3 text-center font-bold w-28">מחיר ליחידה</th>
-              <th className="py-2.5 px-3 text-center font-bold rounded-tl-lg w-28">סה&quot;כ</th>
+              <th className="py-2.5 px-3 text-center font-bold w-28">
+                מחיר ליחידה
+                <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+              </th>
+              <th className="py-2.5 px-3 text-center font-bold rounded-tl-lg w-28">
+                סה&quot;כ
+                <span className="block text-[10px] font-normal opacity-90">לפני מע&quot;מ</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -139,8 +159,11 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
                 </td>
                 <td className="py-2.5 px-3 border-b border-gray-100 text-center">{item.quantity}</td>
                 <td className="py-2.5 px-3 border-b border-gray-100 text-center">{fmt(item.unitPrice)}</td>
+                {/* Handed in, NOT quantity × unitPrice: in VAT-inclusive mode the
+                    printed unit price is rounded for display, and 31.36 × 15 =
+                    470.40 where the real line is 470.34. */}
                 <td className="py-2.5 px-3 border-b border-gray-100 text-center font-bold">
-                  {fmt(item.quantity * item.unitPrice)}
+                  {fmt(item.lineTotal)}
                 </td>
               </tr>
             ))}
@@ -150,10 +173,12 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
         {/* Totals */}
         <div className="flex justify-end mt-5">
           <div className="w-72">
-            <div className="flex justify-between py-1.5 text-sm text-gray-700">
-              <span>סכום ביניים</span>
-              <span>{fmt(quote.subtotal)}</span>
-            </div>
+            {hasAdjustments ? (
+              <div className="flex justify-between py-1.5 text-sm text-gray-700">
+                <span>סכום ביניים</span>
+                <span>{fmt(quote.subtotal)}</span>
+              </div>
+            ) : null}
             {quote.discountAmount > 0 ? (
               <div className="flex justify-between py-1.5 text-sm text-green-700">
                 <span>{quote.discountLabel}</span>
@@ -166,21 +191,51 @@ export default function QuotePrintSheet({ quote }: { quote: QuotePrintData }) {
                 <span>{fmt(quote.shippingPrice)}</span>
               </div>
             ) : null}
+            {showVat ? (
+              <>
+                <div className="flex justify-between py-1.5 text-sm text-gray-700 border-t border-gray-200 mt-1 pt-2">
+                  <span>סה&quot;כ לפני מע&quot;מ</span>
+                  <span>{fmt(quote.net)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 text-sm text-gray-700">
+                  <span>מע&quot;מ {quote.vatRatePercent}%</span>
+                  <span>{fmt(quote.vat)}</span>
+                </div>
+              </>
+            ) : null}
             <div className="flex justify-between items-center mt-2 bg-amber-500 text-white rounded-lg px-4 py-2.5">
-              <span className="font-bold">סה&quot;כ לתשלום</span>
+              <span className="font-bold">{showVat ? 'סה״כ לתשלום, כולל מע״מ' : 'סה״כ לתשלום'}</span>
               <span className="text-lg font-extrabold">{fmt(quote.total)}</span>
             </div>
-            {quote.quoteDate >= OSEK_MURSHE_SINCE && (
-              <div className="mt-1.5 text-xs text-gray-500">המחירים כוללים מע&quot;מ</div>
-            )}
           </div>
         </div>
+
+        {/* Payment terms — printed only when filled */}
+        {quote.paymentTerms?.trim() ? (
+          <div className="mt-5 text-sm text-gray-700">
+            <span className="font-bold">תנאי תשלום: </span>
+            {quote.paymentTerms.trim()}
+          </div>
+        ) : null}
 
         {/* Notes */}
         {quote.notes?.trim() ? (
           <div className="mt-6 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">
             <div className="text-xs font-bold text-gray-700 mb-1">הערות</div>
             <div className="text-sm text-gray-700 whitespace-pre-wrap leading-relaxed">{quote.notes}</div>
+          </div>
+        ) : null}
+
+        {/* Customer approval — only when the owner ticked it */}
+        {quote.showSignature ? (
+          <div className="mt-6 border border-gray-300 rounded-xl px-4 py-3">
+            <div className="text-xs font-bold text-gray-700 mb-3">אישור הלקוח</div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-5 text-xs text-gray-600">
+              <div className="border-b border-gray-400 pb-5">שם</div>
+              <div className="border-b border-gray-400 pb-5">תאריך</div>
+              <div className="border-b border-gray-400 pb-5">חתימה</div>
+              <div className="border-b border-gray-400 pb-5">חותמת</div>
+            </div>
           </div>
         ) : null}
 
