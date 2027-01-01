@@ -21,6 +21,7 @@ import {
   CleanupAbort,
 } from '@/lib/storage-cleanup-run'
 import { CLOSED_ORDER_MIN_AGE_DAYS } from '@/lib/storage-cleanup'
+import { quoteSurvivesExpiry } from '@/lib/quote-totals'
 
 // Backup + full reference scan + bucket listing + two capped delete batches
 // (Layer 1, and Layer 2 under storage pressure): far past the default function
@@ -222,6 +223,11 @@ export async function GET(req: NextRequest) {
       .get()
 
     for (const doc of quotesSnap.docs) {
+      // הסינון בתוך הלולאה ולא כ-where נוסף: שני תנאים (createdAt ו-status)
+      // דורשים אינדקס מורכב ב-Firestore, ובלעדיו השאילתה זורקת בפרודקשן
+      // והניקוי כולו נופל. אותו מבחן בדיוק רץ גם ברשימת האדמין
+      // (app/admin/quotes/page.tsx) — תיקון שם בלבד משאיר את המחיקה הלילית שוברת.
+      if (quoteSurvivesExpiry(doc.data()?.status)) continue
       try {
         await doc.ref.delete()
         deletedQuotes++

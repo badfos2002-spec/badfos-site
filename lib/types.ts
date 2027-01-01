@@ -492,6 +492,9 @@ export type QuoteStatus = 'draft' | 'sent' | 'approved' | 'rejected'
 
 export type QuoteDiscountType = 'none' | 'percent' | 'amount'
 
+// TICKET-073 — re-exported from lib/quote-totals.ts, the one place quote money lives
+export type QuoteVatMode = 'before' | 'incl'
+
 export interface QuoteItem {
   description: string
   quantity: number
@@ -511,6 +514,16 @@ export interface Quote {
   discountValue: number
   shippingPrice: number
   businessNumber?: string // @deprecated — מוצג רק בהצעות מתאריך שלפני 01.11.2026 (עוסק פטור); מאז ה-PDF מציג BUSINESS_LEGAL. אין שדה קלט בטופס
+  // TICKET-073 — הח.פ / ע.מ של הלקוח. שדה משלו, ולעולם לא businessNumber שלמעלה
+  customerTaxId?: string
+  customerAddress?: string
+  paymentTerms?: string
+  showSignature?: boolean
+  /** הבסיס שבו הוקלדו המחירים. שדה חסר = «כולל מע״מ» ולעולם לא «לפני»:
+   *  כל הצעה מ-1.11.2026 נשמרה כשהמחירים כוללים מע״מ. ראו quoteVatMode. */
+  vatMode?: QuoteVatMode
+  /** שיעור המע״מ שאיתו נוצרה ההצעה. שדה חסר = 18 קפוא, ולא הקבוע החי. */
+  vatRatePercent?: number
   quoteDate: Timestamp // תאריך ההצעה — נקבע ידנית ע"י בעל העסק
   validUntil: Timestamp
   notes?: string
