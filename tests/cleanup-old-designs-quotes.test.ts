@@ -11,7 +11,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // one the nightly job throws in production instead of over-deleting. The test
 // below therefore also counts the `.where()` calls on the quotes query.
 
-process.env.CRON_SECRET = 'test-cron-secret' // read at module load, so set it first
+// vi.hoisted, NOT a bare assignment: `import` is hoisted above plain statements,
+// so the route module evaluated `process.env.CRON_SECRET` as undefined and every
+// request came back 401. The §5 test then PASSED VACUOUSLY — nothing was deleted
+// because nothing ran. Only the 200/count/collection controls exposed it.
+vi.hoisted(() => {
+  process.env.CRON_SECRET = 'test-cron-secret'
+})
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000)
 
@@ -66,7 +72,18 @@ vi.mock('@/lib/storage-cleanup-run', () => ({
   describeCleanupAbort: vi.fn(() => ({ message: '', documents: [] })),
   CleanupAbort: class CleanupAbort extends Error {},
 }))
-vi.mock('@/lib/storage-cleanup', () => ({ CLOSED_ORDER_MIN_AGE_DAYS: 30 }))
+// The real export is an OBJECT keyed by status, not a number — read from
+// lib/storage-cleanup.ts, not from memory. With a number, `.completed` was
+// undefined, daysAgo(NaN) threw RangeError: Invalid time value, and the whole
+// route died before reaching the quotes block.
+vi.mock('@/lib/storage-cleanup', () => ({
+  CLOSED_ORDER_MIN_AGE_DAYS: { completed: 30, shipped: 30, cancelled: 30, cart_abandoned: 90 },
+  closedOrderMinAgeMs: (status: unknown) =>
+    typeof status === 'string' && ['completed', 'shipped', 'cancelled'].includes(status) ? 30 * 86_400_000 : null,
+  DELETABLE_PREFIX: 'designs/',
+  MAX_DELETIONS_PER_RUN: 2_000,
+  SHARE_PROTECT_MS: 30 * 86_400_000,
+}))
 vi.mock('@/lib/upscale-order', () => ({
   runUpscaleForOrder: vi.fn(async () => ({ created: 0, gaveUp: 0, healed: 0, skipped: 0 })),
   upscaleEntryMillis: () => null,
@@ -80,7 +97,13 @@ vi.mock('resend', () => ({ Resend: class { emails = { send: vi.fn(async () => ({
 import { GET } from '@/app/api/cleanup-old-designs/route'
 
 const call = async () => {
-  const req = { headers: { get: (k: string) => (k === 'authorization' ? 'Bearer test-cron-secret' : null) } }
+  // nextUrl is required even when the header carries the secret: the handler
+  // reads `req.nextUrl.searchParams.get('dryRun')` further down, and a fake
+  // request without it throws a TypeError rather than running the cleanup.
+  const req = {
+    headers: { get: (k: string) => (k === 'authorization' ? `Bearer ${process.env.CRON_SECRET}` : null) },
+    nextUrl: { searchParams: new URLSearchParams() },
+  }
   return GET(req as unknown as Parameters<typeof GET>[0])
 }
 
