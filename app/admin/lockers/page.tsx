@@ -28,6 +28,86 @@ type LockState = {
 
 const EMPTY: LockState = { type: 'one_time', hours: 72 }
 
+/**
+ * TICKET-072 — ספי הצבע של תגית הסוללה. החלטה של ה-Orchestrator ולא של הבעלים, ולכן הם
+ * במקום אחד: אלה שני המספרים שמשנים, ושום ספרה אחרת לא מופיעה בקוד התגית.
+ */
+const BATTERY_OK = 50
+const BATTERY_LOW = 20
+
+/**
+ * שמות מחלקה שלמים בכוונה, לעולם לא `bg-${tone}-100`: Tailwind סורק את טקסט המקור, ומחלקה
+ * שנבנית בזמן ריצה פשוט אינה נוצרת ב-CSS. jsdom אינו יכול לראות את ההבדל — הוא משווה את
+ * המחרוזת ולא פותר אותה לצבע — ולכן זה היה מתגלה רק בדפדפן, ורק אחרי שהצבע כבר נעלם מהמסך.
+ * הניגודיות נמדדה מה-hex שהמחלקות האלה נפתרות אליו (WCAG, טקסט מול רקע התגית):
+ * ירוק 8.30:1, כתום 8.18:1, אדום 8.20:1, אפור 9.37:1 — כולם מעל 4.5:1.
+ * כתום ולא amber: amber כבר משמש בכרטיס הזה לשורת הקוד הישן ולאזהרת הסנכרון.
+ */
+const BATTERY_TONES = {
+  green: 'bg-green-100 text-green-900',
+  orange: 'bg-orange-100 text-orange-900',
+  red: 'bg-red-100 text-red-900',
+  unknown: 'bg-gray-100 text-gray-700',
+} as const
+
+/** 0% הוא קריאה תקינה ולכן אדום; רק null הוא «לא ידוע» — מכאן `=== null` ולא `!battery`. */
+function batteryTone(battery: number | null): string {
+  if (battery === null) return BATTERY_TONES.unknown
+  if (battery >= BATTERY_OK) return BATTERY_TONES.green
+  if (battery >= BATTERY_LOW) return BATTERY_TONES.orange
+  return BATTERY_TONES.red
+}
+
+/**
+ * TICKET-072 — תגית הסוללה, בראש הכרטיס ובצד הנגדי לשם הלוקר.
+ *
+ * «סוללה: 90%» הוא אלמנט אחד שזה כל הטקסט שלו, ולא «סוללה: » ו«90%» בשני אחים. זו אינה
+ * קוסמטיקה: `getByText` משווה רק את צמתי הטקסט הישירים של אלמנט, וארבע טענות ותיקות בקובץ
+ * הבדיקות מחפשות «55», «12», «סוללה: 55%» ו«סוללה: לא ידוע» — פיצול היה מפרק את כולן
+ * («Found multiple elements»), ובדיקת הדפדפן משווה את אותה מחרוזת בדיוק.
+ */
+function BatteryTag({ battery }: { battery: number | null }) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-sm font-semibold ${batteryTone(battery)}`}
+    >
+      {/* דקורטיבי: האחוז כתוב תמיד, ולכן הציור אינו מוסיף מידע ואינו נכנס לשם הנגיש. רוחב
+          המילוי הוא ערך זמן-ריצה ולכן הוא style ולא מחלקה — אי אפשר לכתוב אותו כמחלקת
+          Tailwind כלל; כלל «מחלקות קיימות בלבד» שבטיקט הוא על הצבעים, וכולם מחלקות. */}
+      <span
+        aria-hidden="true"
+        className="flex h-3 w-6 items-center rounded-sm border border-current p-px"
+      >
+        {battery !== null && (
+          <span
+            data-battery-fill=""
+            style={{ width: `${battery}%` }}
+            className="h-full rounded-sm bg-current"
+          />
+        )}
+      </span>
+      סוללה: {battery === null ? 'לא ידוע' : `${battery}%`}
+    </span>
+  )
+}
+
+/**
+ * TICKET-072 — הכרטיסים לפי מספר הלוקר, מהקטן לגדול, בהשוואה מספרית (10 אחרי 9). עותק
+ * ממוין ולא `locks.sort()`: sort ממיין במקום ומשנה את המערך שב-state — באג React ולא סגנון.
+ *
+ * שם שאינו מספר מחזיר null מ-lockerNumberFromName ונדחף לסוף; בין שניים כאלה ההשוואה
+ * מחזירה 0, כלומר סדר ההגעה, ש-Array.prototype.sort שומר (יציב מאז ES2019). זה אינו נשען על
+ * מוניטין המנוע: MIXED_LOCKS בקובץ הבדיקות מצמיד את סדר הזנב בשלושה שמות לא-מספריים.
+ */
+function sortedByLockerNumber(locks: LockSummary[]): LockSummary[] {
+  return [...locks].sort((a, b) => {
+    const na = lockerNumberFromName(a.name)
+    const nb = lockerNumberFromName(b.name)
+    if (na === null || nb === null) return na === nb ? 0 : na === null ? 1 : -1
+    return na - nb
+  })
+}
+
 /** TICKET-045C — a row of GET /api/admin/ttlock/assignments (contract §4: no code, no passcodeId). */
 type LockerAssignment = {
   lockId: number
@@ -451,7 +531,7 @@ export default function AdminLockersPage() {
       )}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {(locks ?? []).map((lock) => {
+        {sortedByLockerNumber(locks ?? []).map((lock) => {
           const s = stateFor(lock.lockId)
           const oneTime = s.type === 'one_time'
           return (
@@ -461,10 +541,15 @@ export default function AdminLockersPage() {
               className="space-y-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
             >
               <div className="space-y-1">
-                <h2 className="text-lg font-semibold">{lock.name}</h2>
-                <p className="text-sm text-gray-500">
-                  סוללה: {lock.battery === null ? 'לא ידוע' : `${lock.battery}%`} · מזהה: {lock.lockId}
-                </p>
+                {/* min-w-0 כדי ש-break-words יוכל לכווץ את הכותרת: פריט flex לא יורד מתחת
+                    לרוחב התוכן שלו בלי זה, ושם ארוך היה דוחף את התגית החוצה. אין כאן אף
+                    מחלקה תלוית-viewport (sm:/md:/lg:/xl:) — בכוונה, כדי שמדידה ברוחב צר
+                    תחסום גם את הכרטיס הצר שבדסקטופ. */}
+                <div className="flex items-start justify-between gap-2">
+                  <h2 className="min-w-0 break-words text-lg font-semibold">{lock.name}</h2>
+                  <BatteryTag battery={lock.battery} />
+                </div>
+                <p className="text-sm text-gray-500">מזהה: {lock.lockId}</p>
                 <HolderLine lock={lock} assignments={assignments} />
               </div>
 
