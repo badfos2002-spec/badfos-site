@@ -1112,3 +1112,147 @@ describe('/admin/lockers — the stale-code row actually acts (TICKET-046D)', ()
     expect(within(card(532_323)).getByText(/קוד ישן עדיין תקף עד/)).toBeInTheDocument()
   })
 })
+
+/**
+ * TICKET-072 — סדר מספרי ותגית סוללה.
+ *
+ * Every test below needs a fixture of its own, because the two fixtures at the top of this
+ * file are BLIND to a sort: `LOCKS` is three «מנעול לוקר N» names, so `lockerNumberFromName`
+ * returns null for all three and they keep their arrival order either way, and `NUMERIC_LOCKS`
+ * is already ['1', '2', non-numeric] — numeric-ascending with the non-numeric last. A correct
+ * sort changes neither of them, so a test leaning on them would be green from birth.
+ */
+type Fixture072 = { lockId: number; name: string; battery: number | null; mac: string }
+
+/** The cards in render order. `data-lock-id` is the card's own handle and nothing else carries it. */
+const cardOrder = (): number[] =>
+  Array.from(document.querySelectorAll('section[data-lock-id]')).map((el) =>
+    Number((el as HTMLElement).dataset.lockId)
+  )
+
+/**
+ * `renderAndWait` waits for «מנעול לוקר 1», which none of these fixtures contains, so the wait
+ * is on the card count instead.
+ */
+async function renderLocks(locks: Fixture072[]) {
+  locksResponse = () => new Response(JSON.stringify({ locks }))
+  render(<AdminLockersPage />)
+  await waitFor(() => expect(cardOrder()).toHaveLength(locks.length))
+}
+
+/** One numbered lock, so that the battery is the only thing a test varies. */
+const batteryFixture = (battery: number | null): Fixture072[] => [
+  { lockId: 4242, name: '4', battery, mac: '42:42:42:42:42:42' },
+]
+
+describe('TICKET-072 — the cards are ordered by locker number', () => {
+  // Arrival order 3, 8, 2, 1, 10 — the owner's screen shows TTLock's order, not a sorted one.
+  // «10» is the whole reason the comparison has to be numeric: a string sort puts it between
+  // «1» and «2».
+  const ORDER_LOCKS: Fixture072[] = [
+    { lockId: 303, name: '3', battery: 100, mac: '03:03:03:03:03:03' },
+    { lockId: 308, name: '8', battery: 19, mac: '08:08:08:08:08:08' },
+    { lockId: 302, name: '2', battery: 49, mac: '02:02:02:02:02:02' },
+    { lockId: 301, name: '1', battery: 90, mac: '01:01:01:01:01:01' },
+    { lockId: 310, name: '10', battery: 0, mac: '10:10:10:10:10:10' },
+  ]
+
+  // Three non-numeric names, interleaved with numbered ones and in neither Hebrew-alphabetical
+  // nor reverse order: «מנעול המחסן» arrives first and sorts LAST alphabetically (מ > ל > א), so a
+  // `localeCompare` fallback would give [901, 903, 902] and a reversed tail [903, 901, 902].
+  // Both differ from the arrival order the ticket asks to keep, and from the base's own order.
+  const MIXED_LOCKS: Fixture072[] = [
+    { lockId: 902, name: 'מנעול המחסן', battery: 50, mac: '90:02:00:00:00:00' },
+    { lockId: 302, name: '2', battery: 49, mac: '02:02:02:02:02:02' },
+    { lockId: 901, name: 'אחסון ישן', battery: 20, mac: '90:01:00:00:00:00' },
+    { lockId: 301, name: '1', battery: 90, mac: '01:01:01:01:01:01' },
+    { lockId: 903, name: 'ללא שם', battery: null, mac: '90:03:00:00:00:00' },
+  ]
+
+  it('sorts 3, 8, 2, 1, 10 into 1, 2, 3, 8, 10 — numerically, so 10 lands after 8', async () => {
+    await renderLocks(ORDER_LOCKS)
+    expect(cardOrder()).toEqual([301, 302, 303, 308, 310])
+  })
+
+  it('puts every non-numeric name after all the numbered ones, in its arrival order', async () => {
+    await renderLocks(MIXED_LOCKS)
+    expect(cardOrder()).toEqual([301, 302, 902, 901, 903])
+  })
+})
+
+describe('TICKET-072 — the battery tag', () => {
+  /** [battery, background class, text class] — the two thresholds, from both sides. */
+  const TONE_CASES: Array<[number, string, string]> = [
+    [50, 'bg-green-100', 'text-green-900'],
+    [49, 'bg-orange-100', 'text-orange-900'],
+    [20, 'bg-orange-100', 'text-orange-900'],
+    [19, 'bg-red-100', 'text-red-900'],
+    [0, 'bg-red-100', 'text-red-900'],
+  ]
+
+  it.each(TONE_CASES)('paints a %i percent battery %s / %s — the 50/49 and 20/19 boundaries', async (battery, bg, fg) => {
+    await renderLocks(batteryFixture(battery))
+    const tag = within(card(4242)).getByText(`סוללה: ${battery}%`)
+    expect(tag).toHaveClass(bg)
+    expect(tag).toHaveClass(fg)
+  })
+
+  it('paints an unknown battery grey, says «לא ידוע» and draws no fill', async () => {
+    await renderLocks(batteryFixture(null))
+    const tag = within(card(4242)).getByText('סוללה: לא ידוע')
+    expect(tag).toHaveClass('bg-gray-100')
+    expect(tag).toHaveClass('text-gray-700')
+    expect(tag.querySelector('[data-battery-fill]')).toBeNull()
+  })
+
+  it('treats 0% as a reading and never as «לא ידוע»', async () => {
+    await renderLocks(batteryFixture(0))
+    expect(within(card(4242)).getByText('סוללה: 0%')).toBeInTheDocument()
+    expect(within(card(4242)).queryByText(/לא ידוע/)).not.toBeInTheDocument()
+  })
+
+  /** [battery, the width the fill is drawn at] — a runtime width cannot be a Tailwind class. */
+  const FILL_CASES: Array<[number, string]> = [
+    [90, '90%'],
+    [0, '0%'],
+  ]
+
+  it.each(FILL_CASES)('fills the battery drawing to the %i percent reading', async (battery, width) => {
+    await renderLocks(batteryFixture(battery))
+    const fill = card(4242).querySelector('[data-battery-fill]') as HTMLElement | null
+    expect(fill).not.toBeNull()
+    expect(fill!.style.width).toBe(width)
+  })
+
+  it('writes «סוללה: 90%» in bold, in one element whose entire text that is', async () => {
+    await renderLocks(batteryFixture(90))
+    const tag = within(card(4242)).getByText('סוללה: 90%')
+    expect(tag).toHaveClass('font-semibold')
+    // One element, not «סוללה: » and «90%» in two: split, the four older assertions in this
+    // file («55», «12», «סוללה: 55%», «סוללה: לא ידוע») stop matching a single element.
+    expect(tag.textContent).toBe('סוללה: 90%')
+    // Decorative — the percentage is always written out, so the drawing adds no information
+    // and must not reach the accessible name.
+    expect(tag.querySelector('[aria-hidden="true"]')).not.toBeNull()
+  })
+
+  it('leaves «מזהה» alone in the small grey line', async () => {
+    await renderLocks(batteryFixture(90))
+    const idLine = within(card(4242)).getByText('מזהה: 4242')
+    expect(idLine).toHaveClass('text-gray-500')
+    expect(idLine.textContent).toBe('מזהה: 4242')
+  })
+
+  it('sits in one flex row beside the lock name, on the opposite side', async () => {
+    await renderLocks(batteryFixture(90))
+    const scope = within(card(4242))
+    const tag = scope.getByText('סוללה: 90%')
+    const name = scope.getByRole('heading', { level: 2 })
+    // jsdom can only see the STRUCTURE. The geometry — same row, no overlap, no horizontal
+    // overflow at 390/320/1280 — is the browser pass's claim and not this file's.
+    expect(tag.parentElement).toBe(name.parentElement)
+    expect(tag.parentElement).toHaveClass('flex')
+    expect(tag.parentElement).toHaveClass('justify-between')
+    expect(tag).toHaveClass('shrink-0')
+  })
+})
